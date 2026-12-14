@@ -1861,10 +1861,20 @@ impl I686Codegen {
                     (0..=255).contains(&imm),
                     "i686 VecShufdI32x4: imm8 out of range"
                 );
-                self.vec_load_image(&args[0], "xmm0");
-                self.state
-                    .emit_fmt(format_args!("    pshufd ${}, %xmm0, %xmm0", imm));
-                self.vec_store_result(&d, "xmm0");
+                // `pshufd $imm, %src, %dst` is a three-operand form: the
+                // source may stay in its own home and the result lands in the
+                // destination's home (or %xmm0 when unhomed) with no staging
+                // copy.
+                let work = self.vec_dest_work(&d);
+                if let Some(sh) = self.vec_operand_home(&args[0]) {
+                    self.state
+                        .emit_fmt(format_args!("    pshufd ${}, %{}, %{}", imm, sh, work));
+                } else {
+                    self.vec_load_image(&args[0], work);
+                    self.state
+                        .emit_fmt(format_args!("    pshufd ${}, %{}, %{}", imm, work, work));
+                }
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecAddI64x2 => {
                 self.emit_vec_binop_i686(dest.clone(), args, "paddq", 8);
@@ -1964,43 +1974,49 @@ impl I686Codegen {
                 let d = dest
                     .clone()
                     .expect("i686 VecBroadcast: value form expected");
-                self.vec_splat_operand(&args[0], 1, "xmm0");
-                self.vec_store_result(&d, "xmm0");
+                let work = self.vec_dest_work(&d);
+                self.vec_splat_operand(&args[0], 1, work);
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecBroadcastI16x8 => {
                 let d = dest
                     .clone()
                     .expect("i686 VecBroadcast: value form expected");
-                self.vec_splat_operand(&args[0], 2, "xmm0");
-                self.vec_store_result(&d, "xmm0");
+                let work = self.vec_dest_work(&d);
+                self.vec_splat_operand(&args[0], 2, work);
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecBroadcastI32x4 => {
                 let d = dest
                     .clone()
                     .expect("i686 VecBroadcast: value form expected");
-                self.vec_splat_operand(&args[0], 4, "xmm0");
-                self.vec_store_result(&d, "xmm0");
+                let work = self.vec_dest_work(&d);
+                self.vec_splat_operand(&args[0], 4, work);
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecBroadcastI64x2 => {
                 let d = dest
                     .clone()
                     .expect("i686 VecBroadcast: value form expected");
-                self.vec_splat_operand(&args[0], 8, "xmm0");
-                self.vec_store_result(&d, "xmm0");
+                let work = self.vec_dest_work(&d);
+                self.vec_splat_operand(&args[0], 8, work);
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecBroadcastF32x4 => {
                 let d = dest
                     .clone()
                     .expect("i686 VecBroadcast: value form expected");
-                self.vec_splat_operand(&args[0], 4, "xmm0");
-                self.vec_store_result(&d, "xmm0");
+                let work = self.vec_dest_work(&d);
+                self.vec_splat_operand(&args[0], 4, work);
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecBroadcastF64x2 => {
                 let d = dest
                     .clone()
                     .expect("i686 VecBroadcast: value form expected");
-                self.vec_splat_operand(&args[0], 8, "xmm0");
-                self.vec_store_result(&d, "xmm0");
+                let work = self.vec_dest_work(&d);
+                self.vec_splat_operand(&args[0], 8, work);
+                self.vec_store_result(&d, work);
             }
             IntrinsicOp::VecZeroI32x4
             | IntrinsicOp::VecZeroI64x2
@@ -2012,12 +2028,15 @@ impl I686Codegen {
                 let Some(d) = dest.clone() else {
                     self.reject_value_form(op);
                 };
+                let work = self.vec_dest_work(&d);
                 if matches!(op, IntrinsicOp::VecZeroF32x4 | IntrinsicOp::VecZeroF64x2) {
-                    self.state.emit("    xorps %xmm0, %xmm0");
+                    self.state
+                        .emit_fmt(format_args!("    xorps %{}, %{}", work, work));
                 } else {
-                    self.state.emit("    pxor %xmm0, %xmm0");
+                    self.state
+                        .emit_fmt(format_args!("    pxor %{}, %{}", work, work));
                 }
-                self.vec_store_result(&d, "xmm0");
+                self.vec_store_result(&d, work);
             }
             // Whole-object endpoints.
             IntrinsicOp::VecLoadI8x16
@@ -3510,15 +3529,79 @@ impl I686Codegen {
         self.slot_ref(slot)
     }
 
+    /// A vector value operand's register home, when it has one. A constant
+    /// operand (`args[1]` lane splat) never has a home.
+    fn vec_operand_home(&self, arg: &Operand) -> Option<&'static str> {
+        match arg {
+            Operand::Value(v) => self.vec_image_home(v),
+            Operand::Const(_) => None,
+        }
+    }
+
+    /// The register a packed result accumulates in: the destination's
+    /// register home when it has one — the result is committed in place
+    /// with no trailing copy — else the fixed scratch `%xmm0`.
+    ///
+    /// Writing the destination's home is always sound: the allocator never
+    /// homes a value whose live coverage overlaps the destination's, and a
+    /// value whose home IS the destination's home meets it only at this
+    /// instruction's boundary point (the operand dies here), so the
+    /// instruction may read it and overwrite it in the same step.
+    fn vec_dest_work(&self, d: &Value) -> &'static str {
+        self.vec_image_home(d).unwrap_or("xmm0")
+    }
+
+    /// A scratch XMM register not named in `used`.
+    ///
+    /// `%xmm0`, `%xmm1` and `%xmm2` are never register homes on i686 — the
+    /// vector pool is `%xmm3..%xmm7` (see `regalloc_helpers::i686_vector_pool`)
+    /// — so a scratch is always available and no live vector value is
+    /// clobbered by writing one. The avoidance list only keeps the choice
+    /// disjoint from the registers an emitter is already working with.
+    fn vec_scratch(used: &[&str]) -> &'static str {
+        for cand in ["xmm1", "xmm0", "xmm2"] {
+            if !used.contains(&cand) {
+                return cand;
+            }
+        }
+        "xmm1"
+    }
+
+    /// Whether a packed binop mnemonic is commutative (operand order
+    /// irrelevant), so a destination home that currently holds the RIGHT
+    /// operand can be accumulated in place by swapping roles.
+    ///
+    /// Integer elements ONLY. The FP `min*`/`max*` instructions return the
+    /// second operand when either lane is NaN or the inputs are signed
+    /// zeros, and FP `add*`/`mul*` — value-commutative — carry
+    /// implementation-defined NaN payloads a bitcast can observe. `sub*`,
+    /// `div*` and `psubus*` are not commutative at all.
+    fn vec_binop_commutative(inst: &str) -> bool {
+        matches!(
+            inst,
+            "paddb"
+                | "paddw"
+                | "paddd"
+                | "paddq"
+                | "pand"
+                | "por"
+                | "pxor"
+                | "pmullw"
+                | "pmulld"
+                | "pminub"
+                | "pmaxub"
+                | "pminsw"
+                | "pmaxsw"
+        )
+    }
+
     fn vec_load_image(&mut self, arg: &Operand, reg: &'static str) {
         let v = Self::vec_image_value(arg);
         // A homed 128-bit value is already in a register: the whole point of
         // the home is that neither end of the operation touches memory. The
-        // copy is still emitted when the requested staging register differs,
-        // because every i686 Vec emitter takes its operands in fixed registers
-        // (`%xmm0`/`%xmm1`) and SSE2 forms are destructive; a wide class of
-        // them can take the home directly instead, and callers that can do
-        // that use `vec_load_image_any` below.
+        // movaps is emitted only when the requested register differs -- the
+        // emitters that can take the home directly (the binop/mul/shift/cmp/
+        // splat families above) work in place instead of staging here.
         if let Some(home) = self.vec_image_home(v) {
             if home != reg {
                 self.state
@@ -3529,31 +3612,6 @@ impl I686Codegen {
         let sr = self.vec_image_slot_ref(v);
         self.state
             .emit_fmt(format_args!("    movups {}, %{}", sr, reg));
-    }
-
-    /// Load `arg`'s image into `slot`, honouring a register home, and report
-    /// the register the image ended up in.
-    ///
-    /// Unlike `vec_load_image` this makes no demand about WHERE the image is:
-    /// a homed value is returned as-is with no instruction emitted, and an
-    /// unhomed one is loaded from its slot into the requested staging register.
-    /// Callers that can print an arbitrary register in their operand position
-    /// (the whole `emit_vec_binop_i686` family) use this to turn a
-    /// store/load round trip into nothing at all.
-    ///
-    /// The home is the value's ONLY copy while it is homed -- the slot is not
-    /// kept in sync (`vec_store_result` writes the home and no longer writes
-    /// memory), so this must never be used for a value whose slot is read
-    /// behind the allocator's back.
-    fn vec_load_image_any(&mut self, arg: &Operand, staging: &'static str) -> &'static str {
-        let v = Self::vec_image_value(arg);
-        if let Some(home) = self.vec_image_home(v) {
-            return home;
-        }
-        let sr = self.vec_image_slot_ref(v);
-        self.state
-            .emit_fmt(format_args!("    movups {}, %{}", sr, staging));
-        staging
     }
 
     /// Commit `%reg` as the destination value's image.
@@ -3701,9 +3759,10 @@ impl I686Codegen {
         }
     }
 
-    /// Two-image packed binop: `%xmm0 = a <inst> b`, written back to the
-    /// destination value's slot.  `args[1]` may be the frontend's lane
-    /// constant (all-ones / -0.0 identities); `args[0]` is always an image.
+    /// Two-image packed binop: `work = a <inst> b`, where `work` is the
+    /// destination's register home when it has one, else `%xmm0`.  `args[1]`
+    /// may be the frontend's lane constant (all-ones / -0.0 identities);
+    /// `args[0]` is always an image.
     fn emit_vec_binop_i686(
         &mut self,
         dest: Option<Value>,
@@ -3714,8 +3773,8 @@ impl I686Codegen {
         let d = dest.expect("i686 Vec binop: value form expected");
         assert!(args.len() >= 2, "i686 Vec binop {}: malformed args", inst);
         // Every packed form here is TWO-operand and destructive: it overwrites
-        // its left register with the result. So the one question that decides
-        // correctness is "which register may be destroyed?" --
+        // its destination register with the result.  The one question that
+        // decides correctness is "which register may be destroyed?" --
         //
         //   the destination's home, when it has one: nothing is live there
         //     that outlives this instruction, and writing it means the result
@@ -3724,68 +3783,131 @@ impl I686Codegen {
         //
         //   %xmm0 otherwise: the fixed staging register.
         //
-        // NEVER the left operand's own home unless the allocator made it the
-        // destination's home too. Doing so looks like the perfect in-place
-        // form and silently clobbers a value that is still live: an earlier
-        // cut of this function did exactly that, and `k_fold_lower`
-        // (`if (c>='A'&&c<='Z') c+=32;`) computed `c + 0x20 + 0xa0` on the
-        // vector path because the `paddb` that produced `c + 0x20` had landed
-        // in the register the loop's `c` still occupied.
-        let dest_home = self
-            .reg_assignments
-            .get(&d.0)
-            .copied()
-            .filter(|r| super::emit::is_xmm_home(*r))
-            .map(super::emit::phys_reg_name);
+        // An operand whose home IS the destination's home is proven dead at
+        // this instruction: the destructive-chain allocator only shares a
+        // register between a value dying here and the value born here
+        // (`sse_chain_pieces_fit` under the half-open overlap test), so the
+        // shared register is free to receive the result.  An operand homed
+        // elsewhere is only ever READ.
+        let dest_home = self.vec_image_home(&d);
         let work = dest_home.unwrap_or("xmm0");
-        // `%xmm2` is implicit scratch for the SSE2 i32-multiply reconstruction
-        // and friends, and is withheld from the pool when reachable; as a
-        // staging register it is only ever written here, so it is usable when
-        // nothing else is -- but never as the working register of a chain.
-        let spare = if work != "xmm1" { "xmm1" } else { "xmm0" };
-        // ORDERING. `work` is the destination's home, and the destination may
-        // BE one of the operands' homes. If it is the SECOND operand's, loading
-        // the first into `work` overwrites the right operand before the form
-        // reads it -- `mask1 | mask2` degraded to `mask1 | mask1` when the
-        // allocator handed the union and one of its windows the same register.
-        // So when the right operand lives in `work`, move it out to the spare
-        // first, then load the left operand.
-        let rhs_home = match &args[1] {
-            Operand::Value(v) => self
-                .reg_assignments
-                .get(&v.0)
-                .copied()
-                .filter(|r| super::emit::is_xmm_home(*r))
-                .map(super::emit::phys_reg_name),
-            Operand::Const(_) => None,
-        };
-        let rhs = if rhs_home == Some(work) {
-            self.state
-                .emit_fmt(format_args!("    movaps %{}, %{}", work, spare));
-            self.vec_load_image(&args[0], work);
-            spare
-        } else {
-            self.vec_load_image(&args[0], work);
-            match &args[1] {
-                Operand::Value(_) => self.vec_load_image_any(&args[1], spare),
-                Operand::Const(_) => {
-                    self.vec_splat_operand(&args[1], lane, spare);
-                    spare
+        let a0_home = self.vec_operand_home(&args[0]);
+        let a1_home = self.vec_operand_home(&args[1]);
+        let same_value = matches!(
+            (&args[0], &args[1]),
+            (Operand::Value(a), Operand::Value(b)) if a == b
+        );
+        let comm = Self::vec_binop_commutative(inst);
+        let spare = Self::vec_scratch(&[work, a0_home.unwrap_or(work), a1_home.unwrap_or(work)]);
+        // Case A: the left operand is already in the destination's home, so
+        // the destructive form accumulates in place with no staging copy.
+        if a0_home.is_some() && a0_home == dest_home {
+            if same_value {
+                // `v <inst> v`: the form reads both sources before writing.
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, work, work));
+            } else if a1_home == Some(work) {
+                // A distinct right operand sharing the working register:
+                // park it in the scratch before accumulating in place.
+                self.state
+                    .emit_fmt(format_args!("    movaps %{}, %{}", work, spare));
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, spare, work));
+            } else if let Some(r1) = a1_home {
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, r1, work));
+            } else {
+                // Right operand unhomed (or a lane constant): stage it in the
+                // scratch, then accumulate.
+                match &args[1] {
+                    Operand::Const(_) => self.vec_splat_operand(&args[1], lane, spare),
+                    Operand::Value(_) => self.vec_load_image(&args[1], spare),
                 }
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, spare, work));
             }
-        };
-        // Both operands can still coincide (`v + v` where the allocator gave
-        // one home to both, or a lhs that IS the destination); the form reads
-        // both sources before writing, so a distinct-register copy is exact.
-        let rhs = if rhs == work {
+            self.vec_store_result(&d, work);
+            return;
+        }
+        // Case B: the RIGHT operand lives in the destination's home.  It dies
+        // here, so the register is free to receive the result; for a
+        // commutative op the roles swap and the form stays in place.
+        if a1_home.is_some() && a1_home == dest_home {
+            if comm {
+                if same_value {
+                    self.state
+                        .emit_fmt(format_args!("    {} %{}, %{}", inst, work, work));
+                } else if let Some(r0) = a0_home {
+                    if r0 == work {
+                        // A distinct left operand sharing the working register.
+                        self.state
+                            .emit_fmt(format_args!("    movaps %{}, %{}", work, spare));
+                        self.state
+                            .emit_fmt(format_args!("    {} %{}, %{}", inst, spare, work));
+                    } else {
+                        self.state
+                            .emit_fmt(format_args!("    {} %{}, %{}", inst, r0, work));
+                    }
+                } else {
+                    match &args[0] {
+                        Operand::Const(_) => self.vec_splat_operand(&args[0], lane, spare),
+                        Operand::Value(_) => self.vec_load_image(&args[0], spare),
+                    }
+                    self.state
+                        .emit_fmt(format_args!("    {} %{}, %{}", inst, spare, work));
+                }
+            } else {
+                // Non-commutative: park the right operand in the scratch, then
+                // stage the left operand into the working register.
+                self.state
+                    .emit_fmt(format_args!("    movaps %{}, %{}", work, spare));
+                match &args[0] {
+                    Operand::Const(_) => self.vec_splat_operand(&args[0], lane, work),
+                    Operand::Value(_) => self.vec_load_image(&args[0], work),
+                }
+                self.state
+                    .emit_fmt(format_args!("    {} %{}, %{}", inst, spare, work));
+            }
+            self.vec_store_result(&d, work);
+            return;
+        }
+        // General case: neither operand home is the working register.
+        //
+        // Commutative with a homed left operand: stage the RIGHT operand into
+        // the working register and apply the homed left operand directly —
+        // one load instead of a register copy plus a load.
+        if comm && let Some(r0) = a0_home {
+            match &args[1] {
+                Operand::Const(_) => self.vec_splat_operand(&args[1], lane, work),
+                Operand::Value(_) => self.vec_load_image(&args[1], work),
+            }
             self.state
-                .emit_fmt(format_args!("    movaps %{}, %{}", rhs, spare));
-            spare
+                .emit_fmt(format_args!("    {} %{}, %{}", inst, r0, work));
+            self.vec_store_result(&d, work);
+            return;
+        }
+        // Stage the left operand into `work`, then apply the right operand in
+        // place (a homed right operand needs no staging at all).
+        match &args[0] {
+            Operand::Const(_) => self.vec_splat_operand(&args[0], lane, work),
+            Operand::Value(_) => self.vec_load_image(&args[0], work),
+        }
+        if same_value {
+            // `v <inst> v` with v loaded into work: the form reads both
+            // sources before writing.
+            self.state
+                .emit_fmt(format_args!("    {} %{}, %{}", inst, work, work));
+        } else if let Some(r1) = a1_home {
+            self.state
+                .emit_fmt(format_args!("    {} %{}, %{}", inst, r1, work));
         } else {
-            rhs
-        };
-        self.state
-            .emit_fmt(format_args!("    {} %{}, %{}", inst, rhs, work));
+            match &args[1] {
+                Operand::Const(_) => self.vec_splat_operand(&args[1], lane, spare),
+                Operand::Value(_) => self.vec_load_image(&args[1], spare),
+            }
+            self.state
+                .emit_fmt(format_args!("    {} %{}, %{}", inst, spare, work));
+        }
         self.vec_store_result(&d, work);
     }
 
@@ -3808,12 +3930,15 @@ impl I686Codegen {
             amount,
             lane_bits
         );
-        self.vec_load_image(&args[0], "xmm0");
+        // The immediate shift is a two-operand destructive form: work in the
+        // destination's home when it has one (classic in-place chain member).
+        let work = self.vec_dest_work(&d);
+        self.vec_load_image(&args[0], work);
         if amount != 0 {
             self.state
-                .emit_fmt(format_args!("    {} ${}, %xmm0", inst, amount));
+                .emit_fmt(format_args!("    {} ${}, %{}", inst, amount, work));
         }
-        self.vec_store_result(&d, "xmm0");
+        self.vec_store_result(&d, work);
     }
 
     /// Integer packed compare (`pcmpeq*`/`pcmpgt*` vocabulary), mirroring
@@ -3837,15 +3962,34 @@ impl I686Codegen {
         let unsigned = matches!(imm, 5 | 6);
         let invert = matches!(imm, 2 | 4 | 6);
         let eq = matches!(imm, 0 | 4);
-        self.vec_load_image(&args[0], "xmm0"); // a
-        self.vec_load_image(&args[1], "xmm1"); // b
+        // The compare forms are two-operand and destructive on the register
+        // holding the "greater side" of the relation.  That register is the
+        // destination's home when it has one (`work`), else `%xmm0`, so a
+        // homed chain member compares AND stores its result in place.  A
+        // homed operand whose home is `work` is proven dead at this
+        // instruction (the destructive-chain allocator only shares a register
+        // where the earlier value's live coverage ends), so it is free to be
+        // overwritten by the result.
+        //
+        //   eq (a == b): commutative — the operand already in `work` is the
+        //                destructive side;
+        //   le (a <= b): !(a > b) — destination side is a, source is b;
+        //   lt (a < b):  b > a    — destination side is b, source is a.
+        let dest_home = self.vec_image_home(&d);
+        let work = dest_home.unwrap_or("xmm0");
+        let a_home = self.vec_operand_home(&args[0]);
+        let b_home = self.vec_operand_home(&args[1]);
+        let same_value = matches!(
+            (&args[0], &args[1]),
+            (Operand::Value(a), Operand::Value(b)) if a == b
+        );
         if unsigned {
             // bias = the sign bit replicated per lane (0x8080_8080 /
             // 0x8000_8000 / 0x8000_0000), staged as ONE dword through
             // %eax + pshufd: SSE2 has no per-lane byte `psllb` (the 0F 73
             // /6 encoding is PSLLDQ, a whole-register shift), which is
             // exactly why x86-64 loads the bias from a .rodata constant
-            // instead of shifting ones.
+            // instead of shifting ones.  `%xmm2` is never a register home.
             let bias_dword: u32 = match lane {
                 1 => 0x8080_8080,
                 2 => 0x8000_8000,
@@ -3856,31 +4000,75 @@ impl I686Codegen {
                 .emit_fmt(format_args!("    movl ${:#x}, %eax", bias_dword));
             self.state.emit("    movd %eax, %xmm2");
             self.state.emit("    pshufd $0x00, %xmm2, %xmm2");
-            self.state.emit("    pxor %xmm2, %xmm0"); // a'
-            self.state.emit("    pxor %xmm2, %xmm1"); // b'
         }
-        let result = if eq {
-            self.state
-                .emit_fmt(format_args!("    pcmpeq{} %xmm1, %xmm0", sfx));
-            "xmm0"
-        } else if invert {
-            // le.s / le.u: !(a > b) tested directly as a > b, inverted below.
-            self.state
-                .emit_fmt(format_args!("    pcmpgt{} %xmm1, %xmm0", sfx));
-            "xmm0"
+        let a_is_dst = if eq {
+            // Symmetric relation: keep whichever operand already lives in
+            // `work` on the destructive side.
+            !(b_home == Some(work) && a_home != Some(work))
         } else {
-            // lt.s / lt.u: a < b  ⇔  b > a; AT&T `pcmpgt src, dst` writes
-            // dst = dst > src, so the greater-side source is src.
-            self.state
-                .emit_fmt(format_args!("    pcmpgt{} %xmm0, %xmm1", sfx));
-            "xmm1"
+            invert
         };
+        let (dst_arg, dst_home, src_arg, src_home) = if a_is_dst {
+            (&args[0], a_home, &args[1], b_home)
+        } else {
+            (&args[1], b_home, &args[0], a_home)
+        };
+        // `%xmm2` carries the unsigned bias and the inversion mask, so it is
+        // never picked for the source operand.
+        let mut used: Vec<&'static str> = vec![work, "xmm2"];
+        // Locate the read-only source operand.  A source homed in `work`
+        // would be destroyed when the destination is staged there, so park
+        // it in a scratch first.
+        let src_reg: &'static str = if same_value {
+            work
+        } else if let Some(h) = src_home {
+            if h == work || unsigned {
+                // Park the source in a scratch that is NOT its own home (the
+                // unsigned bias XOR must not modify a live home) and not
+                // `work` (about to be overwritten by the destination).
+                used.push(h);
+                let s = Self::vec_scratch(&used);
+                self.state
+                    .emit_fmt(format_args!("    movaps %{}, %{}", h, s));
+                used.push(s);
+                s
+            } else {
+                used.push(h);
+                h
+            }
+        } else {
+            let s = Self::vec_scratch(&used);
+            self.vec_load_image(src_arg, s);
+            used.push(s);
+            s
+        };
+        // Stage the destructive side into `work` (no-op when already there).
+        if dst_home != Some(work) {
+            self.vec_load_image(dst_arg, work);
+        }
+        if unsigned {
+            self.state
+                .emit_fmt(format_args!("    pxor %xmm2, %{}", work));
+            if src_reg != work {
+                self.state
+                    .emit_fmt(format_args!("    pxor %xmm2, %{}", src_reg));
+            }
+        }
+        if eq {
+            self.state
+                .emit_fmt(format_args!("    pcmpeq{} %{}, %{}", sfx, src_reg, work));
+        } else {
+            // AT&T `pcmpgt src, dst` writes dst = dst > src.
+            self.state
+                .emit_fmt(format_args!("    pcmpgt{} %{}, %{}", sfx, src_reg, work));
+        }
         if invert {
+            // ne (4): eq-mask inverted; le (2) / le.u (6): gt-mask inverted.
             self.state.emit("    pcmpeqd %xmm2, %xmm2");
             self.state
-                .emit_fmt(format_args!("    pxor %xmm2, %{}", result));
+                .emit_fmt(format_args!("    pxor %xmm2, %{}", work));
         }
-        self.vec_store_result(&d, result);
+        self.vec_store_result(&d, work);
     }
 
     /// FP packed compare: the raw `cmpps`/`cmppd` predicate immediate has
@@ -3893,11 +4081,29 @@ impl I686Codegen {
             Operand::Const(c) => c.to_i64().unwrap_or(0),
             other => panic!("i686 Vec cmp: predicate must be constant, got {:?}", other),
         };
-        self.vec_load_image(&args[0], "xmm0");
-        self.vec_load_image(&args[1], "xmm1");
+        // `cmpps src, dst, imm` is destructive on dst: accumulate in the
+        // destination's home when homed, staging only the right operand.
+        let work = self.vec_dest_work(&d);
+        let a1_home = self.vec_operand_home(&args[1]);
+        // Resolve the right operand BEFORE loading the left into `work`: a
+        // right operand homed in `work` dies here but must be read before
+        // `work` is overwritten, so park it in a scratch first.
+        let rhs = if a1_home == Some(work) {
+            let spare = Self::vec_scratch(&[work]);
+            self.state
+                .emit_fmt(format_args!("    movaps %{}, %{}", work, spare));
+            spare
+        } else if let Some(r1) = a1_home {
+            r1
+        } else {
+            let spare = Self::vec_scratch(&[work]);
+            self.vec_load_image(&args[1], spare);
+            spare
+        };
+        self.vec_load_image(&args[0], work);
         self.state
-            .emit_fmt(format_args!("    {} ${}, %xmm1, %xmm0", inst, imm));
-        self.vec_store_result(&d, "xmm0");
+            .emit_fmt(format_args!("    {} ${}, %{}, %{}", inst, imm, rhs, work));
+        self.vec_store_result(&d, work);
     }
 
     /// Emit elementwise SSE2 sqrt (`sqrtpd` / `sqrtps`).
@@ -3914,10 +4120,13 @@ impl I686Codegen {
         let Some(src) = args.first() else {
             self.reject_value_form(op);
         };
-        self.vec_load_image(src, "xmm0");
+        // Unary destructive form: compute in the destination's home when the
+        // source is there too (in-place) or load the source straight into it.
+        let work = self.vec_dest_work(&d);
+        self.vec_load_image(src, work);
         self.state
-            .emit_fmt(format_args!("    {} %xmm0, %xmm0", mnemonic));
-        self.vec_store_result(&d, "xmm0");
+            .emit_fmt(format_args!("    {} %{}, %{}", mnemonic, work, work));
+        self.vec_store_result(&d, work);
     }
 
     /// Emit SSE2 horizontal sum reduction (`F64x2`, `I32x4`, `F32x4`) into a
@@ -3969,7 +4178,8 @@ impl I686Codegen {
     }
 
     /// Emit SSE2 baseline 4×i32 multiply via `pmuludq` (bit-identical to
-    /// SSE4.1 `pmulld`).
+    /// SSE4.1 `pmulld`), accumulating in the destination's register home when
+    /// it has one so a chain member computes AND stores in place.
     fn emit_vec_mul_i32x4_i686(&mut self, op: &IntrinsicOp, dest: Option<Value>, args: &[Operand]) {
         let Some(d) = dest else {
             self.reject_value_form(op);
@@ -3986,26 +4196,154 @@ impl I686Codegen {
         // reaches here with SSE4.1 whenever -march/-msse4.1 asks for it, and
         // the `-mno-sse4.1` spelling resolves the flag back to false.
         //
-        // $xmm2 falls out of the picture on this path: the SSE2 sequence is
-        // the only reason `clobbers_xmm2` withholds that register from the
-        // vector pool, so a pmulld-only target keeps it allocatable.
+        // `%xmm2` falls out of the picture on the pmulld path: the SSE2
+        // sequence is the only reason `vec_emitters_clobber_xmm2` withholds
+        // that register from the vector pool, so a pmulld-only target keeps
+        // it allocatable.
+        //
+        // In both paths `work` is the destination's home when it has one,
+        // else `%xmm0`.  A homed operand whose home IS `work` is proven dead
+        // at this instruction (destructive-chain homing only shares a
+        // register across a boundary where the earlier value's live coverage
+        // ends), so the result overwrites it in place; every other homed
+        // operand is read-only.
+        let dest_home = self.vec_image_home(&d);
+        let work = dest_home.unwrap_or("xmm0");
+        let a_home = self.vec_operand_home(&args[0]);
+        let b_home = self.vec_operand_home(&args[1]);
+        let same_value = matches!(
+            (&args[0], &args[1]),
+            (Operand::Value(a), Operand::Value(b)) if a == b
+        );
         if self.sse41_enabled {
-            self.vec_load_image(&args[1], "xmm1");
-            self.vec_load_image(&args[0], "xmm0");
-            self.state.emit("    pmulld %xmm1, %xmm0");
-            self.vec_store_result(&d, "xmm0");
+            // `pmulld src, dst` is two-operand, destructive and commutative.
+            if a_home == Some(work) {
+                if same_value || b_home == Some(work) {
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", work, work));
+                } else if let Some(q) = b_home {
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", q, work));
+                } else {
+                    let spare = Self::vec_scratch(&[work]);
+                    self.vec_load_image(&args[1], spare);
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", spare, work));
+                }
+            } else if b_home == Some(work) {
+                if let Some(r0) = a_home {
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", r0, work));
+                } else {
+                    let spare = Self::vec_scratch(&[work]);
+                    self.vec_load_image(&args[0], spare);
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", spare, work));
+                }
+            } else {
+                self.vec_load_image(&args[0], work);
+                if same_value {
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", work, work));
+                } else if let Some(q) = b_home {
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", q, work));
+                } else {
+                    let spare = Self::vec_scratch(&[work]);
+                    self.vec_load_image(&args[1], spare);
+                    self.state
+                        .emit_fmt(format_args!("    pmulld %{}, %{}", spare, work));
+                }
+            }
+            self.vec_store_result(&d, work);
             return;
         }
-        self.vec_load_image(&args[1], "xmm1");
-        self.vec_load_image(&args[0], "xmm0");
-        self.state.emit("    pshufd $0xf5, %xmm0, %xmm2");
-        self.state.emit("    pmuludq %xmm1, %xmm0");
-        self.state.emit("    pshufd $0xf5, %xmm1, %xmm1");
-        self.state.emit("    pmuludq %xmm1, %xmm2");
-        self.state.emit("    pshufd $0x08, %xmm0, %xmm0");
-        self.state.emit("    pshufd $0x08, %xmm2, %xmm2");
-        self.state.emit("    punpckldq %xmm2, %xmm0");
-        self.vec_store_result(&d, "xmm0");
+        // SSE2 baseline reconstruction with `pmuludq` (even-lane 32×32
+        // products land in the low dwords of each qword):
+        //
+        //   pshufd $0xf5 [x1, x1, x3, x3] duplicates an operand's odd lanes
+        //   into the low dwords of both qwords so the second `pmuludq`
+        //   pairs them; the two `pshufd $0x08` compact the even-lane and
+        //   odd-lane products and `punpckldq` interleaves them back into
+        //   lane order.  The multiply is symmetric, so whichever operand
+        //   already lives in `work` stays there (the handoff case), and the
+        //   whole sequence runs in place — no register-to-register staging.
+        if same_value {
+            if a_home != Some(work) {
+                self.vec_load_image(&args[0], work);
+            }
+            let s1 = Self::vec_scratch(&[work]);
+            self.state
+                .emit_fmt(format_args!("    pshufd $0xf5, %{}, %{}", work, s1));
+            self.state
+                .emit_fmt(format_args!("    pmuludq %{}, %{}", work, work));
+            self.state
+                .emit_fmt(format_args!("    pmuludq %{}, %{}", s1, s1));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", work, work));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", s1, s1));
+            self.state
+                .emit_fmt(format_args!("    punpckldq %{}, %{}", s1, work));
+            self.vec_store_result(&d, work);
+            return;
+        }
+        // Pick which operand's image already sits in `work`; the other one
+        // is the read-only multiplier.
+        let other_arg: &Operand;
+        let other_home: Option<&'static str>;
+        if a_home == Some(work) {
+            other_arg = &args[1];
+            other_home = b_home;
+        } else if b_home == Some(work) {
+            other_arg = &args[0];
+            other_home = a_home;
+        } else {
+            self.vec_load_image(&args[0], work);
+            other_arg = &args[1];
+            other_home = b_home;
+        }
+        if let Some(q) = other_home {
+            // `q` is the other operand's home (a read-only register: it is
+            // neither `work` nor reachable by the scratch picker).
+            let s2 = Self::vec_scratch(&[work, q]);
+            let s1 = Self::vec_scratch(&[work, q, s2]);
+            self.state
+                .emit_fmt(format_args!("    pshufd $0xf5, %{}, %{}", work, s2));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0xf5, %{}, %{}", q, s1));
+            self.state
+                .emit_fmt(format_args!("    pmuludq %{}, %{}", q, work));
+            self.state
+                .emit_fmt(format_args!("    pmuludq %{}, %{}", s1, s2));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", work, work));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", s2, s2));
+            self.state
+                .emit_fmt(format_args!("    punpckldq %{}, %{}", s2, work));
+        } else {
+            // Other operand in its slot: its scratch copy is overwritten by
+            // the odd-lane shuffle, so one scratch holds it.
+            let qc = Self::vec_scratch(&[work]);
+            self.vec_load_image(other_arg, qc);
+            let s = Self::vec_scratch(&[work, qc]);
+            self.state
+                .emit_fmt(format_args!("    pshufd $0xf5, %{}, %{}", work, s));
+            self.state
+                .emit_fmt(format_args!("    pmuludq %{}, %{}", qc, work));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0xf5, %{}, %{}", qc, qc));
+            self.state
+                .emit_fmt(format_args!("    pmuludq %{}, %{}", qc, s));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", work, work));
+            self.state
+                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", s, s));
+            self.state
+                .emit_fmt(format_args!("    punpckldq %{}, %{}", s, work));
+        }
+        self.vec_store_result(&d, work);
     }
 
     /// Emit SSE2 bitwise lane select `[false_val, true_val, mask]` using sign-
@@ -4174,9 +4512,13 @@ impl I686Codegen {
             })
             .unwrap_or(0);
         let mem = self.vec_mem_operand_i686(&args[0], &args[1], disp);
+        // Load straight into the destination's home when it has one: the
+        // vector loop's operand loads are then one instruction each with no
+        // register-to-register staging copy.
+        let work = self.vec_dest_work(&d);
         self.state
-            .emit_fmt(format_args!("    movups {}, %xmm0", mem));
-        self.vec_store_result(&d, "xmm0");
+            .emit_fmt(format_args!("    movups {}, %{}", mem, work));
+        self.vec_store_result(&d, work);
     }
 
     /// Whole-vector store: `args = [val, base, offset]` or
@@ -4203,12 +4545,19 @@ impl I686Codegen {
                 _ => None,
             })
             .unwrap_or(0);
-        // Load vector payload into %xmm0 BEFORE staging the address so any
-        // `%eax` usage in address computation stays live into `movups`.
-        self.vec_load_image(&args[0], "xmm0");
+        // Keep the vector payload in its register home when it has one (no
+        // staging copy at all); otherwise stage it into %xmm0 BEFORE the
+        // address computation so any `%eax` usage stays live into `movups`.
+        let src = match self.vec_operand_home(&args[0]) {
+            Some(home) => home,
+            None => {
+                self.vec_load_image(&args[0], "xmm0");
+                "xmm0"
+            }
+        };
         let mem = self.vec_mem_operand_i686(&args[1], &args[2], disp);
         self.state
-            .emit_fmt(format_args!("    movups %xmm0, {}", mem));
+            .emit_fmt(format_args!("    movups %{}, {}", src, mem));
     }
 
     /// Emit a binary SSE 128-bit operation: load two 128-bit operands from
