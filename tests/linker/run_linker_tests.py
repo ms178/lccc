@@ -3181,6 +3181,98 @@ _start:
     return Result(name, "PASS", cross_note)
 
 
+def _i686_dynsym_index_map_test(args, oracles):
+    """Large i686 dynsym exports retain correct relocation/index associations."""
+    name = "i686_dynsym_index_map"
+    clang = shutil.which("clang")
+    readelf_cmd = shutil.which("readelf")
+    lccc_ld = os.path.abspath(os.path.join(os.path.dirname(args.lccc), "lccc-ld"))
+    if not clang or not readelf_cmd or not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "needs Clang, readelf and the built lccc-ld")
+
+    count = 192
+    expected = {f"export_{i:04d}" for i in range(count)}
+    with tempfile.TemporaryDirectory(prefix="lnk.i686-dynsym.") as td:
+        exports_src = os.path.join(td, "exports.s")
+        exports_obj = os.path.join(td, "exports.o")
+        consumer_src = os.path.join(td, "consumer.s")
+        consumer_obj = os.path.join(td, "consumer.o")
+        provider_src = os.path.join(td, "provider.s")
+        provider_obj = os.path.join(td, "provider.o")
+        provider_so = os.path.join(td, "libprovider.so")
+        output = os.path.join(td, "consumer")
+        with open(exports_src, "w", encoding="utf-8") as stream:
+            stream.write(".text\n")
+            for i in range(count):
+                symbol = f"export_{i:04d}"
+                stream.write(f".globl {symbol}\n.type {symbol},@function\n{symbol}:\n  ret\n")
+        with open(consumer_src, "w", encoding="utf-8") as stream:
+            stream.write(".text\n.globl main\n.type main,@function\nmain:\n")
+            stream.write("  call dep\n  call dep\n  ret\n")
+        with open(provider_src, "w", encoding="utf-8") as stream:
+            stream.write(".text\n.globl dep\n.type dep,@function\ndep:\n  ret\n")
+
+        for source, obj in ((exports_src, exports_obj), (consumer_src, consumer_obj),
+                            (provider_src, provider_obj)):
+            assembled = sh([clang, "--target=i386-linux-gnu", "-c", "-fPIC",
+                            "-o", obj, source], cwd=td)
+            if assembled.returncode:
+                return Result(name, "SKIP", "Clang i386 assembler unavailable: "
+                              f"{assembled.stderr.decode(errors='replace')[-250:]}")
+
+        linked = sh([lccc_ld, "-m", "elf_i386", "-shared", "-o", provider_so,
+                     provider_obj], cwd=td, timeout=120)
+        if linked.returncode:
+            return Result(name, "FAIL", "provider link failed: "
+                          f"{linked.stderr.decode(errors='replace')[-350:]}")
+        linked = sh([lccc_ld, "-m", "elf_i386", "-e", "main", "--export-dynamic",
+                     "--dynamic-linker=/fixture/ld.so", "-o", output,
+                     exports_obj, consumer_obj, provider_so], cwd=td, timeout=120)
+        if linked.returncode:
+            return Result(name, "FAIL", "i686 executable link failed: "
+                          f"{linked.stderr.decode(errors='replace')[-350:]}")
+
+        dyn = sh([readelf_cmd, "--dyn-syms", "-W", output], cwd=td)
+        rel = sh([readelf_cmd, "-rW", output], cwd=td)
+        sym = sh([readelf_cmd, "-sW", output], cwd=td)
+        if dyn.returncode or rel.returncode or sym.returncode:
+            return Result(name, "FAIL", "readelf failed to inspect the linked output")
+        dyn_symbols = {}
+        for line in dyn.stdout.decode(errors="replace").splitlines():
+            fields = line.split()
+            if fields and fields[0].endswith(":") and fields[0][:-1].isdigit():
+                index = int(fields[0][:-1])
+                if index != 0:
+                    dyn_symbols[fields[-1]] = (index, int(fields[1], 16))
+        expected_dynamic = expected | {"dep", "main"}
+        if set(dyn_symbols) != expected_dynamic:
+            return Result(name, "FAIL", "unexpected .dynsym names: "
+                          f"expected {len(expected_dynamic)}, found {len(dyn_symbols)}")
+
+        jump_slots = []
+        for line in rel.stdout.decode(errors="replace").splitlines():
+            fields = line.split()
+            if len(fields) >= 5 and fields[2] == "R_386_JUMP_SLOT":
+                jump_slots.append((int(fields[1], 16) >> 8, fields[4]))
+        if jump_slots != [(dyn_symbols["dep"][0], "dep")]:
+            return Result(name, "FAIL", f"unexpected PLT relocation indices: {jump_slots[:4]}")
+
+        symtab_values = {}
+        in_symtab = False
+        for line in sym.stdout.decode(errors="replace").splitlines():
+            if line.startswith("Symbol table '"):
+                in_symtab = line.startswith("Symbol table '.symtab'")
+                continue
+            fields = line.split()
+            if in_symtab and fields and fields[0].endswith(":") \
+                    and fields[0][:-1].isdigit() and fields[-1] in expected:
+                symtab_values[fields[-1]] = int(fields[1], 16)
+        for symbol in expected:
+            if symbol not in symtab_values or dyn_symbols[symbol][1] != symtab_values[symbol]:
+                return Result(name, "FAIL", f".dynsym value/index mismatch for {symbol}")
+    return Result(name, "PASS", "192 exported definitions, repeated PLT calls, indices verified")
+
+
 def _missing_ld_option_values_test(args, oracles):
     """Required lccc-ld option operands fail before a valid input can mask them.
 
@@ -14486,6 +14578,8 @@ def _registry(args, oracles):
         one("bstatic_positional_search", _bstatic_positional_test, "driver"),
         one("nested_response_file", _nested_response_file_test, "driver", "options"),
         one("no_dynamic_linker", _no_dynamic_linker_test, "driver", "dynamic", "options"),
+        one("i686_dynsym_index_map", _i686_dynsym_index_map_test,
+            "i386", "dynamic", "symbols"),
         one("missing_ld_option_values", _missing_ld_option_values_test,
             "driver", "options", "diagnostics"),
         one("generated_plt_unwind_info", _generated_plt_unwind_info_test,

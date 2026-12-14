@@ -82,7 +82,10 @@ pub(super) fn emit_executable(
         shndx: 0,
     });
 
-    let mut dynsym_map: FxHashMap<String, usize> = FxHashMap::default();
+    // Track membership with borrowed names while constructing the ordered
+    // vector. The final index map is built from that vector after GNU-hash
+    // ordering is fixed, avoiding an owned key copy for every dynsym entry.
+    let mut dynsym_seen: FxHashSet<&str> = FxHashSet::default();
     let mut dynsym_names: Vec<String> = Vec::new();
 
     // An import's binding describes this executable's references, not the
@@ -112,7 +115,6 @@ pub(super) fn emit_executable(
 
     // PLT symbols (unhashed imports)
     for name in plt_symbols.iter().filter(|n| !is_canonical_plt(n)) {
-        let idx = dynsym_entries.len();
         let name_off = dynstr.add(name);
         let (bind, stype) = if let Some(sym) = global_symbols.get(name) {
             (
@@ -134,7 +136,7 @@ pub(super) fn emit_executable(
             other: 0,
             shndx: SHN_UNDEF,
         });
-        dynsym_map.insert(name.clone(), idx);
+        dynsym_seen.insert(name.as_str());
         dynsym_names.push(name.clone());
     }
 
@@ -142,10 +144,9 @@ pub(super) fn emit_executable(
     // Local GOT symbols are resolved at link time and don't need dynamic entries
     // (A function can be both a PLT and a GOT import; it gets one entry.)
     for name in got_dyn_symbols {
-        if dynsym_map.contains_key(name) || is_canonical_plt(name) {
+        if dynsym_seen.contains(name.as_str()) || is_canonical_plt(name) {
             continue;
         }
-        let idx = dynsym_entries.len();
         let name_off = dynstr.add(name);
         let sym = &global_symbols[name];
         dynsym_entries.push(Elf32Sym {
@@ -156,7 +157,7 @@ pub(super) fn emit_executable(
             other: 0,
             shndx: SHN_UNDEF,
         });
-        dynsym_map.insert(name.clone(), idx);
+        dynsym_seen.insert(name.as_str());
         dynsym_names.push(name.clone());
     }
 
@@ -174,7 +175,6 @@ pub(super) fn emit_executable(
     let (copy_reps, copy_group) = copy_groups(global_symbols, &copy_syms_for_dynsym);
 
     for name in &copy_syms_for_dynsym {
-        let idx = dynsym_entries.len();
         let name_off = dynstr.add(name);
         let sym = &global_symbols[name];
         // The library's binding, as GNU ld keeps it: glibc's `environ` stays
@@ -189,7 +189,7 @@ pub(super) fn emit_executable(
             other: 0,
             shndx: SHN_UNDEF,
         });
-        dynsym_map.insert(name.clone(), idx);
+        dynsym_seen.insert(name.as_str());
         dynsym_names.push(name.clone());
     }
 
@@ -202,7 +202,6 @@ pub(super) fn emit_executable(
         .collect();
     canonical_syms_for_dynsym.sort();
     for name in &canonical_syms_for_dynsym {
-        let idx = dynsym_entries.len();
         let name_off = dynstr.add(name);
         dynsym_entries.push(Elf32Sym {
             name: name_off,
@@ -212,7 +211,7 @@ pub(super) fn emit_executable(
             other: 0,
             shndx: SHN_UNDEF,
         });
-        dynsym_map.insert(name.clone(), idx);
+        dynsym_seen.insert(name.as_str());
         dynsym_names.push(name.clone());
     }
 
@@ -226,7 +225,7 @@ pub(super) fn emit_executable(
         global_symbols
             .iter()
             .filter(|(n, s)| {
-                !dynsym_map.contains_key(n.as_str())
+                !dynsym_seen.contains(n.as_str())
                     && is_exportable(n, s)
                     && (opts.export_dynamic
                         || opts.dynamic_list.matches(n)
@@ -237,7 +236,6 @@ pub(super) fn emit_executable(
     };
     export_syms_for_dynsym.sort();
     for name in &export_syms_for_dynsym {
-        let idx = dynsym_entries.len();
         let name_off = dynstr.add(name);
         let sym = &global_symbols[name];
         dynsym_entries.push(Elf32Sym {
@@ -248,9 +246,13 @@ pub(super) fn emit_executable(
             other: sym.visibility,
             shndx: SHN_UNDEF, // patched after layout
         });
-        dynsym_map.insert(name.clone(), idx);
+        dynsym_seen.insert(name.as_str());
         dynsym_names.push(name.clone());
     }
+
+    // No more membership tests are needed. Release borrowed input-name keys
+    // before the final output-index map is built from the ordered name vector.
+    drop(dynsym_seen);
 
     // All hashed symbols = copy + canonical PLT + exported definitions.
     // Built as a view of borrowed names: the three source vectors are still
@@ -293,11 +295,16 @@ pub(super) fn emit_executable(
                 .expect("bucket permutation must visit each dynsym name once");
             dynsym_names[hashed_names_start + new_pos] = taken;
         }
-
-        for (i, name) in dynsym_names[hashed_names_start..].iter().enumerate() {
-            dynsym_map.insert(name.clone(), hashed_start + i);
-        }
     }
+
+    // GNU-hash bucket sorting can move every hashed symbol. Build the
+    // one-based relocation index only after that order is final, borrowing
+    // keys from `dynsym_names` rather than cloning each String into a map.
+    let dynsym_map: FxHashMap<&str, usize> = dynsym_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.as_str(), i + 1))
+        .collect();
 
     // ── Build version tables ──────────────────────────────────────────────
     let mut lib_versions: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
@@ -1318,7 +1325,7 @@ pub(super) fn emit_executable(
     let mut rel_plt_data: Vec<u8> = Vec::new();
     for (i, name) in plt_symbols.iter().enumerate() {
         let gotplt_entry_addr = gotplt_vaddr + (gotplt_reserved + i as u32) * 4;
-        let dynsym_idx = dynsym_map[name] as u32;
+        let dynsym_idx = dynsym_map[name.as_str()] as u32;
         let r_info = (dynsym_idx << 8) | 7; // R_386_JMP_SLOT
         rel_plt_data.extend_from_slice(&gotplt_entry_addr.to_le_bytes());
         rel_plt_data.extend_from_slice(&r_info.to_le_bytes());
@@ -1329,7 +1336,7 @@ pub(super) fn emit_executable(
     let mut rel_dyn_data: Vec<u8> = Vec::new();
     for (i, name) in got_dyn_symbols.iter().enumerate() {
         let got_entry_addr = got_vaddr + (got_reserved as u32 + i as u32) * 4;
-        let dynsym_idx = dynsym_map[name] as u32;
+        let dynsym_idx = dynsym_map[name.as_str()] as u32;
         let r_type = match global_symbols.get(name) {
             Some(gs) if gs.sym_type == STT_TLS => R_386_TLS_TPOFF,
             _ => R_386_GLOB_DAT,
@@ -1340,7 +1347,7 @@ pub(super) fn emit_executable(
     }
     for name in &copy_reps {
         if let Some(gs) = global_symbols.get(name) {
-            if let Some(&dynsym_idx) = dynsym_map.get(name) {
+            if let Some(&dynsym_idx) = dynsym_map.get(name.as_str()) {
                 let r_info = ((dynsym_idx as u32) << 8) | 5; // R_386_COPY
                 rel_dyn_data.extend_from_slice(&gs.copy_addr.to_le_bytes());
                 rel_dyn_data.extend_from_slice(&r_info.to_le_bytes());
@@ -1543,7 +1550,7 @@ pub(super) fn emit_executable(
     // Exported definitions get their final values; a TLS symbol's value is
     // its offset in the PT_TLS block.
     for name in &export_syms_for_dynsym {
-        if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name)) {
+        if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name.as_str())) {
             let (value, shndx) = if sym.sym_type == STT_TLS {
                 (
                     sym.address.wrapping_sub(tls_addr),
@@ -1567,7 +1574,7 @@ pub(super) fn emit_executable(
     // is what keeps PLT-class lookups -- the JUMP_SLOT of our own PLT --
     // binding to the library rather than looping back to the entry.
     for name in &canonical_syms_for_dynsym {
-        if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name)) {
+        if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name.as_str())) {
             dynsym_entries[idx].value = sym.address;
         }
     }
@@ -1575,7 +1582,7 @@ pub(super) fn emit_executable(
     // Patch dynsym for copy-reloc symbols
     for name in &copy_syms_for_dynsym {
         if let Some(sym) = global_symbols.get(name) {
-            if let Some(&idx) = dynsym_map.get(name) {
+            if let Some(&idx) = dynsym_map.get(name.as_str()) {
                 dynsym_entries[idx].value = sym.copy_addr;
                 dynsym_entries[idx].shndx = section_of(name, sym, sym.copy_addr);
             }
