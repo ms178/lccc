@@ -2023,7 +2023,7 @@ pub(super) fn emit_shared_library_32(
 /// exports. An empty permutation keeps the plain sorted order.
 fn append_in_bucket_order(out: &mut Vec<SymStr>, names: Vec<&SymStr>, sorted_indices: &[usize]) {
     if sorted_indices.is_empty() {
-        out.extend(names.into_iter().map(|name| name.clone()));
+        out.extend(names.into_iter().cloned());
         return;
     }
     let base = out.len();
