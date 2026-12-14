@@ -3481,10 +3481,37 @@ impl I686Codegen {
 
     /// Full 16-byte image of a vector VALUE into `%reg`, straight from its
     /// stack slot (MOVUPS: homes are only 8-aligned).
+    /// The value operand of an image argument (or the panic that says it was
+    /// not one). Shared by the three image helpers so the diagnosis and its
+    /// single panic site live in one place.
+    fn vec_image_value<'a>(arg: &'a Operand) -> &'a Value {
+        match arg {
+            Operand::Value(v) => v,
+            _ => panic!("i686 Vec op: image operand must be a value, got {:?}", arg),
+        }
+    }
+
+    /// A vector value's register home, when it has one.
+    fn vec_image_home(&self, v: &Value) -> Option<&'static str> {
+        self.reg_assignments
+            .get(&v.0)
+            .copied()
+            .filter(|r| super::emit::is_xmm_home(*r))
+            .map(super::emit::phys_reg_name)
+    }
+
+    /// A vector value's stack-slot frame operand. Only called when the value
+    /// has no register home: a homed value's slot is deliberately stale.
+    fn vec_image_slot_ref(&self, v: &Value) -> String {
+        let slot = self
+            .state
+            .get_slot(v.0)
+            .unwrap_or_else(|| panic!("i686 Vec op: value %{} has no stack slot", v.0));
+        self.slot_ref(slot)
+    }
+
     fn vec_load_image(&mut self, arg: &Operand, reg: &'static str) {
-        let Operand::Value(v) = arg else {
-            panic!("i686 Vec op: image operand must be a value, got {:?}", arg);
-        };
+        let v = Self::vec_image_value(arg);
         // A homed 128-bit value is already in a register: the whole point of
         // the home is that neither end of the operation touches memory. The
         // copy is still emitted when the requested staging register differs,
@@ -3492,21 +3519,14 @@ impl I686Codegen {
         // (`%xmm0`/`%xmm1`) and SSE2 forms are destructive; a wide class of
         // them can take the home directly instead, and callers that can do
         // that use `vec_load_image_any` below.
-        if let Some(&phys) = self.reg_assignments.get(&v.0) {
-            if super::emit::is_xmm_home(phys) {
-                let home = super::emit::phys_reg_name(phys);
-                if home != reg {
-                    self.state
-                        .emit_fmt(format_args!("    movaps %{}, %{}", home, reg));
-                }
-                return;
+        if let Some(home) = self.vec_image_home(v) {
+            if home != reg {
+                self.state
+                    .emit_fmt(format_args!("    movaps %{}, %{}", home, reg));
             }
+            return;
         }
-        let slot = self
-            .state
-            .get_slot(v.0)
-            .unwrap_or_else(|| panic!("i686 Vec op: value %{} has no stack slot", v.0));
-        let sr = self.slot_ref(slot);
+        let sr = self.vec_image_slot_ref(v);
         self.state
             .emit_fmt(format_args!("    movups {}, %{}", sr, reg));
     }
@@ -3526,19 +3546,11 @@ impl I686Codegen {
     /// memory), so this must never be used for a value whose slot is read
     /// behind the allocator's back.
     fn vec_load_image_any(&mut self, arg: &Operand, staging: &'static str) -> &'static str {
-        let Operand::Value(v) = arg else {
-            panic!("i686 Vec op: image operand must be a value, got {:?}", arg);
-        };
-        if let Some(&phys) = self.reg_assignments.get(&v.0) {
-            if super::emit::is_xmm_home(phys) {
-                return super::emit::phys_reg_name(phys);
-            }
+        let v = Self::vec_image_value(arg);
+        if let Some(home) = self.vec_image_home(v) {
+            return home;
         }
-        let slot = self
-            .state
-            .get_slot(v.0)
-            .unwrap_or_else(|| panic!("i686 Vec op: value %{} has no stack slot", v.0));
-        let sr = self.slot_ref(slot);
+        let sr = self.vec_image_slot_ref(v);
         self.state
             .emit_fmt(format_args!("    movups {}, %{}", sr, staging));
         staging
@@ -3551,15 +3563,12 @@ impl I686Codegen {
     /// this exists to remove, and the allocator only homes a value whose every
     /// read goes through the register-aware paths.
     fn vec_store_result(&mut self, dest: &Value, reg: &'static str) {
-        if let Some(&phys) = self.reg_assignments.get(&dest.0) {
-            if super::emit::is_xmm_home(phys) {
-                let home = super::emit::phys_reg_name(phys);
-                if home != reg {
-                    self.state
-                        .emit_fmt(format_args!("    movaps %{}, %{}", reg, home));
-                }
-                return;
+        if let Some(home) = self.vec_image_home(dest) {
+            if home != reg {
+                self.state
+                    .emit_fmt(format_args!("    movaps %{}, %{}", reg, home));
             }
+            return;
         }
         let slot = self
             .state

@@ -9124,6 +9124,32 @@ fn verify_no_overlap(
 // Keep this fail-closed and tied to lowering shapes.  New intrinsics get
 // no vecreg allocation until their sse_load_arg/sse_store_dest contract is
 // audited here.
+/// Record every value `inst` touches as a `bad_use` for the vector-cache
+/// promotion, including a `Load`'s destination.
+///
+/// A value homed in the XMM pool is only ever read and written by the SSE
+/// emitters, which take it through `vec_load_image_any` / `vec_store_result`.
+/// Every other instruction reaches for it through the SCALAR paths --
+/// `operand_to_eax` stages a 32-bit move out of the "home", which would name
+/// an XMM register as a GPR source. A `Load` is the case that made this
+/// concrete: its destination is written with `movl slot, %reg`, and admitting
+/// it as a vector candidate produced exactly that. So every operand of every
+/// other instruction is disqualified, `Load` destinations included (the
+/// sources it walks are already covered by `for_each_operand_in_instruction`).
+fn disqualify_scalar_instruction(inst: &Instruction, bad_use: &mut FxHashSet<u32>) {
+    if let Instruction::Load { dest, .. } = inst {
+        bad_use.insert(dest.0);
+    }
+    for_each_operand_in_instruction(inst, |op| {
+        if let Operand::Value(v) = op {
+            bad_use.insert(v.0);
+        }
+    });
+    for_each_value_use_in_instruction(inst, |v| {
+        bad_use.insert(v.0);
+    });
+}
+
 fn collect_vecreg_candidates(func: &IrFunction) -> FxHashSet<u32> {
     use crate::ir::intrinsics::IntrinsicOp;
 
@@ -9382,32 +9408,7 @@ fn collect_vecreg_candidates(func: &IrFunction) -> FxHashSet<u32> {
                         }
                     }
                 }
-                other => {
-                    // A value homed in the XMM pool is only ever read and
-                    // written by the SSE emitters, which take it through
-                    // `vec_load_image_any` / `vec_store_result`. Every other
-                    // instruction reaches for it through the SCALAR paths --
-                    // `operand_to_eax` stages a 32-bit move out of the "home",
-                    // which would name an XMM register as a GPR source. A
-                    // `Load` is the case that made this concrete: its
-                    // destination is written with `movl slot, %reg`, and
-                    // admitting it as a vector candidate produced exactly that.
-                    // So every operand of every other instruction is
-                    // disqualified, `Load` destinations included -- which is
-                    // already what `for_each_operand_in_instruction` does for
-                    // the sources it walks.
-                    if let Instruction::Load { dest, .. } = other {
-                        bad_use.insert(dest.0);
-                    }
-                    for_each_operand_in_instruction(other, |op| {
-                        if let Operand::Value(v) = op {
-                            bad_use.insert(v.0);
-                        }
-                    });
-                    for_each_value_use_in_instruction(other, |v| {
-                        bad_use.insert(v.0);
-                    });
-                }
+                other => disqualify_scalar_instruction(other, &mut bad_use),
             }
         }
         for_each_operand_in_terminator(&block.terminator, |op| {

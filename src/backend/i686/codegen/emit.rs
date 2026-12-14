@@ -1244,6 +1244,149 @@ impl I686Codegen {
         }
     }
 
+    /// Vector-image copy (`vector128_values` = 16 bytes; wider
+    /// `vector_values` = 32 bytes). The wide (8-byte) scalar path would
+    /// truncate the upper lanes, so these shapes are handled here and return
+    /// `true`; everything else falls through to the caller's legacy paths.
+    ///
+    /// Note that `vector128_values` entries are also inserted into
+    /// `vector_values`, so this checks `vector128_values` first to pick the
+    /// exact slot width (16 vs 32 bytes).
+    fn emit_vector_image_copy(&mut self, dest: &Value, src: &Operand) -> bool {
+        let is_vec128 = self.state.vector128_values.contains(&dest.0);
+        let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
+        if !(is_vec128 || is_vec256) {
+            return false;
+        }
+        let chunks16: i64 = if is_vec256 { 2 } else { 1 };
+        // A homed vector destination/source is committed in its register and
+        // its slot is deliberately NOT kept in sync (`vec_store_result` writes
+        // the home only). `emit_vec_home_copy` is the only code that may touch
+        // a home -- the slot paths below would name an XMM register as a GPR
+        // or truncate the value to 32 bits.
+        if self.emit_vec_home_copy(dest, src) {
+            return true;
+        }
+        if let Some(dslot) = self.state.get_slot(dest.0) {
+            match src {
+                Operand::Value(sv) => {
+                    if let Some(sslot) = self.state.get_slot(sv.0) {
+                        if dslot.0 == sslot.0 {
+                            return true;
+                        }
+                        if self.sse2_scalar_enabled {
+                            // 16-byte XMM copy avoids 4B->16B store-forwarding
+                            // stalls when the consumer loads with `movups`,
+                            // leaves `%eax` intact, and feeds
+                            // `forward_xmm_slot_loads`.
+                            for c in 0..chunks16 {
+                                let ssr = self.slot_ref_offset(sslot, 16 * c);
+                                let dsr = self.slot_ref_offset(dslot, 16 * c);
+                                emit!(self.state, "    movups {}, %xmm0", ssr);
+                                emit!(self.state, "    movups %xmm0, {}", dsr);
+                            }
+                        } else {
+                            for k in 0..(4 * chunks16) {
+                                let ssr = self.slot_ref_offset(sslot, 4 * k);
+                                let dsr = self.slot_ref_offset(dslot, 4 * k);
+                                emit!(self.state, "    movl {}, %eax", ssr);
+                                emit!(self.state, "    movl %eax, {}", dsr);
+                            }
+                            self.state.reg_cache.invalidate_acc();
+                        }
+                        return true;
+                    }
+                }
+                Operand::Const(IrConst::Zero) => {
+                    if self.sse2_scalar_enabled {
+                        self.state.emit("    xorps %xmm0, %xmm0");
+                        for c in 0..chunks16 {
+                            let dsr = self.slot_ref_offset(dslot, 16 * c);
+                            emit!(self.state, "    movups %xmm0, {}", dsr);
+                        }
+                    } else {
+                        for k in 0..(4 * chunks16) {
+                            let dsr = self.slot_ref_offset(dslot, 4 * k);
+                            emit!(self.state, "    movl $0, {}", dsr);
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Emit a 16-byte image move for a Copy whose destination or source is a
+    /// vector (`%xmm*`) register home; return `true` when it was handled.
+    ///
+    /// A home is "committed in its register": `vec_store_result` writes the
+    /// register and never the stack slot, so the slot is not kept in sync.
+    /// That makes a Copy between the two worlds real code in both directions:
+    ///
+    ///  * INTO a home -- this instruction may be the one that CREATES the
+    ///    value (the reducer's loop-carried `Copy acc <- zero`, a Phi edge, a
+    ///    select). Emitting nothing leaves the register holding whatever the
+    ///    pool last did: `doti` summed into an uninitialized `%xmm7` and
+    ///    printed 166400 where the answer is 115968. When the source has a
+    ///    home too this is a register move; otherwise it is a load from the
+    ///    source's slot.
+    ///
+    ///  * OUT of a home -- `Copy slot <- home(acc)` carries a loop-carried
+    ///    accumulator back into the loop's stack slot. Skipping it left the
+    ///    slot with a previous iteration's bytes and made
+    ///    vectorized_counter_escapes print a different answer every run.
+    ///
+    /// Returns `false` when neither end is homed, so the caller keeps its
+    /// existing slot-to-slot / scalar vector copy paths.
+    fn emit_vec_home_copy(&mut self, dest: &Value, src: &Operand) -> bool {
+        let dest_home = self
+            .dest_reg(dest)
+            .filter(|r| super::emit::is_xmm_home(*r));
+        let src_home = match src {
+            Operand::Value(sv) => self
+                .dest_reg(sv)
+                .filter(|r| super::emit::is_xmm_home(*r)),
+            Operand::Const(_) => None,
+        };
+        if let Some(dh) = dest_home {
+            let dname = super::emit::phys_reg_name(dh);
+            match (src_home, src) {
+                (Some(sh), _) => {
+                    let sname = super::emit::phys_reg_name(sh);
+                    if sname != dname {
+                        self.state
+                            .emit_fmt(format_args!("    movaps %{}, %{}", sname, dname));
+                    }
+                }
+                (None, Operand::Value(sv)) => {
+                    // A non-homed vector source IS its slot (the image
+                    // loaders write it), so reading it here is exact.
+                    if let Some(sslot) = self.state.get_slot(sv.0) {
+                        let sr = self.slot_ref(sslot);
+                        self.state
+                            .emit_fmt(format_args!("    movups {}, %{}", sr, dname));
+                    }
+                    // With no slot the source can only be a re-materialized
+                    // constant image, which the consumers splat on demand.
+                }
+                (None, Operand::Const(_)) => {}
+            }
+            return true;
+        }
+        if let Some(sh) = src_home {
+            let sname = super::emit::phys_reg_name(sh);
+            if let Some(dslot) = self.state.get_slot(dest.0) {
+                let dr = self.slot_ref(dslot);
+                self.state
+                    .emit_fmt(format_args!("    movups %{}, {}", sname, dr));
+            }
+            return true;
+        }
+        false
+    }
+
     /// Write a copy source straight into the GPR home `dest` (never %eax),
     /// with exactly the bits and flag effects of `operand_to_eax(src)`
     /// followed by `movl %eax, %dest`: constants use the accumulator path's
@@ -4713,134 +4856,11 @@ impl ArchCodegen for I686Codegen {
         self.state.reg_cache.invalidate_acc();
     }
 
+
     /// emit_copy_value: handles F128, wide (F64/I64/U64), vector, and 32-bit copies.
     fn emit_copy_value(&mut self, dest: &Value, src: &Operand) {
-        // Vector-image copies (`vector128_values` = 16 bytes; wider
-        // `vector_values` = 32 bytes). The wide (8-byte) path below would
-        // truncate upper lanes. Note that `vector128_values` entries are also
-        // inserted into `vector_values`, so check `vector128_values` first to
-        // pick the exact slot width (16 vs 32 bytes).
-        let is_vec128 = self.state.vector128_values.contains(&dest.0);
-        let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
-        if is_vec128 || is_vec256 {
-            let chunks16: i64 = if is_vec256 { 2 } else { 1 };
-            // A homed vector destination is committed in its register and its
-            // slot is deliberately NOT kept in sync (`vec_store_result` writes
-            // the home only), so the scalar paths below must never see it.
-            //
-            // But "homed" does not mean "already there". A Copy into a home is
-            // frequently the one instruction that CREATES the value: the
-            // reducer's loop-carried `Copy acc <- zero`, a Phi edge, a
-            // select. Emitting nothing there leaves the home holding whatever
-            // the pool's register last did -- `doti` summed into an
-            // uninitialized `%xmm7` and printed 166400 where the answer is
-            // 115968. So: when the source has a home too, this is a register
-            // move; when it does not, the value is materialized from its slot
-            // (or is a constant) by the SSE staging this block owns.
-            let dest_home = self
-                .dest_reg(dest)
-                .filter(|r| super::emit::is_xmm_home(*r));
-            let src_home = match src {
-                Operand::Value(sv) => self
-                    .dest_reg(sv)
-                    .filter(|r| super::emit::is_xmm_home(*r)),
-                Operand::Const(_) => None,
-            };
-            if let Some(dh) = dest_home {
-                let dname = super::emit::phys_reg_name(dh);
-                match (src_home, src) {
-                    (Some(sh), _) => {
-                        let sname = super::emit::phys_reg_name(sh);
-                        if sname != dname {
-                            self.state
-                                .emit_fmt(format_args!("    movaps %{}, %{}", sname, dname));
-                        }
-                    }
-                    (None, Operand::Value(sv)) => {
-                        // Homing must never leave the source's slot stale, but
-                        // a non-homed vector source IS its slot (the image
-                        // loaders write it), so reading it here is exact.
-                        if let Some(sslot) = self.state.get_slot(sv.0) {
-                            let sr = self.slot_ref(sslot);
-                            self.state.emit_fmt(format_args!(
-                                "    movups {}, %{}",
-                                sr, dname
-                            ));
-                        } else if let Some(dslot) = self.state.get_slot(dest.0) {
-                            // No slot either: the source can only be a
-                            // re-materialized constant image, which the
-                            // consumers splat on demand. Nothing to move.
-                            let _ = dslot;
-                        }
-                    }
-                    (None, Operand::Const(_)) => {}
-                }
-                return;
-            }
-            // A homed SOURCE: the generic paths below stage it through
-            // 32-bit scalar moves, which would name an XMM register as a GPR.
-            // The copy is a plain 16-byte image move from the home into the
-            // destination's slot -- and it must happen: the reducer's
-            // loop-carried `Copy slot <- home(acc)` is exactly this, and
-            // skipping it left the accumulator's slot holding a previous
-            // iteration's garbage (h1/h2/h3 of vectorized_counter_escapes).
-            if let Some(sh) = src_home {
-                let sname = super::emit::phys_reg_name(sh);
-                if let Some(dslot) = self.state.get_slot(dest.0) {
-                    let dr = self.slot_ref(dslot);
-                    self.state
-                        .emit_fmt(format_args!("    movups %{}, {}", sname, dr));
-                }
-                return;
-            }
-            if let Some(dslot) = self.state.get_slot(dest.0) {
-                match src {
-                    Operand::Value(sv) => {
-                        if let Some(sslot) = self.state.get_slot(sv.0) {
-                            if dslot.0 == sslot.0 {
-                                return;
-                            }
-                            if self.sse2_scalar_enabled {
-                                // 16-byte XMM copy avoids 4B->16B store-
-                                // forwarding stalls when the consumer loads
-                                // with `movups`, leaves `%eax` intact, and
-                                // feeds `forward_xmm_slot_loads`.
-                                for c in 0..chunks16 {
-                                    let ssr = self.slot_ref_offset(sslot, 16 * c);
-                                    let dsr = self.slot_ref_offset(dslot, 16 * c);
-                                    emit!(self.state, "    movups {}, %xmm0", ssr);
-                                    emit!(self.state, "    movups %xmm0, {}", dsr);
-                                }
-                            } else {
-                                for k in 0..(4 * chunks16) {
-                                    let ssr = self.slot_ref_offset(sslot, 4 * k);
-                                    let dsr = self.slot_ref_offset(dslot, 4 * k);
-                                    emit!(self.state, "    movl {}, %eax", ssr);
-                                    emit!(self.state, "    movl %eax, {}", dsr);
-                                }
-                                self.state.reg_cache.invalidate_acc();
-                            }
-                            return;
-                        }
-                    }
-                    Operand::Const(IrConst::Zero) => {
-                        if self.sse2_scalar_enabled {
-                            self.state.emit("    xorps %xmm0, %xmm0");
-                            for c in 0..chunks16 {
-                                let dsr = self.slot_ref_offset(dslot, 16 * c);
-                                emit!(self.state, "    movups %xmm0, {}", dsr);
-                            }
-                        } else {
-                            for k in 0..(4 * chunks16) {
-                                let dsr = self.slot_ref_offset(dslot, 4 * k);
-                                emit!(self.state, "    movl $0, {}", dsr);
-                            }
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-            }
+        if self.emit_vector_image_copy(dest, src) {
+            return;
         }
         // 128-bit integer container copies (IrType::I128/U128: the _Float128
         // gp-view, _Decimal128): full 16-byte semantics.  The wide (8-byte)
