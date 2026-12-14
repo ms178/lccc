@@ -4330,6 +4330,125 @@ def _multi_version_node_test(args, oracles):
         shutil.rmtree(td, ignore_errors=True)
 
 
+def _versioned_undefined_imports_test(args, _oracles):
+    """A DSO's base name is insufficient: each `name@VER` binds exactly.
+
+    The provider exports api@V1 and api@@V2. The consumer imports both and
+    checks their distinct return values at runtime; a separate api@V3 link
+    must fail on both lccc and BFD. This exercises dynamic-symbol matching,
+    version-need emission, and the negative exact-version boundary together.
+    """
+    name = "versioned_undefined_imports_bind_exact_provider"
+    lccc_ld = os.path.join(os.path.dirname(args.lccc), "lccc-ld")
+    bfd_ld = _bfd_ld_oracle()
+    if not os.path.exists(lccc_ld):
+        return Result(name, "SKIP", "lccc-ld not built")
+    if not bfd_ld:
+        return Result(name, "SKIP", "GNU ld oracle not found")
+    interpreter = "/lib64/ld-linux-x86-64.so.2"
+    if not os.path.exists(interpreter):
+        return Result(name, "SKIP", f"ELF interpreter not found: {interpreter}")
+
+    td = tempfile.mkdtemp(prefix=f"lnk.{name}.")
+    try:
+        _write(td, "provider.s", textwrap.dedent(r"""
+            .text
+            .globl api_v1_impl
+            .type api_v1_impl,@function
+        api_v1_impl:
+            mov $11,%eax
+            ret
+            .size api_v1_impl,.-api_v1_impl
+            .globl api_v2_impl
+            .type api_v2_impl,@function
+        api_v2_impl:
+            mov $22,%eax
+            ret
+            .size api_v2_impl,.-api_v2_impl
+            .symver api_v1_impl,api@V1
+            .symver api_v2_impl,api@@V2
+            .section .note.GNU-stack,"",@progbits
+        """))
+        _write(td, "versions.map", "V1 { global: api; };\nV2 { global: api; } V1;\n")
+        _write(td, "consumer.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+            .type _start,@function
+        _start:
+            call api_ref_v1@PLT
+            cmp $11,%eax
+            jne 1f
+            call api_ref_v2@PLT
+            cmp $22,%eax
+            jne 1f
+            xor %edi,%edi
+            mov $60,%eax
+            syscall
+        1:
+            mov $1,%edi
+            mov $60,%eax
+            syscall
+            .size _start,.-_start
+            .globl api_ref_v1
+            .symver api_ref_v1,api@V1
+            .globl api_ref_v2
+            .symver api_ref_v2,api@V2
+            .section .note.GNU-stack,"",@progbits
+        """))
+        _write(td, "missing.s", textwrap.dedent(r"""
+            .text
+            .globl _start
+        _start:
+            call api_ref_v3@PLT
+            ret
+            .globl api_ref_v3
+            .symver api_ref_v3,api@V3
+            .section .note.GNU-stack,"",@progbits
+        """))
+
+        for src, obj in (("provider.s", "provider.o"),
+                         ("consumer.s", "consumer.o"),
+                         ("missing.s", "missing.o")):
+            assembled = sh([CC, "-c", src, "-o", obj], cwd=td)
+            if assembled.returncode:
+                return Result(name, "FAIL", f"fixture assemble failed for {src}: "
+                              + assembled.stderr.decode(errors="replace")[:300])
+        provider = sh([bfd_ld, "-shared", "--version-script=versions.map",
+                       "-soname", "libversions.so", "-o", "libversions.so", "provider.o"], cwd=td)
+        if provider.returncode:
+            return Result(name, "FAIL", "provider link failed: "
+                          + provider.stderr.decode(errors="replace")[:300])
+
+        common = ["-pie", "-e", "_start", f"--dynamic-linker={interpreter}",
+                  f"-rpath={td}"]
+        for who, linker in (("lccc", lccc_ld), ("bfd", bfd_ld)):
+            out = os.path.join(td, f"{who}.out")
+            linked = sh([linker, *common, "-o", out, "consumer.o", "libversions.so"], cwd=td)
+            if linked.returncode:
+                return Result(name, "FAIL", f"{who} failed to link exact versions: "
+                              + linked.stderr.decode(errors="replace")[:400])
+            status, stdout = run_bin(out, [], td)
+            if (status, stdout) != (0, ""):
+                return Result(name, "FAIL",
+                              f"{who} runtime got {(status, stdout)!r}, expected (0, '')")
+            needs = sh(["readelf", "-VW", out], cwd=td).stdout.decode(errors="replace")
+            if "Name: V1" not in needs or "Name: V2" not in needs:
+                return Result(name, "FAIL", f"{who} output lacks both version needs")
+
+        for who, linker in (("lccc", lccc_ld), ("bfd", bfd_ld)):
+            missing = sh([linker, *common, "-o", f"missing.{who}.out",
+                          "missing.o", "libversions.so"], cwd=td)
+            diagnostic = missing.stderr.decode(errors="replace")
+            if missing.returncode == 0 or "api@V3" not in diagnostic:
+                return Result(name, "FAIL", f"{who} accepted/misdiagnosed api@V3: "
+                              f"rc={missing.returncode}, stderr={diagnostic[:300]!r}")
+        return Result(name, "PASS")
+    except Exception as e:
+        return Result(name, "FAIL", f"harness exception: {e!r}")
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def _shared_icf_tls_twin_test(args, oracles):
     """`-shared --icf=all` folds byte-identical TLS-GD twins safely.
 
@@ -14377,6 +14496,8 @@ def _registry(args, oracles):
             "options", "symbols", "symtab"),
         one("print_map_to_stdout", _print_map_test, "map"),
         one("version_script_multiple_nodes", _multi_version_node_test, "exports"),
+        one("versioned_undefined_imports_bind_exact_provider",
+            _versioned_undefined_imports_test, "dynamic", "symver"),
         one("comdat_group_dedup", _comdat_dedup_test, "sections"),
         one("section_header_index_consistency", _section_header_index_consistency_test,
             "layout"),

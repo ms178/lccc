@@ -43,7 +43,7 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
     // even though libc.so.6 exports "printf" (as `printf@@GLIBC_2.2.5`).
     // "name@@VER" is a definition form, never an undefined ref, so only
     // single-'@' names are considered here.
-    let versioned_refs: Vec<(String, String, String)> = globals
+    let mut versioned_refs: Vec<(String, String, String)> = globals
         .iter()
         .filter(|(name, s)| !s.is_defined() && !s.is_dynamic() && name.contains('@'))
         .filter_map(|(name, _)| {
@@ -59,6 +59,14 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
             Some((base.to_string(), ver.to_string(), name.clone()))
         })
         .collect();
+    // A shared library can carry thousands of dynamic symbols and an input
+    // can carry thousands of versioned undefined references. Scanning every
+    // reference for every dynsym made this pass O(D * V) (36 million name
+    // comparisons for a 6k-symbol synthetic link). Group by the plain symbol
+    // name once so each library symbol uses a binary search plus only the
+    // version candidates for that name. Keep the full version check below:
+    // matching by base name alone would bind `foo@V1` to `foo@V2`.
+    versioned_refs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
     // First pass: match undefined symbols against library exports
     for dsym in dyn_syms {
@@ -93,9 +101,18 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
         }
         // Versioned reference matching: "base@VER" binds to the export
         // (base) when the export carries exactly the requested version —
-        // including non-default versions (memcpy@GLIBC_2.2.5).
-        for (base, ver, full) in &versioned_refs {
-            if *base == dsym.name && dsym.version.as_deref() == Some(ver.as_str()) {
+        // including non-default versions (memcpy@GLIBC_2.2.5). The sorted
+        // index bounds the work to this base name rather than all imports.
+        if let Some(version) = dsym.version.as_deref() {
+            let first =
+                versioned_refs.partition_point(|(base, _, _)| base.as_str() < dsym.name.as_str());
+            for (_, requested_version, full) in versioned_refs[first..]
+                .iter()
+                .take_while(|(base, _, _)| base.as_str() == dsym.name)
+            {
+                if requested_version != version {
+                    continue;
+                }
                 if let Some(existing) = globals.get(full) {
                     if !existing.is_defined() && !existing.is_dynamic() {
                         lib_needed = true;
@@ -783,6 +800,61 @@ mod tests {
             &[export("s", weak_data, None, true)]
         ));
         assert!(!needed(&[("s", common)], &[export("s", func, None, true)]));
+    }
+
+    #[test]
+    fn versioned_undefined_references_match_exact_symbol_and_version() {
+        let func = (STB_GLOBAL << 4) | STT_FUNC;
+        let mut globals: FxHashMap<String, GlobalSymbol> = [
+            "api",
+            "api@V1",
+            "api@V2",
+            "api@V3",
+            "other@V1",
+            "other@V2",
+            "missing@V1",
+            "malformed@V1@V2",
+        ]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_string(),
+                GlobalSymbol::new_undefined(&symbol(name, STB_GLOBAL, STT_FUNC, SHN_UNDEF)),
+            )
+        })
+        .collect();
+        let exports = [
+            export("api", func, Some("V1"), false),
+            export("api", func, Some("V2"), true),
+            // Input order differs from the reference order to ensure lookup
+            // uses the requested version, not whichever candidate is first.
+            export("other", func, Some("V2"), false),
+            export("other", func, Some("V1"), false),
+        ];
+
+        assert!(match_shared_library_dynsyms(
+            &exports,
+            "libversions.so",
+            &mut globals,
+        ));
+        for (name, version) in [
+            ("api", "V2"),
+            ("api@V1", "V1"),
+            ("api@V2", "V2"),
+            ("other@V1", "V1"),
+            ("other@V2", "V2"),
+        ] {
+            let resolved = &globals[name];
+            assert!(resolved.is_dynamic(), "{name} must bind dynamically");
+            assert_eq!(resolved.version.as_deref(), Some(version), "{name}");
+            assert_eq!(resolved.from_lib.as_deref(), Some("libversions.so"));
+        }
+        for name in ["api@V3", "missing@V1", "malformed@V1@V2"] {
+            assert!(
+                !globals[name].is_dynamic(),
+                "{name} must not bind to a different version or malformed name"
+            );
+        }
     }
 
     /// An object that both defines `impl@@VER_1` and refers to the
