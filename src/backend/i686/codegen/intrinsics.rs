@@ -3551,13 +3551,6 @@ impl I686Codegen {
     /// this exists to remove, and the allocator only homes a value whose every
     /// read goes through the register-aware paths.
     fn vec_store_result(&mut self, dest: &Value, reg: &'static str) {
-        if std::env::var_os("LCCC_TRACE_VSR").is_some() {
-            let e = self.reg_assignments.get(&dest.0).copied();
-            lccc::cli::stderr_line(format_args!(
-                "[VSR] dest=v{} home={:?} reg={}",
-                dest.0, e.map(|r| r.0), reg
-            ));
-        }
         if let Some(&phys) = self.reg_assignments.get(&dest.0) {
             if super::emit::is_xmm_home(phys) {
                 let home = super::emit::phys_reg_name(phys);
