@@ -3304,6 +3304,9 @@ def _export_dynamic_symbols_test(args, _oracles):
                     stream.write(f'.section .text.{symbol},"ax",@progbits\n')
                     stream.write(f".globl {symbol}\n.type {symbol},@function\n")
                     stream.write(f"{symbol}:\n  ret\n")
+                stream.write('.section .tdata.selected_tls,"awT",@progbits\n')
+                stream.write(".globl selected_tls\n.type selected_tls,@tls_object\n")
+                stream.write(".size selected_tls,4\nselected_tls:\n  .long 7\n")
             with open(consumer_src, "w", encoding="utf-8") as stream:
                 stream.write(".text\n.globl main\n.type main,@function\n")
                 stream.write("main:\n  call dep\n  ret\n")
@@ -3333,24 +3336,25 @@ def _export_dynamic_symbols_test(args, _oracles):
             inputs = [exports_obj, consumer_obj]
             test_cases = [
                 ("pattern", ["--export-dynamic-symbol=selected_*"],
-                 {"selected_one", "selected_two"}, {"unselected", "main"}),
+                 {"selected_one", "selected_two", "selected_tls"}, {"unselected", "main"}),
                 ("question", ["--export-dynamic-symbol=selected_?ne"],
-                 {"selected_one"}, {"selected_two", "unselected", "main"}),
+                 {"selected_one"}, {"selected_two", "selected_tls", "unselected", "main"}),
                 ("bracket", ["--export-dynamic-symbol=selected_[ot]wo"],
-                 {"selected_two"}, {"selected_one", "unselected", "main"}),
+                 {"selected_two"}, {"selected_one", "selected_tls", "unselected", "main"}),
                 ("repeated", ["--export-dynamic-symbol", "selected_two",
                               "--export-dynamic-symbol=unselected"],
-                 {"selected_two", "unselected"}, {"selected_one", "main"}),
+                 {"selected_two", "unselected"}, {"selected_one", "selected_tls", "main"}),
                 ("list", ["--export-dynamic-symbol-list", "exports.map"],
-                 {"selected_one", "unselected"}, {"selected_two", "main"}),
+                 {"selected_one", "unselected"}, {"selected_two", "selected_tls", "main"}),
                 ("all-plus-pattern", ["--export-dynamic",
                                       "--export-dynamic-symbol=selected_*"],
-                 {"selected_one", "selected_two", "unselected", "main"}, set()),
+                 {"selected_one", "selected_two", "selected_tls", "unselected", "main"}, set()),
             ]
             if emulation == "elf_x86_64":
                 test_cases.append(("gc-roots",
                                    ["--gc-sections", "--export-dynamic-symbol=selected_*"],
-                                   {"selected_one", "selected_two"}, {"unselected", "main"}))
+                                   {"selected_one", "selected_two", "selected_tls"},
+                                   {"unselected", "main"}))
             problems = []
             bfd_status = "GNU ld comparison unavailable"
             if bfd:
@@ -3362,7 +3366,7 @@ def _export_dynamic_symbols_test(args, _oracles):
                         errors="replace")[-200:]
                     bfd_provider = None
                 else:
-                    bfd_status = "matched GNU ld 2.47 export decisions"
+                    bfd_status = "matched GNU ld 2.47 exports and TLS dynsym value"
             else:
                 bfd_provider = None
 
@@ -3374,17 +3378,19 @@ def _export_dynamic_symbols_test(args, _oracles):
                                       + built_provider.stderr.decode(errors="replace")[-350:]))
                 continue
 
-            def dynsym_names(path):
+            def dynsym_records(path):
                 inspected = sh([readelf, "--dyn-syms", "-W", path], cwd=td)
                 if inspected.returncode:
                     return None, inspected.stderr.decode(errors="replace")[-200:]
-                names = set()
+                records = {}
                 for line in inspected.stdout.decode(errors="replace").splitlines():
                     fields = line.split()
                     if fields and fields[0].endswith(":") \
                             and fields[0][:-1].isdigit() and int(fields[0][:-1]) != 0:
-                        names.add(fields[-1].split("@")[0])
-                return names, None
+                        records[fields[-1].split("@")[0]] = {
+                            "value": int(fields[1], 16), "type": fields[3], "shndx": fields[6],
+                        }
+                return records, None
 
             for label, flags, included, excluded in test_cases:
                 ours = os.path.join(td, f"lccc-{label}")
@@ -3396,14 +3402,19 @@ def _export_dynamic_symbols_test(args, _oracles):
                     problems.append(f"{label}: lccc link failed: "
                                     f"{linked.stderr.decode(errors='replace')[-250:]}")
                     continue
-                ours_names, error = dynsym_names(ours)
-                if ours_names is None:
+                ours_records, error = dynsym_records(ours)
+                if ours_records is None:
                     problems.append(f"{label}: readelf failed on lccc output: {error}")
                     continue
+                ours_names = set(ours_records)
                 missing = included - ours_names
                 leaked = excluded & ours_names
                 if missing or leaked:
                     problems.append(f"{label}: missing {sorted(missing)}, leaked {sorted(leaked)}")
+                if "selected_tls" in included and "selected_tls" in ours_records:
+                    tls_record = ours_records["selected_tls"]
+                    if tls_record["type"] != "TLS" or tls_record["shndx"] == "UND":
+                        problems.append(f"{label}: selected_tls has invalid dynsym record {tls_record}")
 
                 if bfd_provider:
                     reference = os.path.join(td, f"bfd-{label}")
@@ -3415,14 +3426,24 @@ def _export_dynamic_symbols_test(args, _oracles):
                         problems.append(f"{label}: GNU ld reference link failed: "
                                         f"{ref_linked.stderr.decode(errors='replace')[-250:]}")
                         continue
-                    ref_names, error = dynsym_names(reference)
-                    user_symbols = {"selected_one", "selected_two", "unselected", "main"}
-                    if ref_names is None:
+                    ref_records, error = dynsym_records(reference)
+                    user_symbols = {"selected_one", "selected_two", "selected_tls",
+                                    "unselected", "main"}
+                    if ref_records is None:
                         problems.append(f"{label}: readelf failed on GNU ld output: {error}")
-                    elif (ours_names & user_symbols) != (ref_names & user_symbols):
+                        continue
+                    ref_names = set(ref_records)
+                    if (ours_names & user_symbols) != (ref_names & user_symbols):
                         problems.append(f"{label}: lccc exports "
                                         f"{sorted(ours_names & user_symbols)}, GNU ld exports "
                                         f"{sorted(ref_names & user_symbols)}")
+                    if "selected_tls" in included and "selected_tls" in ref_records \
+                            and "selected_tls" in ours_records \
+                            and ours_records["selected_tls"]["value"] \
+                            != ref_records["selected_tls"]["value"]:
+                        problems.append(
+                            f"{label}: selected_tls value {ours_records['selected_tls']['value']:#x}, "
+                            f"GNU ld value {ref_records['selected_tls']['value']:#x}")
 
             script_path = os.path.join(td, "exports.lds")
             with open(script_path, "w", encoding="utf-8") as stream:

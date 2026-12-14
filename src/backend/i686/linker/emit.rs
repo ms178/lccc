@@ -219,7 +219,7 @@ pub(super) fn emit_executable(
     // shared object references — the loader must be able to bind the DSO's
     // undefined symbol to the executable's definition, which GNU ld always
     // arranges — and, with -E/--export-dynamic, every exportable global.
-    let mut export_syms_for_dynsym: Vec<String> = if is_static {
+    let mut export_syms_for_dynsym: Vec<&String> = if is_static {
         Vec::new()
     } else {
         global_symbols
@@ -232,11 +232,16 @@ pub(super) fn emit_executable(
                         || opts.dynamic_list.matches(n)
                         || dso_refs.contains(n.as_str()))
             })
-            .map(|(n, _)| n.clone())
+            .map(|(n, _)| n)
             .collect()
     };
-    export_syms_for_dynsym.sort();
-    for name in &export_syms_for_dynsym {
+    // Global-symbol keys are unique, so this unstable lexical sort is fully
+    // deterministic without needing a stable tie order.
+    export_syms_for_dynsym.sort_unstable();
+    // Exported definitions are appended as one contiguous hashed-name range.
+    // Keep only that range's bounds; the temporary list borrows map keys.
+    let export_names_start = dynsym_names.len();
+    for &name in &export_syms_for_dynsym {
         let name_off = dynstr.add(name);
         let sym = &global_symbols[name];
         dynsym_entries.push(Elf32Sym {
@@ -250,6 +255,7 @@ pub(super) fn emit_executable(
         dynsym_seen.insert(name.as_str());
         dynsym_names.push(name.clone());
     }
+    let export_names_end = dynsym_names.len();
 
     // No more membership tests are needed. Release borrowed input-name keys
     // before the final output-index map is built from the ordered name vector.
@@ -262,17 +268,21 @@ pub(super) fn emit_executable(
     let all_hashed_syms: Vec<&str> = copy_syms_for_dynsym
         .iter()
         .chain(canonical_syms_for_dynsym.iter())
-        .chain(export_syms_for_dynsym.iter())
         .map(String::as_str)
+        .chain(export_syms_for_dynsym.iter().map(|name| name.as_str()))
         .collect();
 
     // Build .gnu.hash and reorder hashed dynsym entries
     let (gnu_hash_data, sorted_indices) =
         build_gnu_hash_32(&all_hashed_syms, gnu_hash_symoffset as u32);
-
+    // `sorted_indices[new_pos]` maps the final bucket-order slot to its
+    // original hashed-name slot. Translate the exported range through it so
+    // later value patching needs only indices, not another owned name copy.
+    let mut export_dynsym_name_indices = Vec::with_capacity(export_names_end - export_names_start);
     if !sorted_indices.is_empty() {
         let hashed_start = gnu_hash_symoffset;
         let hashed_names_start = hashed_start - 1;
+        debug_assert!(export_names_start >= hashed_names_start);
 
         let orig_entries: Vec<Elf32Sym> = (0..sorted_indices.len())
             .map(|i| dynsym_entries[hashed_start + i].clone())
@@ -287,6 +297,11 @@ pub(super) fn emit_executable(
         let mut entry_slots: Vec<Option<Elf32Sym>> = orig_entries.into_iter().map(Some).collect();
         let mut name_slots: Vec<Option<String>> = orig_names.into_iter().map(Some).collect();
         for (new_pos, &orig_idx) in sorted_indices.iter().enumerate() {
+            let original_name_index = hashed_names_start + orig_idx;
+            // Export definitions are the final names appended before sorting.
+            if original_name_index >= export_names_start {
+                export_dynsym_name_indices.push(hashed_names_start + new_pos);
+            }
             let taken = entry_slots[orig_idx]
                 .take()
                 .expect("bucket permutation must visit each dynsym entry once");
@@ -296,7 +311,17 @@ pub(super) fn emit_executable(
                 .expect("bucket permutation must visit each dynsym name once");
             dynsym_names[hashed_names_start + new_pos] = taken;
         }
+    } else {
+        debug_assert_eq!(
+            export_names_start, export_names_end,
+            "exported definitions must participate in GNU-hash ordering"
+        );
     }
+    debug_assert_eq!(
+        export_dynsym_name_indices.len(),
+        export_names_end - export_names_start,
+        "GNU-hash ordering must retain every exported definition"
+    );
 
     // GNU-hash bucket sorting can move every hashed symbol. Build the
     // one-based relocation index only after that order is final, borrowing
@@ -357,6 +382,10 @@ pub(super) fn emit_executable(
     for name in &all_hashed_syms {
         dynstr2.add(name);
     }
+    // These borrowed keys are needed only while constructing the final hash
+    // and string tables. Release them before later passes mutate global_symbols.
+    drop(all_hashed_syms);
+    drop(export_syms_for_dynsym);
     for (_, vers) in &lib_ver_list {
         for v in vers {
             dynstr2.add(v);
@@ -1549,8 +1578,10 @@ pub(super) fn emit_executable(
     };
 
     // Exported definitions get their final values; a TLS symbol's value is
-    // its offset in the PT_TLS block.
-    for name in &export_syms_for_dynsym {
+    // its offset in the PT_TLS block. These are zero-based dynsym_names
+    // indices; dynsym_map supplies the corresponding one-based ELF index.
+    for &name_index in &export_dynsym_name_indices {
+        let name = &dynsym_names[name_index];
         if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name.as_str())) {
             let (value, shndx) = if sym.sym_type == STT_TLS {
                 (
