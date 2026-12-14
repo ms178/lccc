@@ -269,7 +269,9 @@ pub(super) fn emit_executable(
     // 2. Hashed symbols (copy-reloc symbols) - these are defined and must be
     //    findable through .gnu.hash so the dynamic linker can redirect references
     let mut dyn_sym_names: Vec<String> = Vec::new();
-    let mut dyn_sym_seen: crate::common::fx_hash::FxHashSet<String> =
+    // Membership is temporary; borrow the names from the input lists and
+    // copy them only into the ordered dynsym vector, not a second owned set.
+    let mut dyn_sym_seen: crate::common::fx_hash::FxHashSet<&str> =
         crate::common::fx_hash::FxHashSet::default();
     // A canonical-PLT import is left out of this unhashed prefix: its
     // `st_value` (the PLT entry) is how ld.so redirects every other object's
@@ -277,15 +279,19 @@ pub(super) fn emit_executable(
     // to be in `.gnu.hash`.  It is appended to the hashed part below.
     let is_canonical_plt = |name: &str| globals.get(name).is_some_and(|g| g.canonical_plt);
     for name in plt_names {
-        if !is_canonical_plt(name) && dyn_sym_seen.insert(name.clone()) {
+        if !is_canonical_plt(name) && dyn_sym_seen.insert(name.as_str()) {
             dyn_sym_names.push(name.clone());
         }
     }
     for (name, is_plt) in got_entries {
-        if !name.is_empty() && !*is_plt && !is_canonical_plt(name) && !dyn_sym_seen.contains(name) {
+        if !name.is_empty()
+            && !*is_plt
+            && !is_canonical_plt(name)
+            && !dyn_sym_seen.contains(name.as_str())
+        {
             if let Some(gsym) = globals.get(name) {
                 if gsym.is_dynamic && !gsym.copy_reloc {
-                    dyn_sym_seen.insert(name.clone());
+                    dyn_sym_seen.insert(name.as_str());
                     dyn_sym_names.push(name.clone());
                 }
             }
@@ -302,12 +308,12 @@ pub(super) fn emit_executable(
         .map(|(n, g)| (n.clone(), g.size))
         .collect();
     for (name, _) in &copy_reloc_syms {
-        if dyn_sym_seen.insert(name.clone()) {
+        if dyn_sym_seen.insert(name.as_str()) {
             dyn_sym_names.push(name.clone());
         }
     }
     for name in plt_names {
-        if is_canonical_plt(name) && dyn_sym_seen.insert(name.clone()) {
+        if is_canonical_plt(name) && dyn_sym_seen.insert(name.as_str()) {
             dyn_sym_names.push(name.clone());
         }
     }
@@ -317,7 +323,7 @@ pub(super) fn emit_executable(
     // and index 0 (the null symbol) would make ld.so resolve the slot to the
     // addend alone -- reproducing the very bug this fixes.
     for r in abs_dyn_relocs {
-        if dyn_sym_seen.insert(r.name.clone()) {
+        if dyn_sym_seen.insert(r.name.as_str()) {
             dyn_sym_names.push(r.name.clone());
         }
     }
@@ -330,15 +336,15 @@ pub(super) fn emit_executable(
         layout_opts.dynamic_list.as_ref(),
         export_dynamic_symbols,
     ) {
-        let mut exported: Vec<String> = globals
+        let mut exported: Vec<&String> = globals
             .iter()
             .filter(|(name, g)| exports.exports(name, g))
-            .map(|(n, _)| n.clone())
+            .map(|(name, _)| name)
             .collect();
-        exported.sort(); // deterministic output
+        exported.sort_unstable(); // deterministic output
         for name in exported {
-            if dyn_sym_seen.insert(name.clone()) {
-                dyn_sym_names.push(name);
+            if dyn_sym_seen.insert(name.as_str()) {
+                dyn_sym_names.push(name.clone());
             }
         }
     }
