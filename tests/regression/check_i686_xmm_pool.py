@@ -34,6 +34,7 @@ first was loaded into it first; `dot_i32` summing an uninitialized register
 because a Copy into a home emitted nothing, and nondeterministically because
 a Copy out of a home emitted nothing either.
 """
+import argparse
 import os
 import re
 import shutil
@@ -48,7 +49,11 @@ GCC = shutil.which("gcc-16") or "/home/user/.cache/lccc-toolchains/gcc-16.2/gcc-
 FLAGS = ["-m32", "-O2", "-fno-pie", "-w"]
 
 
-def lccc_bin():
+def lccc_bin(explicit=None):
+    if explicit:
+        if not os.path.exists(explicit):
+            sys.exit(f"FAIL: --lccc {explicit} does not exist")
+        return os.path.abspath(explicit)
     for cand in ("target/fastbuild/lccc", "target/release/lccc", "target/debug/lccc"):
         p = os.path.join(os.path.dirname(HERE), "..", cand)
         if os.path.exists(p):
@@ -70,8 +75,11 @@ def function_body(asm_text, name):
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--lccc", default=None, help="path to the lccc binary")
+    args = ap.parse_args()
     os.makedirs(TMP, exist_ok=True)
-    lccc = lccc_bin()
+    lccc = lccc_bin(args.lccc)
     failures = []
 
     asm = os.path.join(TMP, "asm.s")
