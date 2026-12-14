@@ -2904,8 +2904,10 @@ mod z_isa_level_tests {
             assert!(parsed.no_undefined_version);
             assert_eq!(
                 parsed.named_unimplemented_option_warnings(),
-                vec!["--no-undefined-version ignored: version-script references are not validated"
-                    .to_string()]
+                vec![
+                    "--no-undefined-version ignored: version-script references are not validated"
+                        .to_string()
+                ]
             );
         }
         let fatal = parse_linker_args(&args(&[
