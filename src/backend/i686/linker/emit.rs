@@ -21,7 +21,7 @@ pub(super) fn emit_executable(
     output_sections: &mut Vec<OutputSection>,
     section_name_to_idx: &FxHashMap<String, usize>,
     section_map: &SectionMap,
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     plt_symbols: &[String],
     got_dyn_symbols: &[String],
     got_local_symbols: &[String],
@@ -86,7 +86,7 @@ pub(super) fn emit_executable(
     // vector. The final index map is built from that vector after GNU-hash
     // ordering is fixed, avoiding an owned key copy for every dynsym entry.
     let mut dynsym_seen: FxHashSet<&str> = FxHashSet::default();
-    let mut dynsym_names: Vec<String> = Vec::new();
+    let mut dynsym_names: Vec<SymStr> = Vec::new();
 
     // An import's binding describes this executable's references, not the
     // library's definition: glibc's `puts` is a weak alias of `_IO_puts`, and
@@ -116,7 +116,7 @@ pub(super) fn emit_executable(
     // PLT symbols (unhashed imports)
     for name in plt_symbols.iter().filter(|n| !is_canonical_plt(n)) {
         let name_off = dynstr.add(name);
-        let (bind, stype) = if let Some(sym) = global_symbols.get(name) {
+        let (bind, stype) = if let Some(sym) = global_symbols.get(name.as_str()) {
             (
                 import_binding(name),
                 if sym.sym_type != 0 {
@@ -137,7 +137,7 @@ pub(super) fn emit_executable(
             shndx: SHN_UNDEF,
         });
         dynsym_seen.insert(name.as_str());
-        dynsym_names.push(name.clone());
+        dynsym_names.push(SymStr::new(name));
     }
 
     // GOT-only symbols: only dynamic (imported) symbols go in .dynsym
@@ -148,7 +148,7 @@ pub(super) fn emit_executable(
             continue;
         }
         let name_off = dynstr.add(name);
-        let sym = &global_symbols[name];
+        let sym = &global_symbols[name.as_str()];
         dynsym_entries.push(Elf32Sym {
             name: name_off,
             value: 0,
@@ -158,7 +158,7 @@ pub(super) fn emit_executable(
             shndx: SHN_UNDEF,
         });
         dynsym_seen.insert(name.as_str());
-        dynsym_names.push(name.clone());
+        dynsym_names.push(SymStr::new(name));
     }
 
     let gnu_hash_symoffset = dynsym_entries.len();
@@ -167,7 +167,7 @@ pub(super) fn emit_executable(
     let mut copy_syms_for_dynsym: Vec<String> = global_symbols
         .iter()
         .filter(|(_, s)| s.needs_copy && s.is_dynamic)
-        .map(|(n, _)| n.clone())
+        .map(|(n, _)| n.to_string())
         .collect();
     copy_syms_for_dynsym.sort();
     // One `.bss` slot and one `R_386_COPY` per copied OBJECT: aliases (see
@@ -176,7 +176,7 @@ pub(super) fn emit_executable(
 
     for name in &copy_syms_for_dynsym {
         let name_off = dynstr.add(name);
-        let sym = &global_symbols[name];
+        let sym = &global_symbols[name.as_str()];
         // The library's binding, as GNU ld keeps it: glibc's `environ` stays
         // WEAK next to its GLOBAL alias `__environ`.
         dynsym_entries.push(Elf32Sym {
@@ -190,7 +190,7 @@ pub(super) fn emit_executable(
             shndx: SHN_UNDEF,
         });
         dynsym_seen.insert(name.as_str());
-        dynsym_names.push(name.clone());
+        dynsym_names.push(SymStr::new(name));
     }
 
     // Canonical-PLT imports (hashed: undefined, but valued -- see
@@ -212,14 +212,14 @@ pub(super) fn emit_executable(
             shndx: SHN_UNDEF,
         });
         dynsym_seen.insert(name.as_str());
-        dynsym_names.push(name.clone());
+        dynsym_names.push(SymStr::new(name));
     }
 
     // Definitions the executable exports (hashed): each name a linked
     // shared object references — the loader must be able to bind the DSO's
     // undefined symbol to the executable's definition, which GNU ld always
     // arranges — and, with -E/--export-dynamic, every exportable global.
-    let mut export_syms_for_dynsym: Vec<&String> = if is_static {
+    let mut export_syms_for_dynsym: Vec<&SymStr> = if is_static {
         Vec::new()
     } else {
         global_symbols
@@ -243,7 +243,7 @@ pub(super) fn emit_executable(
     let export_names_start = dynsym_names.len();
     for &name in &export_syms_for_dynsym {
         let name_off = dynstr.add(name);
-        let sym = &global_symbols[name];
+        let sym = &global_symbols[name.as_str()];
         dynsym_entries.push(Elf32Sym {
             name: name_off,
             value: 0, // patched after layout
@@ -287,7 +287,7 @@ pub(super) fn emit_executable(
         let orig_entries: Vec<Elf32Sym> = (0..sorted_indices.len())
             .map(|i| dynsym_entries[hashed_start + i].clone())
             .collect();
-        let orig_names: Vec<String> = (0..sorted_indices.len())
+        let orig_names: Vec<SymStr> = (0..sorted_indices.len())
             .map(|i| dynsym_names[hashed_names_start + i].clone())
             .collect();
 
@@ -295,7 +295,7 @@ pub(super) fn emit_executable(
         // `sorted_indices` is a permutation, so each source slot is visited
         // exactly once and nothing here needs the snapshots again.
         let mut entry_slots: Vec<Option<Elf32Sym>> = orig_entries.into_iter().map(Some).collect();
-        let mut name_slots: Vec<Option<String>> = orig_names.into_iter().map(Some).collect();
+        let mut name_slots: Vec<Option<SymStr>> = orig_names.into_iter().map(Some).collect();
         for (new_pos, &orig_idx) in sorted_indices.iter().enumerate() {
             let original_name_index = hashed_names_start + orig_idx;
             // Export definitions are the final names appended before sorting.
@@ -335,7 +335,7 @@ pub(super) fn emit_executable(
     // ── Build version tables ──────────────────────────────────────────────
     let mut lib_versions: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     for name in &dynsym_names {
-        if let Some(gs) = global_symbols.get(name) {
+        if let Some(gs) = global_symbols.get(name.as_str()) {
             if gs.is_dynamic {
                 if let Some(ref ver) = gs.version {
                     lib_versions
@@ -625,7 +625,7 @@ pub(super) fn emit_executable(
 
     // .hash (SysV), over the final .dynsym order.
     let sysv_hash = (!is_static && opts.hash_style.wants_sysv()).then(|| {
-        let names: Vec<&str> = dynsym_names.iter().map(String::as_str).collect();
+        let names: Vec<&str> = dynsym_names.iter().map(SymStr::as_str).collect();
         linker_common::build_sysv_hash(&names)
     });
     file_offset = align_up(file_offset, 4);
@@ -1104,13 +1104,13 @@ pub(super) fn emit_executable(
                 let size = copy_syms_for_dynsym
                     .iter()
                     .filter(|n| copy_group[*n] == g)
-                    .map(|n| global_symbols[n].size)
+                    .map(|n| global_symbols[n.as_str()].size)
                     .max()
                     .unwrap_or(0);
                 let lib_value = copy_syms_for_dynsym
                     .iter()
                     .find(|n| copy_group[*n] == g)
-                    .map_or(0, |n| global_symbols[n].lib_value);
+                    .map_or(0, |n| global_symbols[n.as_str()].lib_value);
                 let al = linker_common::copy_reloc_align(
                     u64::from(lib_value),
                     u64::from(size),
@@ -1123,7 +1123,7 @@ pub(super) fn emit_executable(
                 a
             }
         };
-        if let Some(sym) = global_symbols.get_mut(name) {
+        if let Some(sym) = global_symbols.get_mut(name.as_str()) {
             sym.copy_addr = addr;
             sym.address = addr;
         }
@@ -1162,7 +1162,7 @@ pub(super) fn emit_executable(
     // Override IFUNC symbol addresses to point to IPLT entries
     let mut ifunc_resolver_addrs: Vec<u32> = Vec::new();
     for (i, name) in ifunc_symbols.iter().enumerate() {
-        if let Some(sym) = global_symbols.get_mut(name) {
+        if let Some(sym) = global_symbols.get_mut(name.as_str()) {
             ifunc_resolver_addrs.push(sym.address);
             sym.address = iplt_vaddr + (i as u32) * iplt_entry_size;
         }
@@ -1323,7 +1323,7 @@ pub(super) fn emit_executable(
         // input.  A correspondent `movl $k`/`R_386_32` path resolves ABS
         // the same way (see `resolve_symbols`).
         for name in got_local_symbols {
-            if let Some(gs) = global_symbols.get(name) {
+            if let Some(gs) = global_symbols.get(name.as_str()) {
                 if has_tls && gs.sym_type == STT_TLS {
                     let tpoff = gs.address as i32 - tls_addr as i32 - tls_mem_size as i32;
                     got_data.extend_from_slice(&(tpoff as u32).to_le_bytes());
@@ -1367,7 +1367,7 @@ pub(super) fn emit_executable(
     for (i, name) in got_dyn_symbols.iter().enumerate() {
         let got_entry_addr = got_vaddr + (got_reserved as u32 + i as u32) * 4;
         let dynsym_idx = dynsym_map[name.as_str()] as u32;
-        let r_type = match global_symbols.get(name) {
+        let r_type = match global_symbols.get(name.as_str()) {
             Some(gs) if gs.sym_type == STT_TLS => R_386_TLS_TPOFF,
             _ => R_386_GLOB_DAT,
         };
@@ -1376,7 +1376,7 @@ pub(super) fn emit_executable(
         rel_dyn_data.extend_from_slice(&r_info.to_le_bytes());
     }
     for name in &copy_reps {
-        if let Some(gs) = global_symbols.get(name) {
+        if let Some(gs) = global_symbols.get(name.as_str()) {
             if let Some(&dynsym_idx) = dynsym_map.get(name.as_str()) {
                 let r_info = ((dynsym_idx as u32) << 8) | 5; // R_386_COPY
                 rel_dyn_data.extend_from_slice(&gs.copy_addr.to_le_bytes());
@@ -1582,7 +1582,10 @@ pub(super) fn emit_executable(
     // indices; dynsym_map supplies the corresponding one-based ELF index.
     for &name_index in &export_dynsym_name_indices {
         let name = &dynsym_names[name_index];
-        if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name.as_str())) {
+        if let (Some(sym), Some(&idx)) = (
+            global_symbols.get(name.as_str()),
+            dynsym_map.get(name.as_str()),
+        ) {
             let (value, shndx) = if sym.sym_type == STT_TLS {
                 (
                     sym.address.wrapping_sub(tls_addr),
@@ -1606,14 +1609,17 @@ pub(super) fn emit_executable(
     // is what keeps PLT-class lookups -- the JUMP_SLOT of our own PLT --
     // binding to the library rather than looping back to the entry.
     for name in &canonical_syms_for_dynsym {
-        if let (Some(sym), Some(&idx)) = (global_symbols.get(name), dynsym_map.get(name.as_str())) {
+        if let (Some(sym), Some(&idx)) = (
+            global_symbols.get(name.as_str()),
+            dynsym_map.get(name.as_str()),
+        ) {
             dynsym_entries[idx].value = sym.address;
         }
     }
 
     // Patch dynsym for copy-reloc symbols
     for name in &copy_syms_for_dynsym {
-        if let Some(sym) = global_symbols.get(name) {
+        if let Some(sym) = global_symbols.get(name.as_str()) {
             if let Some(&idx) = dynsym_map.get(name.as_str()) {
                 dynsym_entries[idx].value = sym.copy_addr;
                 dynsym_entries[idx].shndx = section_of(name, sym, sym.copy_addr);
@@ -2126,7 +2132,7 @@ fn is_exportable(name: &str, s: &LinkerSymbol) -> bool {
 /// else a warning and the start of `.text`.
 pub(super) fn resolve_entry_point(
     entry: Option<&str>,
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     text_start: u32,
 ) -> u32 {
     let name = entry.unwrap_or("_start");
@@ -2153,7 +2159,7 @@ pub(super) fn resolve_entry_point(
 pub(super) fn write_link_map_32(
     opts: &super::options::LinkOptions,
     output_sections: &[OutputSection],
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
 ) -> Result<(), String> {
     if !opts.print_map && opts.map_path.is_none() {
         return Ok(());
@@ -2202,7 +2208,7 @@ pub(super) fn write_link_map_32(
 }
 
 fn assign_symbol_addresses(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     output_sections: &[OutputSection],
     base_addr: u32,
     got_base: u32,
@@ -2225,7 +2231,7 @@ fn assign_symbol_addresses(
     pending_defsyms: &super::link::PendingDefsyms,
 ) -> Result<(), String> {
     global_symbols
-        .entry("_GLOBAL_OFFSET_TABLE_".to_string())
+        .entry(SymStr::new("_GLOBAL_OFFSET_TABLE_"))
         .or_insert(LinkerSymbol {
             address: got_base,
             size: 0,
@@ -2290,7 +2296,7 @@ fn assign_symbol_addresses(
             seeded.insert(*name);
         }
         global_symbols
-            .entry(name.to_string())
+            .entry(SymStr::new(name))
             .or_insert(LinkerSymbol {
                 address: *value as u32,
                 size: 0,
@@ -2483,14 +2489,14 @@ fn write_elf_header(output: &mut [u8], entry_point: u32, ehdr_size: u32, num_phd
 /// each name's group index.  `names` must be sorted, which makes the result
 /// deterministic.
 fn copy_groups(
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     names: &[String],
 ) -> (Vec<String>, FxHashMap<String, usize>) {
     let mut reps: Vec<String> = Vec::new();
     let mut group: FxHashMap<String, usize> = FxHashMap::default();
     let mut by_object: FxHashMap<(&str, u32), usize> = FxHashMap::default();
     for name in names {
-        let sym = &global_symbols[name];
+        let sym = &global_symbols[name.as_str()];
         let g = if sym.lib_value != 0 {
             *by_object
                 .entry((sym.dynlib.as_str(), sym.lib_value))
@@ -2507,7 +2513,7 @@ fn copy_groups(
         // under-fills the group-max slot and the tail stays zero (same
         // address, different st_size — e.g. a first-seen 4-byte alias would
         // truncate an 8-byte read). Weak-vs-strong still upgrades on ties.
-        let rep = &global_symbols[&reps[g]];
+        let rep = &global_symbols[reps[g].as_str()];
         if sym.size > rep.size
             || (sym.size == rep.size && rep.binding == STB_WEAK && sym.binding != STB_WEAK)
         {
@@ -2578,8 +2584,8 @@ mod tests {
         let mut syms = FxHashMap::default();
         let (n4, s4) = copy_alias("alias4", 4, STB_GLOBAL);
         let (n8, s8) = copy_alias("alias8", 8, STB_GLOBAL);
-        syms.insert(n4, s4);
-        syms.insert(n8, s8);
+        syms.insert(SymStr::new(&n4), s4);
+        syms.insert(SymStr::new(&n8), s8);
         let names = vec!["alias4".to_string(), "alias8".to_string()];
         let (reps, group) = copy_groups(&syms, &names);
         assert_eq!(reps.len(), 1);
@@ -2590,8 +2596,8 @@ mod tests {
         let mut syms = FxHashMap::default();
         let (nw, sw) = copy_alias("weak8", 8, STB_WEAK);
         let (ns, ss) = copy_alias("strong8", 8, STB_GLOBAL);
-        syms.insert(nw, sw);
-        syms.insert(ns, ss);
+        syms.insert(SymStr::new(&nw), sw);
+        syms.insert(SymStr::new(&ns), ss);
         let names = vec!["strong8".to_string(), "weak8".to_string()];
         let (reps, _) = copy_groups(&syms, &names);
         assert_eq!(reps.len(), 1);

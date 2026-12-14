@@ -10,6 +10,20 @@ use super::types::*;
 use crate::backend::elf::SHF_COMPRESSED;
 use crate::backend::linker_common::inflate::decompress_input_section;
 
+/// Read a symbol name into `SymStr` without allocating an intermediate `String`.
+/// Normal UTF-8/ASCII names remain borrowed from the input string table until
+/// copied once into inline or heap-backed storage.
+fn read_symbol_name(data: &[u8], offset: usize) -> SymStr {
+    // The common path stays borrowed through the inline-string conversion.
+    // Keep the historical lossy fallback for non-UTF-8 ELF names; malformed
+    // names are legal bytes in ELF string tables, though uncommon in practice.
+    if let Some(name) = crate::backend::elf::read_cstr_ref(data, offset) {
+        return SymStr::new(name.strip_suffix("@PLT").unwrap_or(name));
+    }
+    let owned = read_cstr(data, offset);
+    SymStr::new(owned.strip_suffix("@PLT").unwrap_or(&owned))
+}
+
 /// Return a checked byte range from an ELF input.  Offsets and sizes are
 /// attacker-controlled u32 values, so addition must happen in checked usize
 /// arithmetic rather than wrapping before the slice operation.
@@ -205,10 +219,7 @@ pub(super) fn parse_elf32(data: &[u8], filename: &str) -> Result<InputObject, St
             let st_info = entry[12];
             let st_other = entry[13];
             let st_shndx = read_u16(entry, 14);
-            let mut sym_name = read_cstr(strtab_data, st_name as usize);
-            if sym_name.ends_with("@PLT") {
-                sym_name.truncate(sym_name.len() - 4);
-            }
+            let sym_name = read_symbol_name(strtab_data, st_name as usize);
             symbols.push(InputSymbol {
                 name: sym_name,
                 value: st_value,
@@ -395,5 +406,32 @@ mod tests {
     fn short_elf_header_is_diagnostic_not_a_panic() {
         let err = parse_elf32(&[0; 16], "bad.o").err().expect("must reject");
         assert!(err.contains("too small"), "{err}");
+    }
+
+    #[test]
+    fn symbol_names_are_borrowed_into_inline_storage_and_plt_suffix_is_removed() {
+        let table = b"\0short_export@PLT\0a_symbol_name_longer_than_the_inline_capacity\0";
+        let short = read_symbol_name(table, 1);
+        assert_eq!(short.as_str(), "short_export");
+        assert!(short.is_inline());
+
+        let long_offset = table
+            .windows(b"a_symbol".len())
+            .position(|window| window == b"a_symbol")
+            .expect("long name is in the test table");
+        let long = read_symbol_name(table, long_offset);
+        assert_eq!(
+            long.as_str(),
+            "a_symbol_name_longer_than_the_inline_capacity"
+        );
+        assert!(!long.is_inline());
+    }
+
+    #[test]
+    fn invalid_utf8_symbol_names_preserve_the_lossy_elf_fallback() {
+        let name = read_symbol_name(b"\0bad\xffname@PLT\0", 1);
+        assert_eq!(name.as_str(), "bad�name");
+        assert!(name.is_inline());
+        assert_eq!(read_symbol_name(b"", usize::MAX).as_str(), "");
     }
 }

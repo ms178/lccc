@@ -3191,7 +3191,13 @@ def _i686_dynsym_index_map_test(args, oracles):
         return Result(name, "SKIP", "needs Clang, readelf and the built lccc-ld")
 
     count = 192
-    expected = {f"export_{i:04d}" for i in range(count)}
+
+    def export_name(index):
+        if index % 2 == 0:
+            return f"export_{index:04d}"
+        return f"export_{index:04d}_with_a_long_heap_backed_symbol_name"
+
+    expected = {export_name(i) for i in range(count)}
     with tempfile.TemporaryDirectory(prefix="lnk.i686-dynsym.") as td:
         exports_src = os.path.join(td, "exports.s")
         exports_obj = os.path.join(td, "exports.o")
@@ -3204,7 +3210,7 @@ def _i686_dynsym_index_map_test(args, oracles):
         with open(exports_src, "w", encoding="utf-8") as stream:
             stream.write(".text\n")
             for i in range(count):
-                symbol = f"export_{i:04d}"
+                symbol = export_name(i)
                 stream.write(f".globl {symbol}\n.type {symbol},@function\n{symbol}:\n  ret\n")
         with open(consumer_src, "w", encoding="utf-8") as stream:
             stream.write(".text\n.globl main\n.type main,@function\nmain:\n")
@@ -3270,7 +3276,11 @@ def _i686_dynsym_index_map_test(args, oracles):
         for symbol in expected:
             if symbol not in symtab_values or dyn_symbols[symbol][1] != symtab_values[symbol]:
                 return Result(name, "FAIL", f".dynsym value/index mismatch for {symbol}")
-    return Result(name, "PASS", "192 exported definitions, repeated PLT calls, indices verified")
+    return Result(
+        name,
+        "PASS",
+        "192 exported definitions (96 inline, 96 heap-backed), repeated PLT calls, indices verified",
+    )
 
 
 def _export_dynamic_symbols_test(args, _oracles):

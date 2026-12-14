@@ -705,8 +705,8 @@ impl Resolver<'_> {
                         .iter()
                         .any(|s| s.section_index == SHN_UNDEF && s.name == *alias)
                 });
-            state.defined.insert(alias.clone());
-            state.undefined.remove(alias);
+            state.defined.insert(SymStr::new(alias));
+            state.undefined.remove(alias.as_str());
             if referenced {
                 for t in expression_symbols(target) {
                     state.demand(&t);
@@ -1081,14 +1081,14 @@ fn bind_shared_commons(
 /// Defined / still-demanded symbol sets for demand extraction.
 #[derive(Default)]
 struct Extraction {
-    defined: FxHashSet<String>,
-    undefined: FxHashSet<String>,
+    defined: FxHashSet<SymStr>,
+    undefined: FxHashSet<SymStr>,
 }
 
 impl Extraction {
     fn add_defs(&mut self, obj: &InputObject) {
         for sym in obj.symbols.iter().filter(|s| is_global_def(s)) {
-            self.undefined.remove(&sym.name);
+            self.undefined.remove(sym.name.as_str());
             self.defined.insert(sym.name.clone());
         }
     }
@@ -1101,7 +1101,7 @@ impl Extraction {
 
     fn demand(&mut self, name: &str) {
         if !self.defined.contains(name) {
-            self.undefined.insert(name.to_string());
+            self.undefined.insert(SymStr::new(name));
         }
     }
 
@@ -1114,7 +1114,7 @@ impl Extraction {
     fn wants(&self, obj: &InputObject) -> bool {
         obj.symbols
             .iter()
-            .any(|sym| is_global_def(sym) && self.undefined.contains(&sym.name))
+            .any(|sym| is_global_def(sym) && self.undefined.contains(sym.name.as_str()))
     }
 
     /// A linked shared object: the names it exports (default versions --
@@ -1122,8 +1122,8 @@ impl Extraction {
     /// it, and its own strong references demand definitions.
     fn provide(&mut self, lib: &SharedLib, defs: &[DynSymInfo]) {
         for def in defs.iter().filter(|d| d.is_default_ver) {
-            self.undefined.remove(&def.name);
-            self.defined.insert(def.name.clone());
+            self.undefined.remove(def.name.as_str());
+            self.defined.insert(SymStr::new(&def.name));
         }
         for (name, weak) in &lib.undefs {
             if !*weak {
@@ -1145,11 +1145,11 @@ fn apply_wrap(obj: &mut InputObject, wrap: &[String]) {
         if sym.section_index != SHN_UNDEF || sym.name.is_empty() {
             continue;
         }
-        if wrap.contains(&sym.name) {
-            sym.name = format!("__wrap_{}", sym.name);
+        if wrap.iter().any(|name| name == sym.name.as_str()) {
+            sym.name = SymStr::new(&format!("__wrap_{}", sym.name));
         } else if let Some(real) = sym.name.strip_prefix("__real_") {
-            if wrap.iter().any(|w| w == real) {
-                sym.name = real.to_string();
+            if wrap.iter().any(|name| name == real) {
+                sym.name = SymStr::new(real);
             }
         }
     }
@@ -1224,7 +1224,7 @@ pub(super) fn resolve_archive_members(
             let wanted = archive_pool[i]
                 .symbols
                 .iter()
-                .any(|sym| is_global_def(sym) && state.undefined.contains(&sym.name));
+                .any(|sym| is_global_def(sym) && state.undefined.contains(sym.name.as_str()));
             if !wanted {
                 i += 1;
                 continue;
@@ -1281,7 +1281,7 @@ mod tests {
             symbols: symbols
                 .iter()
                 .map(|&(sym, section_index, visibility)| InputSymbol {
-                    name: sym.to_string(),
+                    name: SymStr::new(sym),
                     value: 4,
                     size: 4,
                     binding: STB_GLOBAL,
@@ -1499,7 +1499,7 @@ mod tests {
 
     fn sym(name: &str, shndx: u16, binding: u8) -> InputSymbol {
         InputSymbol {
-            name: name.to_string(),
+            name: SymStr::new(name),
             value: 0,
             size: 0,
             binding,
@@ -1515,6 +1515,36 @@ mod tests {
             symbols,
             filename: name.to_string(),
         }
+    }
+
+    #[test]
+    fn extraction_sets_store_short_names_inline_and_keep_long_names() {
+        let short = "needed_symbol";
+        let long = "a_symbol_name_longer_than_the_inline_capacity";
+        let mut extraction = Extraction::default();
+        extraction.demand(short);
+        extraction.demand(long);
+        let definitions = obj(
+            "member.o",
+            vec![sym(short, 1, STB_GLOBAL), sym(long, 1, STB_GLOBAL)],
+        );
+
+        extraction.add_defs(&definitions);
+        assert!(extraction.undefined.is_empty());
+        assert!(extraction.defined.contains(short));
+        assert!(extraction.defined.contains(long));
+        assert!(
+            extraction
+                .defined
+                .iter()
+                .any(|name| name.as_str() == short && name.is_inline())
+        );
+        assert!(
+            extraction
+                .defined
+                .iter()
+                .any(|name| name.as_str() == long && !name.is_inline())
+        );
     }
 
     #[test]

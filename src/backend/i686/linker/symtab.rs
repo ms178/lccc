@@ -29,7 +29,7 @@ pub(super) fn build(
     inputs: &[InputObject],
     section_map: &SectionMap,
     output_sections: &[OutputSection],
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     section_name_to_idx: &FxHashMap<String, usize>,
     shdrs: &[Shdr32],
     tls_addr: u32,

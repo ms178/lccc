@@ -123,7 +123,7 @@ fn trace_inputs_32(inputs: &[InputObject], resolved: &super::input::ResolvedInpu
 
 fn apply_visibility_controls_32(
     inputs: &[InputObject],
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     opts: &LinkOptions,
 ) -> Result<(), String> {
     if !opts.exclude_libs.is_empty() {
@@ -136,7 +136,7 @@ fn apply_visibility_controls_32(
                     && sym.binding != STB_LOCAL
                     && !sym.name.is_empty()
                 {
-                    if let Some(gs) = global_symbols.get_mut(&sym.name) {
+                    if let Some(gs) = global_symbols.get_mut(sym.name.as_str()) {
                         if gs.is_defined && !gs.is_dynamic && gs.visibility == STV_DEFAULT {
                             gs.visibility = STV_HIDDEN;
                         }
@@ -169,7 +169,7 @@ fn apply_visibility_controls_32(
 
 /// Use the resolved binding, not whichever undefined input was seen first.
 fn unresolved_dynamic_32<'a>(
-    globals: &'a FxHashMap<String, LinkerSymbol>,
+    globals: &'a GlobalSymbols,
     dynlib_syms: &DynlibSyms,
     sections: &FxHashMap<String, usize>,
 ) -> Vec<&'a str> {
@@ -188,7 +188,7 @@ fn unresolved_dynamic_32<'a>(
 #[allow(clippy::too_many_arguments)]
 fn finish_pie_32(
     inputs: &[InputObject],
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     output_sections: &mut Vec<OutputSection>,
     section_name_to_idx: &FxHashMap<String, usize>,
     section_map: &SectionMap,
@@ -404,7 +404,7 @@ pub(super) struct PendingDefsyms {
     plan: crate::backend::linker_common::defsym::DefsymPlan,
     /// Input definitions a `--defsym` overrides but also reads (`a=a+1`),
     /// as they were before the override.
-    shadow: FxHashMap<String, LinkerSymbol>,
+    shadow: GlobalSymbols,
     /// Finally-defined names whose value is computed, with the position of
     /// the defining statement.
     computed: Vec<(String, usize)>,
@@ -421,7 +421,7 @@ pub(super) struct PendingDefsyms {
 /// [`evaluate_pending_defsyms`], when the referenced symbols have their
 /// final addresses.
 fn apply_defsyms(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     defs: &[(String, String)],
 ) -> Result<PendingDefsyms, String> {
     use crate::backend::linker_common::defsym::{DefsymPlan, LinkSym};
@@ -437,10 +437,10 @@ fn apply_defsyms(
         }
         _ => LinkSym::Undefined,
     })?;
-    let shadow: FxHashMap<String, LinkerSymbol> = plan
+    let shadow: GlobalSymbols = plan
         .shadowed_names()
         .into_iter()
-        .filter_map(|n| global_symbols.get(n).map(|g| (n.to_string(), g.clone())))
+        .filter_map(|n| global_symbols.get(n).map(|g| (SymStr::new(n), g.clone())))
         .collect();
     let mut computed = Vec::new();
     for st in plan.finals() {
@@ -452,12 +452,12 @@ fn apply_defsyms(
                 .cloned()
         });
         if let Some(sym) = copied {
-            global_symbols.insert(st.name.clone(), sym);
+            global_symbols.insert(SymStr::new(&st.name), sym);
             continue;
         }
         computed.push((st.name.clone(), st.index - 1));
         global_symbols.insert(
-            st.name.clone(),
+            SymStr::new(&st.name),
             LinkerSymbol {
                 address: 0,
                 size: 0,
@@ -499,7 +499,7 @@ fn apply_defsyms(
 /// shadowed definitions.  Arithmetic wraps as unsigned 64-bit and the
 /// result is truncated to the 32-bit address space, as in GNU ld.
 pub(super) fn evaluate_pending_defsyms(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     pending: &PendingDefsyms,
     place: &dyn Fn(&LinkerSymbol) -> u32,
 ) -> Result<(), String> {
@@ -518,7 +518,7 @@ pub(super) fn evaluate_pending_defsyms(
         })?;
     for (name, pos) in &pending.computed {
         let entry = global_symbols
-            .get_mut(name)
+            .get_mut(name.as_str())
             .ok_or_else(|| format!("--defsym {name}: symbol vanished before evaluation"))?;
         entry.address = values[*pos]
             .ok_or_else(|| format!("internal error: --defsym {name} was not evaluated"))?
@@ -647,10 +647,7 @@ pub fn link_shared(
 /// the copy (because its strong alias would have stayed behind) and patch
 /// every reference in the code instead -- a `DT_TEXTREL` executable for
 /// every non-PIC program that names `environ`, where GNU ld emits a copy.
-pub(super) fn register_copy_aliases(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
-    dynlib_syms: &DynlibSyms,
-) {
+pub(super) fn register_copy_aliases(global_symbols: &mut GlobalSymbols, dynlib_syms: &DynlibSyms) {
     let copied: FxHashSet<(String, u32)> = global_symbols
         .values()
         .filter(|s| {
@@ -671,13 +668,13 @@ pub(super) fn register_copy_aliases(
         {
             continue;
         }
-        match global_symbols.get_mut(name) {
+        match global_symbols.get_mut(name.as_str()) {
             // Not referenced by the executable: it still has to be defined
             // at the copy for the library's sake.
             None => {
                 let mut alias = LinkerSymbol::dynamic_import(d);
                 alias.needs_copy = true;
-                global_symbols.insert(name.clone(), alias);
+                global_symbols.insert(SymStr::new(name), alias);
             }
             // Referenced only through the GOT, or not at all yet: join the
             // copy so its GLOB_DAT resolves there too.
@@ -702,10 +699,7 @@ pub(super) const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
 /// address pass off it; the emitters place it with
 /// [`tls_module_base_address`].  Without TLS output there is nothing to
 /// anchor and the reference stays undefined (and is reported as such).
-fn define_tls_module_base(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
-    output_sections: &[OutputSection],
-) {
+fn define_tls_module_base(global_symbols: &mut GlobalSymbols, output_sections: &[OutputSection]) {
     let Some(g) = global_symbols.get_mut(TLS_MODULE_BASE) else {
         return;
     };
@@ -729,7 +723,7 @@ fn define_tls_module_base(
 /// `v@dtpoff` resolves TP-relative, so the anchor is the END of the block
 /// (the thread pointer, ntpoff 0), as GNU ld and lld place it.
 pub(super) fn tls_module_base_address(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     tls_addr: u32,
     tls_mem_size: u32,
     executable: bool,

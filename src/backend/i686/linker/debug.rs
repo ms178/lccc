@@ -82,7 +82,7 @@ fn symbol_address(
     sym: &InputSymbol,
     section_map: &SectionMap,
     output_sections: &[OutputSection],
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
 ) -> Option<u32> {
     let in_section = sym.section_index != SHN_UNDEF
         && sym.section_index != SHN_ABS
@@ -123,7 +123,7 @@ pub(super) fn apply_debug_relocations(
     inputs: &[InputObject],
     section_map: &SectionMap,
     output_sections: &mut [OutputSection],
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     tls_addr: u32,
     got_base: u32,
     shared_object: bool,

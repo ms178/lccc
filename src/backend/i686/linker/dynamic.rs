@@ -19,7 +19,7 @@ use crate::common::fx_hash::FxHashMap;
 /// pass, so it is usable as soon as layout has placed that section (and its
 /// presence, which never depends on layout, as soon as sections exist).
 pub(super) fn image_function_addr(
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     output_sections: &[OutputSection],
     name: &str,
 ) -> Option<u32> {

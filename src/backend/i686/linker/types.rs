@@ -5,6 +5,7 @@
 //! (relocation types, dynamic tags with i32 types for ELF32) live here rather
 //! than in the shared `elf` module which uses u64/i64 for ELF64.
 
+pub(super) use crate::backend::linker_common::SymStr;
 use crate::common::fx_hash::FxHashMap;
 
 // Re-export shared ELF constants used throughout the linker
@@ -180,7 +181,9 @@ pub(super) struct InputSection {
 /// A parsed symbol from an input .o file.
 #[derive(Clone, Debug)]
 pub(super) struct InputSymbol {
-    pub name: String,
+    /// ELF name stored inline for the common short-symbol case. Parsing uses
+    /// `read_cstr_ref` so names do not first allocate an intermediate String.
+    pub name: SymStr,
     pub value: u32,
     pub size: u32,
     pub binding: u8,
@@ -239,6 +242,11 @@ pub(super) struct LinkerSymbol {
     /// address and `&f` compares equal everywhere (the psABI "canonical PLT").
     pub canonical_plt: bool,
 }
+
+/// The i686 global-symbol table stores its keys inline when names fit in
+/// `SymStr`'s small-string representation, avoiding one heap allocation per
+/// common short ELF symbol while retaining borrowed `&str` lookups.
+pub(super) type GlobalSymbols = FxHashMap<SymStr, LinkerSymbol>;
 
 /// True when a shared-library export of ELF type `sym_type`, defined at a
 /// library address inside (`in_exec`) or outside an executable LOAD
