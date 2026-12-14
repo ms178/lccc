@@ -4155,6 +4155,116 @@ fn collect_safe_folded_index_homes(
     result
 }
 
+/// Value -> base values of the `GetElementPtr`s that read it as their *offset*
+/// operand. A GEP whose base is homed folds to the `base(, index*scale)` SIB
+/// form (`ensure_sib_index_form`), so the offset chain feeding it is dead code
+/// and the emitter never reads it. That is what lets the allocator treat the
+/// `Cast`/`Shl` staging chain that computes those offsets as %edx-clean: the
+/// chain's result is only ever consumed by GEPs, and a homed base makes every
+/// consumer dead. Sound by construction — the refinement only ever *clears* a
+/// hazard whose consumer set is provably dead, and only when the consumer's
+/// base actually has a home.
+fn collect_gep_offset_bases(func: &IrFunction) -> FxHashMap<u32, Vec<u32>> {
+    let mut out: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::GetElementPtr { base, offset, .. } = inst
+                && let Operand::Value(rv) = offset
+            {
+                out.entry(rv.0).or_default().push(base.0);
+            }
+        }
+    }
+    out
+}
+
+/// Values that transitively feed a GEP offset operand: the offset chain
+/// itself (the `Cast`/`Shl`/`Add` staging that computes the byte offset) plus
+/// everything upstream of it. When every GEP-offset base is homed the whole
+/// chain is dead code, so every point defining a chain value is %edx-clean.
+fn collect_offset_chain_values(
+    func: &IrFunction,
+    gep_offset_bases: &FxHashMap<u32, Vec<u32>>,
+) -> FxHashSet<u32> {
+    let mut chain: FxHashSet<u32> = gep_offset_bases.keys().copied().collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                let Some(dest) = inst.dest() else { continue };
+                if !chain.contains(&dest.0) {
+                    continue;
+                }
+                for u in inst.used_values() {
+                    if chain.insert(u) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    chain
+}
+
+/// Hazard points that are `Load`s of any value in `bases`. A load whose
+/// pointer is homed reads `movX (%reg,…)` directly and never stages the
+/// pointer through %ecx, so the point is %ecx-clean once the base has a home.
+/// Point numbering matches `collect_i686_scratch_hazard_points`.
+fn load_staging_points(func: &IrFunction, bases: &FxHashSet<u32>) -> FxHashSet<u32> {
+    let mut out: FxHashSet<u32> = FxHashSet::default();
+    let mut point = 0u32;
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::Load { ptr, .. } = inst
+                && bases.contains(&ptr.0)
+            {
+                out.insert(point);
+            }
+            point += 1;
+        }
+        point += 1; // terminator
+    }
+    out
+}
+
+/// Hazard points whose address base is register-homed: `Load`s and `Store`s
+/// (ptr). With a homed pointer the emitter reads `movX (%reg)` / writes
+/// `(%reg)` directly and never stages the address through %ecx, so the point
+/// is %ecx-clean. A `GetElementPtr` is %ecx-clean only when BOTH its base and
+/// its offset are homed (the `leaq (%base,%off),%dest` path) or its offset is
+/// a constant (the `leal off(%base),%dest` path); the general slot-offset
+/// path stages through %ecx. Point numbering matches
+/// `collect_i686_scratch_hazard_points`.
+fn address_base_homed_points(
+    func: &IrFunction,
+    assignments: &FxHashMap<u32, PhysReg>,
+) -> FxHashSet<u32> {
+    let mut out: FxHashSet<u32> = FxHashSet::default();
+    let mut point = 0u32;
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let homed = match inst {
+                Instruction::GetElementPtr { base, offset, .. } => {
+                    assignments.contains_key(&base.0)
+                        && (matches!(offset, Operand::Const(_))
+                            || matches!(offset, Operand::Value(ov) if assignments.contains_key(&ov.0)))
+                }
+                Instruction::Load { ptr, .. } | Instruction::Store { ptr, .. } => {
+                    assignments.contains_key(&ptr.0)
+                }
+                _ => false,
+            };
+            if homed {
+                out.insert(point);
+            }
+            point += 1;
+        }
+        point += 1; // terminator
+    }
+    out
+}
+
 /// Loop weight of the block defining each deferred fold address: the weight
 /// at which that GEP's read of its base entered `use_count`.
 fn fold_def_block_weights(
@@ -7582,9 +7692,55 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
     // folds to `movsbl digits(,%edx),%eax` — GCC's shape, −5 insns/iter.
     if !config.ra_config.no_iterated_hazard && i686_scratch_pool(config) {
         // Phase 2d's pointer-cleanliness set (loads whose pointers stage no
-        // %ecx) — recomputed here for the refined hazard collection.
-        let ecx_clean_ptrs_2h =
+        // %ecx) — recomputed here for the refined hazard collection, and
+        // again after step A homes the GEP-offset bases.
+        let mut ecx_clean_ptrs_2h =
             i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
+        // Value -> bases of the GEPs that read it as their offset operand. A
+        // GEP with a homed base folds to SIB form, so the offset chain feeding
+        // it is dead and the staging register it clobbers is free (refinement
+        // (d) below).
+        let gep_offset_bases = collect_gep_offset_bases(func);
+        // The full offset chain (Cast/Shl/… feeding the GEP offsets) and the
+        // union of every GEP-offset base. The chain is dead when ALL bases
+        // are homed.
+        let offset_chain_values = collect_offset_chain_values(func, &gep_offset_bases);
+        let mut all_chain_bases: FxHashSet<u32> = FxHashSet::default();
+        for bases in gep_offset_bases.values() {
+            for &b in bases {
+                all_chain_bases.insert(b);
+            }
+        }
+        // Hazard-point numbering matches collect_i686_scratch_hazard_points:
+        // one point per instruction, one per terminator. Map each point to the
+        // value it defines (terminators define none).
+        let point_dest: FxHashMap<u32, u32> = {
+            let mut m: FxHashMap<u32, u32> = FxHashMap::default();
+            let mut point = 0u32;
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    if let Some(d) = inst.dest() {
+                        m.insert(point, d.0);
+                    }
+                    point += 1;
+                }
+                point += 1; // terminator
+            }
+            m
+        };
+        let point_kind: FxHashMap<u32, &'static str> = {
+            let mut m: FxHashMap<u32, &'static str> = FxHashMap::default();
+            let mut point = 0u32;
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    m.insert(point, inst_kind_name(inst));
+                    point += 1;
+                }
+                m.insert(point, "term");
+                point += 1;
+            }
+            m
+        };
         for round in 0..2 {
             let (ecx_hazards_h, edx_hazards_h) = collect_i686_scratch_hazard_points_refined(
                 func,
@@ -7593,6 +7749,355 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 Some(&assignments),
                 &config.ra_config,
             );
+            let mut ecx_hazards_h = ecx_hazards_h;
+            let mut edx_hazards_h = edx_hazards_h;
+            // Round 0, step 0: re-home scratch (%edx/%ecx) holders that
+            // overlap a GEP-offset base to a callee-saved register where
+            // they fit, freeing the scratch register for the base. A value
+            // moved to a non-overlapping register is always sound; the i686
+            // prologue saves all four callee-saved registers unconditionally,
+            // so no new save/restore is introduced. Iterate: one move can
+            // free a register that lets another blocker move.
+            if round == 0 && !all_chain_bases.is_empty() {
+                let callee: Vec<PhysReg> = config
+                    .available_regs
+                    .iter()
+                    .filter(|r| r.0 <= 3)
+                    .copied()
+                    .collect();
+                let base_ivs: Vec<(u32, u32)> = all_chain_bases
+                    .iter()
+                    .filter_map(|&b| iv_map.get(&b).copied())
+                    .collect();
+                let mut rehomed = true;
+                while rehomed {
+                    rehomed = false;
+                    let blockers: Vec<u32> = assignments
+                        .iter()
+                        .filter(|pair| {
+                            (pair.1.0 == 5 || pair.1.0 == 4)
+                                && iv_map.get(&pair.0).is_some_and(|&h| {
+                                    base_ivs
+                                        .iter()
+                                        .any(|&b| intervals_overlap(h, b))
+                                })
+                        })
+                        .map(|pair| *pair.0)
+                        .collect();
+                    for &v in &blockers {
+                        let Some(&(s, e)) = iv_map.get(&v) else {
+                            continue;
+                        };
+                        let reg = callee.iter().copied().find(|&cr| {
+                            !assignments.iter().any(|(ov, &hr)| {
+                                hr == cr
+                                    && ov != &v
+                                    && iv_map.get(ov).is_some_and(|&h| {
+                                        intervals_overlap((s, e), h)
+                                    })
+                            })
+                        });
+                        if let Some(cr) = reg {
+                            if config.ra_config.debug_ra_intervals {
+                                lccc::cli::stderr_line(format_args!(
+                                    "[RA-P2h] fn={} step0 rehome v{} {:?}->{:?}",
+                                    func.name, v, assignments.get(&v), cr
+                                ));
+                            }
+                            assignments.insert(v, cr);
+                            rehomed = true;
+                        }
+                    }
+                }
+            }
+            // Round 0, step A: home the GEP-offset bases first. The offset
+            // chain that feeds them is dead exactly when EVERY base is homed,
+            // so the bases can be placed before the chain hazards vanish —
+            // breaking the fixpoint that otherwise blocks them (the chain
+            // blocks the bases, the bases dead the chain). Placement uses the
+            // *effective* hazards (chain and pointer-staging points ignored,
+            // since homing the bases removes them); the assignment is then
+            // validated against the genuinely recomputed hazards and reverted
+            // if any base would be clobbered.
+            if round == 0 {
+                let chain_bases = &all_chain_bases;
+                let unassigned_bases: Vec<u32> = chain_bases
+                    .iter()
+                    .filter(|&&b| !assignments.contains_key(&b))
+                    .copied()
+                    .collect();
+                if !unassigned_bases.is_empty() {
+                    let base_set: FxHashSet<u32> = unassigned_bases.iter().copied().collect();
+                    let chain_points: FxHashSet<u32> = edx_hazards_h
+                        .iter()
+                        .filter(|&p| {
+                            point_dest
+                                .get(&p)
+                                .is_some_and(|&d| offset_chain_values.contains(&d))
+                        })
+                        .copied()
+                        .collect();
+                    let ecx_stage_points = load_staging_points(func, &base_set);
+                    // Placement ignores ALL hazard points: the bases' own
+                    // homing removes the staging hazards (loads/GEPs fold, the
+                    // offset chain dies), so the genuine hazards are only known
+                    // after placement. The assignment is validated against the
+                    // recomputed hazards below and reverted if unsound.
+                    let edx_eff: Vec<u32> = Vec::new();
+                    let ecx_eff: Vec<u32> = Vec::new();
+                    let _ = (&chain_points, &ecx_stage_points);
+                    let eff_for = |r: PhysReg| -> &Vec<u32> {
+                        if r.0 == 5 {
+                            &edx_eff
+                        } else {
+                            &ecx_eff
+                        }
+                    };
+                    if config.ra_config.debug_ra_intervals {
+                        lccc::cli::stderr_line(format_args!(
+                            "[RA-P2h] fn={} stepA raw_ecx={:?} raw_edx={:?} chain_pts={:?} stage_pts={:?}",
+                            func.name, ecx_hazards_h, edx_hazards_h, chain_points, ecx_stage_points
+                        ));
+                    }
+                    let mut tentative: Vec<(u32, PhysReg)> = Vec::new();
+                    let mut displaced: Vec<(u32, PhysReg)> = Vec::new();
+                    let mut all_placed = true;
+                    for &b in &unassigned_bases {
+                        let Some(&(s, e)) = iv_map.get(&b) else {
+                            all_placed = false;
+                            break;
+                        };
+                        let iv = LiveInterval {
+                            start: s,
+                            end: e,
+                            value_id: b,
+                        };
+                        // Prefer a register with no overlapping holder; else
+                        // take one whose overlapping holders are ALL strictly
+                        // shorter (they spill to their stack slot, which is
+                        // always sound) so a long-lived base can win the
+                        // register over short-lived scratch.
+                        let pick = [PhysReg(5), PhysReg(4)].into_iter().find_map(|r| {
+                            if !config.caller_saved_regs.contains(&r)
+                                || overlaps_inclusive_skip_birth_liveness(
+                                    &liveness,
+                                    Some(&coalesce_groups),
+                                    &iv,
+                                    eff_for(r),
+                                )
+                            {
+                                return None;
+                            }
+                            let overlap: Vec<u32> = assignments
+                                .iter()
+                                .filter(|pair| {
+                                    *pair.1 == r
+                                        && iv_map.get(pair.0).is_some_and(|&h| {
+                                            intervals_overlap((s, e), h)
+                                        })
+                                })
+                                .map(|pair| *pair.0)
+                                .chain(
+                                    tentative
+                                        .iter()
+                                        .filter(|&(_, tr)| *tr == r)
+                                        .map(|&(v, _)| v),
+                                )
+                                .collect();
+                            if overlap.is_empty() {
+                                return Some((r, Vec::new()));
+                            }
+                            let all_shorter = overlap.iter().all(|&v| {
+                                iv_map
+                                    .get(&v)
+                                    .is_some_and(|&h| h.1.saturating_sub(h.0) < e.saturating_sub(s))
+                            });
+                            all_shorter.then_some((r, overlap))
+                        });
+                        match pick {
+                            Some((r, ov)) => {
+                                for &v in &ov {
+                                    if !displaced.iter().any(|&(dv, _)| dv == v) {
+                                        displaced.push((v, r));
+                                    }
+                                }
+                                tentative.push((b, r));
+                            }
+                            None => {
+                                all_placed = false;
+                                break;
+                            }
+                        }
+                    }
+                    if config.ra_config.debug_ra_intervals && !all_placed {
+                        lccc::cli::stderr_line(format_args!(
+                            "[RA-P2h] fn={} stepA FAILED all_placed=false bases={:?} tentative={:?}",
+                            func.name,
+                            unassigned_bases,
+                            tentative.iter().map(|&(b, r)| format!("v{}->{:?}", b, r)).collect::<Vec<_>>()
+                        ));
+                    }
+                    if all_placed {
+                        // Validate against the genuine post-assignment hazards.
+                        // Displaced holders spill to their stack slots first.
+                        for &(v, _) in &displaced {
+                            assignments.remove(&v);
+                        }
+                        for &(b, r) in &tentative {
+                            assignments.insert(b, r);
+                        }
+                        let clp_v =
+                            i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
+                        let (mut ecx_v, edx_v) = collect_i686_scratch_hazard_points_refined(
+                            func,
+                            &non_gpr_values,
+                            &clp_v,
+                            Some(&assignments),
+                            &config.ra_config,
+                        );
+                        // Refinement (d) for %ecx: the offset chain also clears
+                        // %ecx (its I64 ops only write %edx), and a homed
+                        // address base folds the GEP/Load/Store away from the
+                        // %ecx staging path.
+                        let addr_homed = address_base_homed_points(func, &assignments);
+                        ecx_v.retain(|&p| {
+                            if addr_homed.contains(&p) {
+                                return false;
+                            }
+                            let Some(&dest) = point_dest.get(&p) else {
+                                return true;
+                            };
+                            !(offset_chain_values.contains(&dest)
+                                && all_chain_bases
+                                    .iter()
+                                    .all(|&b| assignments.contains_key(&b)))
+                        });
+                        let edx_v: Vec<u32> = edx_v
+                            .into_iter()
+                            .filter(|&p| {
+                                if ecx_v.contains(&p) {
+                                    return true;
+                                }
+                                let Some(&dest) = point_dest.get(&p) else {
+                                    return true;
+                                };
+                                // Clear the hazard (return false) when the point
+                                // defines a chain value and every base is homed.
+                                !(offset_chain_values.contains(&dest)
+                                    && all_chain_bases
+                                        .iter()
+                                        .all(|&b| assignments.contains_key(&b)))
+                            })
+                            .collect();
+                        let valid = tentative.iter().all(|&(b, r)| {
+                            let Some(&(s, e)) = iv_map.get(&b) else {
+                                return false;
+                            };
+                            let iv = LiveInterval {
+                                start: s,
+                                end: e,
+                                value_id: b,
+                            };
+                            let hz = if r.0 == 5 { &edx_v } else { &ecx_v };
+                            !overlaps_inclusive_skip_birth_liveness(
+                                &liveness,
+                                Some(&coalesce_groups),
+                                &iv,
+                                hz,
+                            ) && !assignments.iter().any(|(v, &hr)| {
+                                *v != b
+                                    && hr == r
+                                    && iv_map
+                                        .get(&v)
+                                        .is_some_and(|&h| intervals_overlap((s, e), h))
+                            })
+                        });
+                        if !valid {
+                            if config.ra_config.debug_ra_intervals {
+                                let ecx_kinds: Vec<String> = ecx_v
+                                    .iter()
+                                    .map(|&p| format!("{}:{}", p, point_kind.get(&p).copied().unwrap_or("?")))
+                                    .collect();
+                                lccc::cli::stderr_line(format_args!(
+                                    "[RA-P2h] fn={} stepA INVALID tentative={:?} ecx_v={:?} edx_v={:?}",
+                                    func.name,
+                                    tentative.iter().map(|&(b, r)| format!("v{}->{:?}", b, r)).collect::<Vec<_>>(),
+                                    ecx_kinds, edx_v
+                                ));
+                            }
+                            for &(b, _) in &tentative {
+                                assignments.remove(&b);
+                            }
+                            for &(v, r) in &displaced {
+                                assignments.insert(v, r);
+                            }
+                        } else if config.ra_config.debug_ra_intervals {
+                            lccc::cli::stderr_line(format_args!(
+                                "[RA-P2h] fn={} stepA homed bases={:?}",
+                                func.name,
+                                tentative.iter().map(|&(b, r)| format!("v{}->{:?}", b, r)).collect::<Vec<_>>()
+                            ));
+                        }
+                    }
+                }
+            }
+            // Step A may have homed the GEP-offset bases; recompute the
+            // pointer-cleanliness set and the hazard points against the
+            // updated assignments so the scan below sees the genuine hazards.
+            if round == 0 {
+                ecx_clean_ptrs_2h =
+                    i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
+                let recomputed = collect_i686_scratch_hazard_points_refined(
+                    func,
+                    &non_gpr_values,
+                    &ecx_clean_ptrs_2h,
+                    Some(&assignments),
+                    &config.ra_config,
+                );
+                ecx_hazards_h = recomputed.0;
+                edx_hazards_h = recomputed.1;
+            }
+            // Refinement (d) for %ecx: the offset chain's I64 ops only write
+            // %edx, so once every base is homed the chain is dead for %ecx
+            // too; a homed address base folds the GEP/Load/Store away from the
+            // %ecx staging path.
+            let addr_homed = address_base_homed_points(func, &assignments);
+            ecx_hazards_h.retain(|&p| {
+                if addr_homed.contains(&p) {
+                    return false;
+                }
+                let Some(&dest) = point_dest.get(&p) else {
+                    return true;
+                };
+                !(offset_chain_values.contains(&dest)
+                    && all_chain_bases
+                        .iter()
+                        .all(|&b| assignments.contains_key(&b)))
+            });
+            // Refinement (d): a point that writes %edx but never %ecx is
+            // %edx-clean when its result only feeds GEP offsets whose bases
+            // are all homed — the GEPs fold to SIB form and the offset chain
+            // is dead code the emitter never reads. (A point that also writes
+            // %ecx stays a hazard: the staging sequence still clobbers %edx.)
+            let edx_hazards_h: Vec<u32> = edx_hazards_h
+                .into_iter()
+                .filter(|&p| {
+                    if ecx_hazards_h.contains(&p) {
+                        return true;
+                    }
+                    let Some(&dest) = point_dest.get(&p) else {
+                        return true;
+                    };
+                    // Clear the hazard (return false) when the point defines a
+                    // chain value and every base is homed — the GEPs fold to
+                    // SIB form and the offset chain is dead code.
+                    !(offset_chain_values.contains(&dest)
+                        && all_chain_bases
+                            .iter()
+                            .all(|&b| assignments.contains_key(&b)))
+                })
+                .collect();
+            let edx_hazards_h = edx_hazards_h;
             if config.ra_config.debug_ra_intervals {
                 lccc::cli::stderr_line(format_args!(
                     "[RA-P2h] fn={} round={} refined edx_hazards={:?}",
@@ -14556,6 +15061,10 @@ fn is_i686_vec_gpr_clean(op: crate::ir::intrinsics::IntrinsicOp) -> bool {
             | O::VecZeroI64x2
             | O::VecZeroF32x4
             | O::VecZeroF64x2
+            | O::VecBroadcastI32x4
+            | O::VecBroadcastI64x2
+            | O::VecBroadcastF32x4
+            | O::VecBroadcastF64x2
             | O::BroadcastLoadF64
             | O::MulAddF64x2Hoisted
     )
@@ -14660,6 +15169,21 @@ fn collect_i686_scratch_hazard_points_refined(
                 | Operand::Const(IrConst::Zero)
         ) || matches!(op, Operand::Const(IrConst::I64(v)) if *v >= i32::MIN as i64 && *v <= i32::MAX as i64)
     };
+    // Refinement (e): a 32-bit integer `Cmp`/`BinOp` whose RHS is
+    // register-homed emits the operation in place (`cmpl %r,%l` /
+    // `opl %r,%l`) — the emitter only stages the RHS through %ecx when it is
+    // slot-resident. So the point is %ecx-clean when the RHS has a home.
+    // Restricted to 32-bit widths: at 8-bit width `%esi`/`%edi`/`%ebp` have
+    // no sub-register and the emitter may stage through %ecx.
+    let rhs_homed_32 = |op: &Operand, ty: &IrType| -> bool {
+        if !matches!(ty, IrType::I32 | IrType::U32 | IrType::Ptr) {
+            return false;
+        }
+        match op {
+            Operand::Value(rv) => assignments.is_some_and(|a| a.contains_key(&rv.0)),
+            _ => false,
+        }
+    };
 
     for (bi, block) in func.blocks.iter().enumerate() {
         for (ii, inst) in block.instructions.iter().enumerate() {
@@ -14691,7 +15215,7 @@ fn collect_i686_scratch_hazard_points_refined(
                     | IrBinOp::Xor
                     | IrBinOp::Shl
                     | IrBinOp::AShr
-                    | IrBinOp::LShr => (const_imm(rhs), true),
+                    | IrBinOp::LShr => (const_imm(rhs) || rhs_homed_32(rhs, ty), true),
                     IrBinOp::SDiv | IrBinOp::UDiv | IrBinOp::SRem | IrBinOp::URem => {
                         // Refinement (a): a register-homed divisor (∉
                         // {edx,eax}) is read directly (`divl %reg`) — the
@@ -14708,7 +15232,9 @@ fn collect_i686_scratch_hazard_points_refined(
                     }
                     _ => (false, false),
                 },
-                Instruction::Cmp { ty, rhs, .. } if is_gpr32(ty) => (const_imm(rhs), true),
+                Instruction::Cmp { ty, rhs, .. } if is_gpr32(ty) => {
+                    (const_imm(rhs) || rhs_homed_32(rhs, ty), true)
+                }
                 // gpr32↔gpr32 casts stage only through %eax: the same-size
                 // kinds are pure no-ops (Noop / UnsignedToSignedSameSize emit
                 // nothing; coalesced members never even reach here) and the
@@ -14819,10 +15345,24 @@ fn collect_i686_scratch_hazard_points_refined(
                     seg_override,
                     ..
                 } => {
-                    let direct32 = is_gpr32(ty)
-                        && direct_allocas.contains(&ptr.0)
-                        && *seg_override == crate::common::types::AddressSpace::Default;
-                    (direct32, direct32)
+                    let default_seg =
+                        *seg_override == crate::common::types::AddressSpace::Default;
+                    let direct32 =
+                        is_gpr32(ty) && direct_allocas.contains(&ptr.0) && default_seg;
+                    // edx: a gpr32 store never writes %edx — the value stages
+                    // through %eax and the pointer is read directly or via its
+                    // slot address. Only i128 (src address in %edx) and
+                    // segmented stores touch %edx.
+                    let edx_clean = is_gpr32(ty) && default_seg;
+                    // ecx: clean ONLY for direct-slot stores. The i686 store
+                    // emitter stages indirect pointers through the %ecx
+                    // address scratch (`emit_load_ptr_from_slot` writes
+                    // `%ecx`; over-aligned stores and the pair path stage
+                    // via `%ecx` too), so a register-homed pointer is NOT
+                    // read in place — marking those stores %ecx-clean let a
+                    // staging write clobber a live value held in %ecx.
+                    let ecx_clean = direct32;
+                    (ecx_clean, edx_clean)
                 }
                 Instruction::GetElementPtr { .. } => (false, true),
                 Instruction::Alloca { .. }
@@ -14868,8 +15408,28 @@ fn collect_i686_scratch_hazard_points_refined(
             Terminator::Return(Some(_)) => (true, ret_is_gpr32),
             Terminator::Return(None) => (true, true),
             Terminator::Branch(_) => (true, true),
-            // Compare-and-branch fusion re-emits the block's Cmp here.
-            Terminator::CondBranch { .. } => (false, true),
+            // Compare-and-branch fusion re-emits the block's Cmp here. The
+            // fused compare is %ecx-clean exactly when the Cmp that defines
+            // the condition is (constant or register-homed RHS) — the same
+            // rule as the `Cmp` arm above.
+            Terminator::CondBranch { cond, .. } => {
+                let clean = match cond {
+                    Operand::Value(cv) => block
+                        .instructions
+                        .iter()
+                        .find_map(|i| match i {
+                            Instruction::Cmp {
+                                ty, rhs, dest, ..
+                            } if dest.0 == cv.0 && is_gpr32(ty) => {
+                                Some(const_imm(rhs) || rhs_homed_32(rhs, ty))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                (clean, true)
+            }
             Terminator::Switch { .. } => (false, true),
             Terminator::IndirectBranch { .. } => (false, false),
             Terminator::Unreachable | Terminator::Trap => (true, true),
