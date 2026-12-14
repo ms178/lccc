@@ -124,7 +124,10 @@ pub use secdata::SectionData;
 pub use symstr::SymStr;
 
 // version_script.rs
-pub use version_script::{DynamicList, VersionNode, VersionScript, wildcard_match_pattern};
+pub use version_script::{
+    DynamicList, VersionNode, VersionScript, gnu_glob_match_pattern, parse_export_dynamic_symbols,
+    wildcard_match_pattern,
+};
 
 // mapfile.rs
 pub use mapfile::{LinkMap, MapArchiveMember, MapSectionContribution, build_link_map};

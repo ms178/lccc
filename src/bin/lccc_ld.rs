@@ -914,6 +914,18 @@ fn run(args: &[String]) -> Result<(), String> {
                     } else {
                         "-Wl,--build-id".to_string()
                     });
+                } else if is_option_spelling(a, "--export-dynamic-symbol") {
+                    let val =
+                        required_arg(a, args, &mut i, "--export-dynamic-symbol needs a pattern")?;
+                    passthrough.push(format!("-Wl,--export-dynamic-symbol={val}"));
+                } else if is_option_spelling(a, "--export-dynamic-symbol-list") {
+                    let val = required_arg(
+                        a,
+                        args,
+                        &mut i,
+                        "--export-dynamic-symbol-list needs a file path",
+                    )?;
+                    passthrough.push(format!("-Wl,--export-dynamic-symbol-list={val}"));
                 } else if is_option_spelling(a, "--dynamic-list") {
                     let val = required_arg(a, args, &mut i, "--dynamic-list needs a file path")?;
                     passthrough.push(format!("-Wl,--dynamic-list={val}"));
@@ -1026,6 +1038,16 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         i += 1;
+    }
+
+    if !matches!(emulation, Emulation::X86_64 | Emulation::I386)
+        && passthrough
+            .iter()
+            .any(|arg| arg.contains("--export-dynamic-symbol"))
+    {
+        return Err(
+            "--export-dynamic-symbol is currently supported only for x86-64 and i386".into(),
+        );
     }
 
     if script_path.is_none() && orphan_handling != lccc::linker_entry::OrphanHandling::Place {
@@ -1147,6 +1169,13 @@ fn run(args: &[String]) -> Result<(), String> {
             );
         }
         let ordered = ordered_args(&passthrough, &positional_files);
+        let selective_exports =
+            lccc::backend::linker_common::parse_export_dynamic_symbols(&ordered)?;
+        if !selective_exports.patterns.is_empty() {
+            return Err(
+                "--export-dynamic-symbol is not supported with linker-script (-T) links".into(),
+            );
+        }
         let script_args = lccc::backend::linker_common::parse_linker_args(&ordered);
         // Resolve command-line errors before reading the script or opening any
         // input. A missing file must not hide an invalid linker option.

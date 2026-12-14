@@ -59,25 +59,32 @@ pub(super) fn preemptible_tls_names(
     dso_names: &crate::common::fx_hash::FxHashSet<String>,
     version_script_path: Option<&str>,
     dynamic_list: Option<&linker_common::DynamicList>,
+    export_dynamic_symbols: &linker_common::DynamicList,
 ) -> crate::common::fx_hash::FxHashSet<String> {
     if !is_pie || is_static {
         return crate::common::fx_hash::FxHashSet::default();
     }
-    ExecExports::new(export_dynamic, dso_names, version_script_path, dynamic_list)
-        .map(|exports| {
-            globals
-                .iter()
-                .filter(|(name, g)| {
-                    g.defined_in.is_some()
-                        && !g.is_dynamic
-                        && (g.info & 0xf) == STT_TLS
-                        && g.visibility == STV_DEFAULT
-                        && exports.exports(name, g)
-                })
-                .map(|(name, _)| name.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+    ExecExports::new(
+        export_dynamic,
+        dso_names,
+        version_script_path,
+        dynamic_list,
+        export_dynamic_symbols,
+    )
+    .map(|exports| {
+        globals
+            .iter()
+            .filter(|(name, g)| {
+                g.defined_in.is_some()
+                    && !g.is_dynamic
+                    && (g.info & 0xf) == STT_TLS
+                    && g.visibility == STV_DEFAULT
+                    && exports.exports(name, g)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The one predicate for the emitter and for `--gc-sections`, whose roots
@@ -89,6 +96,7 @@ pub(super) struct ExecExports<'a> {
     dso_names: &'a crate::common::fx_hash::FxHashSet<String>,
     version_script: Option<linker_common::VersionScript>,
     dynamic_list: Option<&'a linker_common::DynamicList>,
+    export_dynamic_symbols: &'a linker_common::DynamicList,
 }
 
 impl<'a> ExecExports<'a> {
@@ -98,12 +106,18 @@ impl<'a> ExecExports<'a> {
         dso_names: &'a crate::common::fx_hash::FxHashSet<String>,
         version_script_path: Option<&str>,
         dynamic_list: Option<&'a linker_common::DynamicList>,
+        export_dynamic_symbols: &'a linker_common::DynamicList,
     ) -> Option<Self> {
-        (export_dynamic || !dso_names.is_empty() || dynamic_list.is_some()).then(|| Self {
+        (export_dynamic
+            || !dso_names.is_empty()
+            || dynamic_list.is_some()
+            || !export_dynamic_symbols.patterns.is_empty())
+        .then(|| Self {
             export_dynamic,
             dso_names,
             version_script: version_script_path.and_then(linker_common::VersionScript::parse),
             dynamic_list,
+            export_dynamic_symbols,
         })
     }
 
@@ -111,7 +125,8 @@ impl<'a> ExecExports<'a> {
         linker_common::is_exported_dynamic_symbol(g)
             && (self.export_dynamic
                 || self.dso_names.contains(dynsym_emit_name(name))
-                || self.dynamic_list.is_some_and(|dl| dl.matches(name)))
+                || self.dynamic_list.is_some_and(|dl| dl.matches(name))
+                || self.export_dynamic_symbols.matches_gnu_glob(name))
             && !self
                 .version_script
                 .as_ref()
@@ -186,6 +201,8 @@ pub(super) fn emit_executable(
     // into .dynsym. Previously honoured only for shared objects, so a
     // `local: *;` script silently exported everything from an executable.
     version_script_path: Option<&str>,
+    // Selective globals added by --export-dynamic-symbol[(-list)].
+    export_dynamic_symbols: &linker_common::DynamicList,
     // `-pie`: emit `ET_DYN` based at 0 so the kernel may map the image
     // anywhere, and describe every internal absolute address to `ld.so` with
     // `R_X86_64_RELATIVE`.
@@ -252,7 +269,9 @@ pub(super) fn emit_executable(
     // 2. Hashed symbols (copy-reloc symbols) - these are defined and must be
     //    findable through .gnu.hash so the dynamic linker can redirect references
     let mut dyn_sym_names: Vec<String> = Vec::new();
-    let mut dyn_sym_seen: crate::common::fx_hash::FxHashSet<String> =
+    // Membership is temporary; borrow the names from the input lists and
+    // copy them only into the ordered dynsym vector, not a second owned set.
+    let mut dyn_sym_seen: crate::common::fx_hash::FxHashSet<&str> =
         crate::common::fx_hash::FxHashSet::default();
     // A canonical-PLT import is left out of this unhashed prefix: its
     // `st_value` (the PLT entry) is how ld.so redirects every other object's
@@ -260,15 +279,19 @@ pub(super) fn emit_executable(
     // to be in `.gnu.hash`.  It is appended to the hashed part below.
     let is_canonical_plt = |name: &str| globals.get(name).is_some_and(|g| g.canonical_plt);
     for name in plt_names {
-        if !is_canonical_plt(name) && dyn_sym_seen.insert(name.clone()) {
+        if !is_canonical_plt(name) && dyn_sym_seen.insert(name.as_str()) {
             dyn_sym_names.push(name.clone());
         }
     }
     for (name, is_plt) in got_entries {
-        if !name.is_empty() && !*is_plt && !is_canonical_plt(name) && !dyn_sym_seen.contains(name) {
+        if !name.is_empty()
+            && !*is_plt
+            && !is_canonical_plt(name)
+            && !dyn_sym_seen.contains(name.as_str())
+        {
             if let Some(gsym) = globals.get(name) {
                 if gsym.is_dynamic && !gsym.copy_reloc {
-                    dyn_sym_seen.insert(name.clone());
+                    dyn_sym_seen.insert(name.as_str());
                     dyn_sym_names.push(name.clone());
                 }
             }
@@ -285,12 +308,12 @@ pub(super) fn emit_executable(
         .map(|(n, g)| (n.clone(), g.size))
         .collect();
     for (name, _) in &copy_reloc_syms {
-        if dyn_sym_seen.insert(name.clone()) {
+        if dyn_sym_seen.insert(name.as_str()) {
             dyn_sym_names.push(name.clone());
         }
     }
     for name in plt_names {
-        if is_canonical_plt(name) && dyn_sym_seen.insert(name.clone()) {
+        if is_canonical_plt(name) && dyn_sym_seen.insert(name.as_str()) {
             dyn_sym_names.push(name.clone());
         }
     }
@@ -300,7 +323,7 @@ pub(super) fn emit_executable(
     // and index 0 (the null symbol) would make ld.so resolve the slot to the
     // addend alone -- reproducing the very bug this fixes.
     for r in abs_dyn_relocs {
-        if dyn_sym_seen.insert(r.name.clone()) {
+        if dyn_sym_seen.insert(r.name.as_str()) {
             dyn_sym_names.push(r.name.clone());
         }
     }
@@ -311,16 +334,17 @@ pub(super) fn emit_executable(
         dso_names,
         version_script_path,
         layout_opts.dynamic_list.as_ref(),
+        export_dynamic_symbols,
     ) {
-        let mut exported: Vec<String> = globals
+        let mut exported: Vec<&String> = globals
             .iter()
             .filter(|(name, g)| exports.exports(name, g))
-            .map(|(n, _)| n.clone())
+            .map(|(name, _)| name)
             .collect();
-        exported.sort(); // deterministic output
+        exported.sort_unstable(); // deterministic output
         for name in exported {
-            if dyn_sym_seen.insert(name.clone()) {
-                dyn_sym_names.push(name);
+            if dyn_sym_seen.insert(name.as_str()) {
+                dyn_sym_names.push(name.clone());
             }
         }
     }

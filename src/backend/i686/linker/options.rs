@@ -13,6 +13,7 @@
 //! | `-z now` / `-z lazy` | DT_FLAGS BIND_NOW + DF_1_NOW | same |
 //! | `-z relro` / `-z norelro` | PT_GNU_RELRO | same |
 //! | `-E/--export-dynamic` | export all globals | (always) |
+//! | `--export-dynamic-symbol[(-list)]` | selectively export matching globals | no effect |
 //! | `-soname` | DT_SONAME | DT_SONAME |
 //! | `--build-id[=sha1\|tree]` | `.note.gnu.build-id` + PT_NOTE | same |
 //! | `--hash-style=gnu\|sysv\|both` | DT_GNU_HASH / DT_HASH | same |
@@ -27,6 +28,7 @@
 //! | `--gc-sections`, `--icf`, `--sort-common`, `--sort-section`, `-O<n>` | warning: ignored | same |
 //! | `--version-script`, `--dynamic-list`, `--exclude-libs`, `-Map`, `--emit-relocs`, `-pie`, `-r`, `-N`, `-Ttext`…, `-z nocopyreloc`, `-z max-page-size≠4096` | error | error |
 
+use crate::backend::linker_common;
 /// Shared with the x86-64 linker, which parses the options identically.
 pub(super) use crate::backend::linker_common::Symbolic;
 use crate::backend::linker_common::cet::PropertyLinkFlags;
@@ -55,6 +57,9 @@ pub(super) struct LinkOptions {
     pub bind_now: bool,
     pub relro: bool,
     pub export_dynamic: bool,
+    /// Selective executable exports from `--export-dynamic-symbol` patterns
+    /// and `--export-dynamic-symbol-list` files.
+    pub export_dynamic_symbols: DynamicList,
     pub soname: Option<String>,
     pub exec_stack: Option<bool>,
     pub build_id: bool,
@@ -241,18 +246,8 @@ fn rejected_option(t: &str) -> Option<&'static str> {
         ("--nmagic", "--nmagic"),
         ("--default-symver", "--default-symver"),
         ("--default-imported-symver", "--default-imported-symver"),
-        ("--export-dynamic-symbol", "--export-dynamic-symbol"),
-        (
-            "--export-dynamic-symbol-list",
-            "--export-dynamic-symbol-list",
-        ),
     ];
     const PREFIX: &[(&str, &str)] = &[
-        ("--export-dynamic-symbol=", "--export-dynamic-symbol"),
-        (
-            "--export-dynamic-symbol-list=",
-            "--export-dynamic-symbol-list",
-        ),
         ("-Ttext", "-Ttext"),
         ("-Tdata", "-Tdata"),
         ("-Tbss", "-Tbss"),
@@ -362,6 +357,7 @@ pub(super) fn check_capabilities(
         bind_now: args.z_now,
         relro: args.z_relro,
         export_dynamic: args.export_dynamic,
+        export_dynamic_symbols: linker_common::parse_export_dynamic_symbols(user_args)?,
         soname: args.soname.clone(),
         exec_stack: args.z_execstack,
         build_id: build_id_style.is_enabled(),
@@ -503,6 +499,7 @@ mod tests {
                 "-Wl,--image-base=0x08100000",
                 "-Wl,--version-script=v.map",
                 "-Wl,--dynamic-list=d.list",
+                "-Wl,--export-dynamic-symbol=selected_*",
                 "-Wl,--exclude-libs,ALL",
                 "-Wl,-Map=x.map",
             ],
@@ -517,6 +514,8 @@ mod tests {
         assert_eq!(o.image_base, Some(0x0810_0000));
         assert_eq!(o.version_script.as_deref(), Some("v.map"));
         assert_eq!(o.dynamic_list_paths, vec!["d.list".to_string()]);
+        assert!(o.export_dynamic_symbols.matches_gnu_glob("selected_api"));
+        assert!(!o.export_dynamic_symbols.matches_gnu_glob("internal_api"));
         assert_eq!(o.exclude_libs, vec!["ALL".to_string()]);
         assert_eq!(o.map_path.as_deref(), Some("x.map"));
     }
