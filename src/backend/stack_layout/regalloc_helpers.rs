@@ -348,7 +348,6 @@ pub fn run_regalloc_and_merge_clobbers_ipa(
     )
 }
 
-#[expect(clippy::too_many_arguments)]
 /// Whether any intrinsic `func` reaches stages an operand through `%xmm2`.
 ///
 /// `%xmm2` is the third register several multi-step emitters use as implicit
@@ -488,6 +487,7 @@ fn vector_emitters_clobber_xmm2(func: &IrFunction) -> bool {
     })
 }
 
+#[expect(clippy::too_many_arguments)]
 pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
     func: &IrFunction,
     available_regs: Vec<PhysReg>,
