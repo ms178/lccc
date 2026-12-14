@@ -324,6 +324,7 @@ pub fn link_builtin(
         .map(|kw| format!("-z {kw} ignored"))
         .collect();
     option_warnings.extend(parsed_args.z_other_keyword_warnings_except(&["global", "muldefs"]));
+    option_warnings.extend(parsed_args.named_unimplemented_option_warnings());
     if parsed_args.emit_relocs {
         option_warnings.push(
             "--emit-relocs ignored: relocation retention is only implemented for -T script links"
@@ -1095,6 +1096,7 @@ pub fn link_shared(
         .map(|kw| format!("-z {kw} ignored"))
         .collect();
     option_warnings.extend(parsed.z_other_keyword_warnings_except(&["global", "muldefs"]));
+    option_warnings.extend(parsed.named_unimplemented_option_warnings());
     if parsed.emit_relocs {
         option_warnings.push(
             "--emit-relocs ignored: relocation retention is only implemented for -T script links"

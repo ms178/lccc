@@ -170,8 +170,9 @@ pub use write::{
 
 // args.rs
 pub use args::{
-    HashStyle, InputItem, LinkerArgs, Symbolic, TextrelPolicy, as_needed_states, dyn_flags,
-    exclude_libs_matches, input_as_needed, object_as_needed, parse_linker_args, rpath_dyn_entry,
+    CommonSortOrder, HashStyle, InputItem, LinkerArgs, Symbolic, TextrelPolicy, as_needed_states,
+    dyn_flags, exclude_libs_matches, input_as_needed, object_as_needed, parse_linker_args,
+    rpath_dyn_entry,
 };
 pub(crate) use args::{SearchOption, VALUE_TAKING, join_split_wl_values, search_option};
 pub use build_id::BuildIdStyle;

@@ -3,7 +3,35 @@
 //! Extracts linker flags from the `user_args` passed through `-Wl,` and
 //! direct `-L`/`-l` flags. Used by x86, ARM, and RISC-V linkers.
 
+use std::cmp::Ordering;
 use std::path::Path;
+
+/// Linker-requested order for allocating ELF COMMON symbols.
+///
+/// BFD 2.47 accepts `--sort-common` (descending alignment) and the explicit
+/// `=ascending` / `=descending` values.  The default retains each backend's
+/// historical order; `--no-sort-common` is an LCCC compatibility spelling for
+/// restoring that order after an earlier sort request.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CommonSortOrder {
+    #[default]
+    InputOrder,
+    Ascending,
+    Descending,
+}
+
+impl CommonSortOrder {
+    /// Compare two common symbols by alignment, then by name for deterministic
+    /// output.  `InputOrder` compares equal so stable slice sorting preserves
+    /// the backend's existing order.
+    pub fn compare(self, left: (&str, u64), right: (&str, u64)) -> Ordering {
+        match self {
+            Self::InputOrder => Ordering::Equal,
+            Self::Ascending => left.1.cmp(&right.1).then_with(|| left.0.cmp(right.0)),
+            Self::Descending => right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)),
+        }
+    }
+}
 
 /// Parsed linker arguments from user_args.
 ///
@@ -24,10 +52,13 @@ pub struct LinkerArgs {
     /// Emit DT_RUNPATH instead of DT_RPATH.  Defaults to true (bfd/lld/mold
     /// parity); `--disable-new-dtags` clears it, `--enable-new-dtags` sets it.
     pub use_runpath: bool,
-    /// Sort SHN_COMMON symbols by descending size before BSS allocation
-    /// (from `--sort-common[=yes]`; `--sort-common=no` / `--no-sort-common`
-    /// restore the default hash order).  Off by default, as in bfd.
-    pub sort_common: bool,
+    /// Requested BFD-compatible SHN_COMMON allocation order.  The default
+    /// preserves each backend's existing input/hash order; `--sort-common`
+    /// means descending alignment, and the optional value may select either
+    /// ascending or descending.  `--no-sort-common` restores the default.
+    pub sort_common: CommonSortOrder,
+    /// Invalid `--sort-common=VALUE`, retained for a command-line diagnostic.
+    pub sort_common_invalid: Option<String>,
     /// Symbol definitions from `--defsym=SYM=VAL`.
     /// TODO: only supports symbol-to-symbol aliasing, not arbitrary expressions.
     pub defsym_defs: Vec<(String, String)>,
@@ -324,6 +355,9 @@ impl LinkerArgs {
                 "unknown --pack-dyn-relocs format '{bad}' (expected relr or none)"
             ));
         }
+        if let Some(bad) = &self.sort_common_invalid {
+            return Err(format!("invalid common section sorting option: {bad}"));
+        }
         Ok(())
     }
 
@@ -335,6 +369,21 @@ impl LinkerArgs {
             return Err(format!("invalid common page size `{bad}'"));
         }
         Ok(())
+    }
+
+    /// Named options that are syntactically accepted but whose requested
+    /// diagnostic/enforcement behavior is not implemented. Every link path
+    /// must surface these instead of treating a parsed field as evidence of
+    /// implementation.
+    pub fn named_unimplemented_option_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.no_undefined_version {
+            warnings.push(
+                "--no-undefined-version ignored: version-script references are not validated"
+                    .to_string(),
+            );
+        }
+        warnings
     }
 
     /// `-z KEYWORD[=VALUE]` spellings kept in `z_other_keywords` that are
@@ -363,6 +412,7 @@ impl LinkerArgs {
             .map(|kw| format!("-z {kw} ignored"))
             .collect();
         warnings.extend(self.z_other_keyword_warnings_except(&["muldefs"]));
+        warnings.extend(self.named_unimplemented_option_warnings());
         // AArch64 and RISC-V call this shared policy but do not emit the
         // requested DT_FLAGS/DT_FLAGS_1 bits. Keep these options visible
         // instead of accepting nodelete/origin/initfirst and their peers
@@ -652,10 +702,10 @@ fn misc_option(result: &mut LinkerArgs, tok: &str) -> bool {
             result.no_undefined_version = true;
         }
         "--sort-common" => {
-            result.sort_common = true;
+            result.sort_common = CommonSortOrder::Descending;
         }
         "--no-sort-common" => {
-            result.sort_common = false;
+            result.sort_common = CommonSortOrder::InputOrder;
         }
         "--warn-common" => {
             result.warn_common = true;
@@ -678,12 +728,14 @@ fn misc_option(result: &mut LinkerArgs, tok: &str) -> bool {
                 return true;
             }
             if let Some(v) = tok.strip_prefix("--sort-common=") {
-                // Lenient like GNU: an unknown value keeps the current
-                // setting instead of erroring the whole link.
+                // BFD's optional argument is a real ordering, not a boolean
+                // yes/no switch.  Retain invalid values so validation rejects
+                // them rather than silently turning a requested sort into the
+                // default input order.
                 match v {
-                    "yes" => result.sort_common = true,
-                    "no" => result.sort_common = false,
-                    _ => {}
+                    "ascending" => result.sort_common = CommonSortOrder::Ascending,
+                    "descending" => result.sort_common = CommonSortOrder::Descending,
+                    _ => result.sort_common_invalid = Some(v.to_string()),
                 }
                 return true;
             }
@@ -1688,6 +1740,42 @@ pub fn parse_linker_args(user_args: &[String]) -> LinkerArgs {
 #[cfg(test)]
 mod map_arg_tests {
     use super::*;
+
+    #[test]
+    fn sort_common_uses_bfd_order_values_and_rejects_boolean_lookalikes() {
+        for (argv, expected) in [
+            (&["--sort-common"][..], CommonSortOrder::Descending),
+            (
+                &["-Wl,--sort-common=ascending"][..],
+                CommonSortOrder::Ascending,
+            ),
+            (
+                &["-Wl,--sort-common=descending"][..],
+                CommonSortOrder::Descending,
+            ),
+            (
+                &["--sort-common=ascending", "--no-sort-common"][..],
+                CommonSortOrder::InputOrder,
+            ),
+        ] {
+            let parsed = parse_linker_args(&args(argv));
+            assert_eq!(parsed.sort_common, expected, "argv={argv:?}");
+            assert!(parsed.validate_common_options().is_ok(), "argv={argv:?}");
+        }
+
+        for bad in ["", "yes", "no", "none", "SIDEWAYS"] {
+            let argv = [format!("--sort-common={bad}")];
+            let parsed = parse_linker_args(&argv);
+            assert_eq!(parsed.sort_common_invalid.as_deref(), Some(bad));
+            assert!(
+                parsed
+                    .validate_common_options()
+                    .unwrap_err()
+                    .contains(&format!("invalid common section sorting option: {bad}")),
+                "argv={argv:?}"
+            );
+        }
+    }
 
     /// GNU ld takes `--hash-style` single- or double-dashed, with the value
     /// attached or separate; the RISC-V gcc driver passes `-hash-style=gnu`.
@@ -2803,17 +2891,35 @@ mod z_isa_level_tests {
         }
     }
 
-    /// `--no-undefined-version` is a real GNU flag ("Disallow undefined
-    /// version") so both the plain and the `-Wl,` spelling must parse —
-    /// it is recorded, not enforced (see the field docs).
+    /// `--no-undefined-version` is parsed by every backend, but its version
+    /// reference check is not implemented.  The field must therefore remain
+    /// connected to an explicit warning, including fatal-warning promotion.
     #[test]
-    fn no_undefined_version_parses_but_is_record_only() {
-        let r = parse_linker_args(&args(&["--no-undefined-version"]));
-        assert!(r.no_undefined_version);
-        let r = parse_linker_args(&args(&["-Wl,--no-undefined-version"]));
-        assert!(r.no_undefined_version);
-        let r = parse_linker_args(&args(&[]));
-        assert!(!r.no_undefined_version);
+    fn no_undefined_version_is_never_silent() {
+        for argv in [
+            args(&["--no-undefined-version"]),
+            args(&["-Wl,--no-undefined-version"]),
+        ] {
+            let parsed = parse_linker_args(&argv);
+            assert!(parsed.no_undefined_version);
+            assert_eq!(
+                parsed.named_unimplemented_option_warnings(),
+                vec![
+                    "--no-undefined-version ignored: version-script references are not validated"
+                        .to_string()
+                ]
+            );
+        }
+        let fatal = parse_linker_args(&args(&[
+            "-Wl,--no-undefined-version",
+            "-Wl,--fatal-warnings",
+        ]));
+        assert!(
+            fatal
+                .warn_unimplemented_keyword_options(0x1000)
+                .unwrap_err()
+                .contains("warning treated as error: --no-undefined-version ignored")
+        );
     }
 
     /// `property_link_flags` maps the parsed `-z` state onto the CET
