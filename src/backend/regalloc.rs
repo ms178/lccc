@@ -7741,6 +7741,58 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             }
             m
         };
+        // The operand the i686 emitter stages through the %ecx address
+        // scratch for each point: the RHS of a Cmp/BinOp, the pointer of a
+        // Store/Load, and (for a CondBranch) the RHS of the block's fused
+        // Cmp. Step A homes these operands when they block a tentative
+        // %ecx/%edx placement: once the operand has a register home the
+        // emitter reads it in place and the staging write disappears.
+        let point_stage_operand: FxHashMap<u32, u32> = {
+            let mut m: FxHashMap<u32, u32> = FxHashMap::default();
+            let mut point = 0u32;
+            for block in &func.blocks {
+                for inst in &block.instructions {
+                    let staged = match inst {
+                        Instruction::Cmp { rhs, .. }
+                        | Instruction::BinOp { rhs, .. } => match rhs {
+                            Operand::Value(v) => Some(v.0),
+                            _ => None,
+                        },
+                        Instruction::Store { ptr, .. } | Instruction::Load { ptr, .. } => {
+                            Some(ptr.0)
+                        }
+                        _ => None,
+                    };
+                    if let Some(v) = staged {
+                        m.insert(point, v);
+                    }
+                    point += 1;
+                }
+                // CondBranch: the fused compare's RHS (the compare is
+                // re-emitted at the branch, staging through %ecx).
+                if let Terminator::CondBranch { .. } = &block.terminator {
+                    if let Some(cv) = block
+                        .instructions
+                        .iter()
+                        .find_map(|i| match i {
+                            Instruction::Cmp { rhs, .. } => match rhs {
+                                Operand::Value(v) => Some(v.0),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                    {
+                        m.insert(point, cv);
+                    }
+                }
+                point += 1;
+            }
+            m
+        };
+        // Value types: stage-clearing may only home operands whose type
+        // fits a general-purpose register (an F64/F128/I128 value parked in
+        // a GPR loses the stack slot its x87/pair lowering reads from).
+        let value_types = crate::backend::common::compute_value_type_map(func);
         for round in 0..2 {
             let (ecx_hazards_h, edx_hazards_h) = collect_i686_scratch_hazard_points_refined(
                 func,
@@ -7858,30 +7910,29 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                     let mut tentative: Vec<(u32, PhysReg)> = Vec::new();
                     let mut displaced: Vec<(u32, PhysReg)> = Vec::new();
                     let mut all_placed = true;
-                    for &b in &unassigned_bases {
-                        let Some(&(s, e)) = iv_map.get(&b) else {
-                            all_placed = false;
-                            break;
-                        };
-                        let iv = LiveInterval {
-                            start: s,
-                            end: e,
-                            value_id: b,
-                        };
-                        // Prefer a register with no overlapping holder; else
-                        // take one whose overlapping holders are ALL strictly
-                        // shorter (they spill to their stack slot, which is
-                        // always sound) so a long-lived base can win the
-                        // register over short-lived scratch.
-                        let pick = [PhysReg(5), PhysReg(4)].into_iter().find_map(|r| {
-                            if !config.caller_saved_regs.contains(&r)
+                    // Pick a home register for `iv` from `candidates`. Prefers a
+                    // register with no overlapping holder; else takes one whose
+                    // overlapping holders are ALL strictly shorter (they spill
+                    // to their stack slot, which is always sound) so a
+                    // long-lived value can win the register over short-lived
+                    // scratch. Returns the register and the overlapping
+                    // holders that must be displaced. Parameters are passed
+                    // explicitly so the closure does not hold borrows across
+                    // the later mutations of `assignments`/`tentative`.
+                    let pick_home = |iv: &LiveInterval,
+                                     candidates: &[PhysReg],
+                                     assignments: &FxHashMap<u32, PhysReg>,
+                                     tentative: &[(u32, PhysReg)],
+                                     allow_callee_saved: bool|
+                     -> Option<(PhysReg, Vec<u32>)> {
+                        candidates.iter().find_map(|&r| {
+                            if (!allow_callee_saved && !config.caller_saved_regs.contains(&r))
                                 || overlaps_inclusive_skip_birth_liveness(
                                     &liveness,
                                     Some(&coalesce_groups),
-                                    &iv,
+                                    iv,
                                     eff_for(r),
-                                )
-                            {
+                                ) {
                                 return None;
                             }
                             let overlap: Vec<u32> = assignments
@@ -7890,7 +7941,9 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                     *pair.1 == r
                                         && iv_map
                                             .get(pair.0)
-                                            .is_some_and(|&h| intervals_overlap((s, e), h))
+                                            .is_some_and(|&h| {
+                                                intervals_overlap((iv.start, iv.end), h)
+                                            })
                                 })
                                 .map(|pair| *pair.0)
                                 .chain(
@@ -7906,10 +7959,33 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                             let all_shorter = overlap.iter().all(|&v| {
                                 iv_map
                                     .get(&v)
-                                    .is_some_and(|&h| h.1.saturating_sub(h.0) < e.saturating_sub(s))
+                                    .is_some_and(|&h| {
+                                        h.1.saturating_sub(h.0)
+                                            < iv.end.saturating_sub(iv.start)
+                                    })
                             });
                             all_shorter.then_some((r, overlap))
-                        });
+                        })
+                    };
+                    for &b in &unassigned_bases {
+                        let Some(&(s, e)) = iv_map.get(&b) else {
+                            all_placed = false;
+                            break;
+                        };
+                        let iv = LiveInterval {
+                            start: s,
+                            end: e,
+                            value_id: b,
+                        };
+                        // Step A homes the GEP-offset bases in %edx/%ecx
+                        // (the two caller-saved scratch registers).
+                        let pick = pick_home(
+                            &iv,
+                            &[PhysReg(5), PhysReg(4)],
+                            &assignments,
+                            &tentative,
+                            false,
+                        );
                         match pick {
                             Some((r, ov)) => {
                                 for &v in &ov {
@@ -7944,6 +8020,141 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         }
                         for &(b, r) in &tentative {
                             assignments.insert(b, r);
+                        }
+                        // Stage-clearing extension: a tentative %ecx/%edx home
+                        // can still be blocked by hazard points whose emitter
+                        // stages an operand through the same register (a
+                        // Cmp/BinOp RHS, a Store/Load pointer). That staging
+                        // write disappears once the staged operand has a
+                        // register home of its own, so extend the tentative
+                        // batch with those operands — as REAL assignments
+                        // (their displaced holders spill), never
+                        // hypotheticals. Iterate to a fixpoint.
+                        for _ in 0..4 {
+                            let clp_v = i686_hazards::clean_load_pointers(
+                                func,
+                                &assignments,
+                                &config.never_materialized,
+                            );
+                            let (mut ecx_v, edx_v) =
+                                collect_i686_scratch_hazard_points_refined(
+                                    func,
+                                    &non_gpr_values,
+                                    &clp_v,
+                                    Some(&assignments),
+                                    &config.ra_config,
+                                );
+                            let addr_homed = address_base_homed_points(func, &assignments);
+                            ecx_v.retain(|&p| {
+                                if addr_homed.contains(&p) {
+                                    return false;
+                                }
+                                let Some(&dest) = point_dest.get(&p) else {
+                                    return true;
+                                };
+                                !(offset_chain_values.contains(&dest)
+                                    && all_chain_bases
+                                        .iter()
+                                        .all(|&b| assignments.contains_key(&b)))
+                            });
+                            let edx_v: Vec<u32> = edx_v
+                                .into_iter()
+                                .filter(|&p| {
+                                    if ecx_v.contains(&p) {
+                                        return true;
+                                    }
+                                    let Some(&dest) = point_dest.get(&p) else {
+                                        return true;
+                                    };
+                                    !(offset_chain_values.contains(&dest)
+                                        && all_chain_bases
+                                            .iter()
+                                            .all(|&b| assignments.contains_key(&b)))
+                                })
+                                .collect();
+                            let mut progress = false;
+                            'tentative: for &(b, r) in &tentative {
+                                let Some(&(s, e)) = iv_map.get(&b) else {
+                                    continue;
+                                };
+                                let ivb = LiveInterval {
+                                    start: s,
+                                    end: e,
+                                    value_id: b,
+                                };
+                                let hz: &Vec<u32> = if r.0 == 5 { &edx_v } else { &ecx_v };
+                                if !overlaps_inclusive_skip_birth_liveness(
+                                    &liveness,
+                                    Some(&coalesce_groups),
+                                    &ivb,
+                                    hz,
+                                ) {
+                                    continue;
+                                }
+                                for &p in hz {
+                                    let Some(&v) = point_stage_operand.get(&p) else {
+                                        continue;
+                                    };
+                                    if assignments.contains_key(&v) {
+                                        continue;
+                                    }
+                                    let Some(&(sv, ev)) = iv_map.get(&v) else {
+                                        continue;
+                                    };
+                                    let Some(&tyv) = value_types.get(&v) else {
+                                        continue;
+                                    };
+                                    if is_non_gpr_type(&tyv, true) {
+                                        continue;
+                                    }
+                                    let ivv = LiveInterval {
+                                        start: sv,
+                                        end: ev,
+                                        value_id: v,
+                                    };
+                                    // Any GPR except the %eax accumulator; the
+                                    // overlap check rejects registers whose
+                                    // holders cannot be displaced.
+                                    if let Some((rr, ov)) = pick_home(
+                                        &ivv,
+                                        &[
+                                            PhysReg(0),
+                                            PhysReg(1),
+                                            PhysReg(2),
+                                            PhysReg(3),
+                                            PhysReg(4),
+                                            PhysReg(5),
+                                        ],
+                                        &assignments,
+                                        &tentative,
+                                        true,
+                                    ) {
+                                        for &ov_v in &ov {
+                                            assignments.remove(&ov_v);
+                                            if tentative.iter().any(|&(b, _)| b == ov_v) {
+                                                // A tentative placement displaced by this
+                                                // one: its placement is undone (it was
+                                                // never in the original assignments),
+                                                // so drop it from the batch — the
+                                                // rollback must not restore it.
+                                                tentative.retain(|&(b, _)| b != ov_v);
+                                            } else if !displaced
+                                                .iter()
+                                                .any(|&(dv, _)| dv == ov_v)
+                                            {
+                                                displaced.push((ov_v, rr));
+                                            }
+                                        }
+                                        tentative.push((v, rr));
+                                        assignments.insert(v, rr);
+                                        progress = true;
+                                        break 'tentative;
+                                    }
+                                }
+                            }
+                            if !progress {
+                                break;
+                            }
                         }
                         let clp_v = i686_hazards::clean_load_pointers(
                             func,
@@ -7991,6 +8202,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                         .all(|&b| assignments.contains_key(&b)))
                             })
                             .collect();
+                        // Registers other than %ecx/%edx have no scratch
+                        // hazard set — a stage-clearing home in a callee-saved
+                        // register is checked against an empty set.
+                        let no_hazards: Vec<u32> = Vec::new();
                         let valid = tentative.iter().all(|&(b, r)| {
                             let Some(&(s, e)) = iv_map.get(&b) else {
                                 return false;
@@ -8000,7 +8215,11 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                 end: e,
                                 value_id: b,
                             };
-                            let hz = if r.0 == 5 { &edx_v } else { &ecx_v };
+                            let hz = match r.0 {
+                                5 => &edx_v,
+                                4 => &ecx_v,
+                                _ => &no_hazards,
+                            };
                             !overlaps_inclusive_skip_birth_liveness(
                                 &liveness,
                                 Some(&coalesce_groups),
