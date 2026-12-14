@@ -8,7 +8,7 @@ use super::elf_read::*;
 use super::got::GotKind;
 use super::relocations::{GlobalSym, MergedSection, got_sym_key};
 use crate::backend::elf::{STT_FILE, STT_TLS, STV_DEFAULT};
-use crate::backend::linker_common;
+use crate::backend::linker_common::{self, CommonSortOrder};
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
 /// GNU ld binds a default-visibility COMMON to shared-library data: the
@@ -73,6 +73,7 @@ pub fn build_global_symbols(
     merged_sections: &mut Vec<MergedSection>,
     merged_map: &mut FxHashMap<String, usize>,
     allow_multiple_definition: bool,
+    sort_common: CommonSortOrder,
 ) -> Result<FxHashMap<String, GlobalSym>, String> {
     const PENDING_COMMON: usize = usize::MAX;
     let mut globals: FxHashMap<String, GlobalSym> = FxHashMap::default();
@@ -197,6 +198,13 @@ pub fn build_global_symbols(
         if let Some(sym) = globals.get_mut(name) {
             sym.visibility = linker_common::most_constraining_visibility(sym.visibility, vis);
         }
+    }
+    if sort_common != CommonSortOrder::InputOrder {
+        commons.sort_by(|left, right| {
+            let left_align = globals.get(*left).map_or(1, |sym| sym.value.max(1));
+            let right_align = globals.get(*right).map_or(1, |sym| sym.value.max(1));
+            sort_common.compare((*left, left_align), (*right, right_align))
+        });
     }
     for name in commons {
         let Some(sym) = globals.get_mut(name) else {

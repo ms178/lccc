@@ -6,6 +6,7 @@
 
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
+use super::args::CommonSortOrder;
 use super::section_map::map_section_name;
 use super::symbols::{GlobalSymbolOps, InputSection, OutputSection};
 use super::types::Elf64Object;
@@ -325,7 +326,7 @@ pub fn is_debug_section_name(name: &str) -> bool {
 pub fn allocate_common_symbols_elf64<G: GlobalSymbolOps>(
     globals: &mut FxHashMap<String, G>,
     output_sections: &mut Vec<OutputSection>,
-    sort_common: bool,
+    sort_common: CommonSortOrder,
 ) -> Result<(), String> {
     let mut common_syms: Vec<(String, u64, u64)> = globals
         .iter()
@@ -335,11 +336,13 @@ pub fn allocate_common_symbols_elf64<G: GlobalSymbolOps>(
     if common_syms.is_empty() {
         return Ok(());
     }
-    // `--sort-common`: largest first, so big alignments pack without holes
-    // (bfd orders by size too).  bfd's order within one size is hash noise;
-    // lccc uses the name instead, so the layout is fully deterministic.
-    if sort_common {
-        common_syms.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    // BFD sorts COMMONs by alignment, not size.  Those often track each
+    // other in ordinary C objects, which is why the old size-only order went
+    // unnoticed; explicit aligned symbols expose the difference.  A name
+    // tie-break gives deterministic output where BFD's equal-alignment order
+    // is hash-table noise.  `sort_by` is stable, so InputOrder is preserved.
+    if sort_common != CommonSortOrder::InputOrder {
+        common_syms.sort_by(|a, b| sort_common.compare((a.0.as_str(), a.1), (b.0.as_str(), b.1)));
     }
 
     let bss_idx = output_sections
@@ -514,43 +517,88 @@ mod tests {
 mod common_allocation_tests {
     use super::*;
     use crate::backend::elf::{STB_GLOBAL, STT_OBJECT};
-    use crate::backend::linker_common::Elf64Symbol;
+    use crate::backend::linker_common::{CommonSortOrder, Elf64Symbol};
     use crate::backend::x86::linker::types::GlobalSymbol;
 
-    fn common(align: u64, size: u64) -> FxHashMap<String, GlobalSymbol> {
-        let input = Elf64Symbol {
-            name_idx: 0,
-            name: "tentative".to_string().into(),
-            info: (STB_GLOBAL << 4) | STT_OBJECT,
-            other: 0,
-            shndx: SHN_COMMON,
-            value: align,
-            size,
-        };
-        [("tentative".into(), GlobalSymbol::new_common(0, &input))]
-            .into_iter()
+    fn common_set(entries: &[(&str, u64, u64)]) -> FxHashMap<String, GlobalSymbol> {
+        entries
+            .iter()
+            .map(|(name, align, size)| {
+                let input = Elf64Symbol {
+                    name_idx: 0,
+                    name: (*name).to_string().into(),
+                    info: (STB_GLOBAL << 4) | STT_OBJECT,
+                    other: 0,
+                    shndx: SHN_COMMON,
+                    value: *align,
+                    size: *size,
+                };
+                ((*name).to_string(), GlobalSymbol::new_common(0, &input))
+            })
             .collect()
+    }
+
+    fn common(align: u64, size: u64) -> FxHashMap<String, GlobalSymbol> {
+        common_set(&[("tentative", align, size)])
+    }
+
+    #[test]
+    fn common_sort_modes_follow_alignment_not_size() {
+        // Deliberately invert size and alignment: a size-based sort produces
+        // the opposite order from BFD's --sort-common contract.
+        let input = common_set(&[("large_low_align", 1, 32), ("small_high_align", 16, 1)]);
+
+        let mut ascending = input.clone();
+        allocate_common_symbols_elf64(&mut ascending, &mut Vec::new(), CommonSortOrder::Ascending)
+            .unwrap();
+        assert!(ascending["large_low_align"].value < ascending["small_high_align"].value);
+
+        let mut descending = input;
+        allocate_common_symbols_elf64(
+            &mut descending,
+            &mut Vec::new(),
+            CommonSortOrder::Descending,
+        )
+        .unwrap();
+        assert!(descending["small_high_align"].value < descending["large_low_align"].value);
     }
 
     #[test]
     fn common_layout_rejects_non_power_of_two_alignment() {
-        let err =
-            allocate_common_symbols_elf64(&mut common(3, 8), &mut Vec::new(), false).unwrap_err();
+        let err = allocate_common_symbols_elf64(
+            &mut common(3, 8),
+            &mut Vec::new(),
+            CommonSortOrder::InputOrder,
+        )
+        .unwrap_err();
         assert!(err.contains("invalid COMMON alignment 3 for 'tentative'"));
     }
 
     #[test]
     fn common_layout_checks_aligned_offset_and_final_size() {
         let mut sections = Vec::new();
-        allocate_common_symbols_elf64(&mut common(64, 8), &mut sections, false).unwrap();
+        allocate_common_symbols_elf64(
+            &mut common(64, 8),
+            &mut sections,
+            CommonSortOrder::InputOrder,
+        )
+        .unwrap();
         assert_eq!((sections[0].alignment, sections[0].mem_size), (64, 8));
 
         sections[0].mem_size = u64::MAX - 2;
-        let align_err =
-            allocate_common_symbols_elf64(&mut common(64, 8), &mut sections, false).unwrap_err();
+        let align_err = allocate_common_symbols_elf64(
+            &mut common(64, 8),
+            &mut sections,
+            CommonSortOrder::InputOrder,
+        )
+        .unwrap_err();
         assert!(align_err.contains("COMMON alignment overflows .bss"));
-        let size_err =
-            allocate_common_symbols_elf64(&mut common(1, 8), &mut sections, false).unwrap_err();
+        let size_err = allocate_common_symbols_elf64(
+            &mut common(1, 8),
+            &mut sections,
+            CommonSortOrder::InputOrder,
+        )
+        .unwrap_err();
         assert!(size_err.contains("COMMON size overflows .bss"));
     }
 }

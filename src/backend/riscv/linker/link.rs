@@ -206,6 +206,7 @@ pub fn link_builtin(
     // is taken against the layout this link will actually produce.
     let link = ExecLink {
         allow_multiple_definition,
+        sort_common: parsed_args.sort_common,
         defsym_defs: &defsym_defs,
         shared_lib_syms: &shared_lib_syms,
         is_static,
@@ -398,6 +399,7 @@ fn push_build_id_note(
 /// the whole link, so every relaxation trip and the final link agree.
 struct ExecLink<'a> {
     allow_multiple_definition: bool,
+    sort_common: linker_common::CommonSortOrder,
     defsym_defs: &'a [(String, String)],
     shared_lib_syms: &'a input::SharedLibSyms,
     is_static: bool,
@@ -429,6 +431,7 @@ fn link_objects(
 ) -> Result<(), String> {
     let ExecLink {
         allow_multiple_definition,
+        sort_common,
         defsym_defs,
         shared_lib_syms,
         is_static,
@@ -486,6 +489,7 @@ fn link_objects(
         &mut merged_sections,
         &mut merged_map,
         allow_multiple_definition,
+        sort_common,
     )?;
 
     // `--defsym ALIAS=TARGET` with an object-defined TARGET makes ALIAS a
@@ -730,6 +734,7 @@ pub fn link_shared(
 
     let link = SharedLink {
         allow_multiple_definition,
+        sort_common: parsed_args.sort_common,
         needed_sonames: &needed_sonames,
         shared_lib_syms: &shared_lib_syms,
         soname: soname.as_deref(),
@@ -761,6 +766,7 @@ pub fn link_shared(
 /// What Phases 2-4 of a shared-library link read besides the objects.
 struct SharedLink<'a> {
     allow_multiple_definition: bool,
+    sort_common: linker_common::CommonSortOrder,
     needed_sonames: &'a [String],
     shared_lib_syms: &'a input::SharedLibSyms,
     soname: Option<&'a str>,
@@ -828,6 +834,7 @@ fn link_shared_objects(
         &mut merged_sections,
         &mut merged_map,
         link.allow_multiple_definition,
+        link.sort_common,
     )?;
 
     // Identify GOT entries needed

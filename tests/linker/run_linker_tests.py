@@ -1543,26 +1543,65 @@ fb:
     tags=("sections",))
 
 case("sort_common_largest_first",
-    # --sort-common lays COMMONs out largest-first (bfd parity).  The
-    # source declares them smallest-first, so ascending addresses prove
-    # the sort ran.  Needs -fcommon: modern gcc defaults to -fno-common
-    # (.bss instead of SHN_COMMON).
+    # BFD's default --sort-common order is descending *alignment*.  The
+    # symbols have distinct COMMON alignments (1, 2, 4, 8); address order
+    # proves that the option reached allocation, not merely parsing.  Modern
+    # GCC defaults to -fno-common, so pin SHN_COMMON explicitly.
     {"a.c": """
         #include <stdio.h>
         char sc_c;
         short sc_s;
+        int sc_i;
         long sc_l;
         int main(void){
-            sc_c = 1; sc_s = 2; sc_l = 3;
-            printf("%ld\\n", (long)sc_c + sc_s + sc_l);
+            sc_c = 1; sc_s = 2; sc_i = 3; sc_l = 4;
+            printf("%ld\\n", (long)sc_c + sc_s + sc_i + sc_l);
             return 0;
         }
      """},
     compile_flags=["-O1", "-fcommon"],
-    lccc_only_flags=["-Wl,--sort-common"],
-    expect_stdout="6\n",
-    expect_symbol_order=["sc_l", "sc_s", "sc_c"],
-    tags=("common",))
+    lccc_only_flags=["-Wl,--sort-common=descending"],
+    expect_stdout="10\n",
+    expect_symbol_order=["sc_l", "sc_i", "sc_s", "sc_c"],
+    tags=("common", "options"))
+
+case("sort_common_ascending",
+    {"a.c": """
+        #include <stdio.h>
+        char sc_c;
+        short sc_s;
+        int sc_i;
+        long sc_l;
+        int main(void){
+            sc_c = 1; sc_s = 2; sc_i = 3; sc_l = 4;
+            printf("%ld\\n", (long)sc_c + sc_s + sc_i + sc_l);
+            return 0;
+        }
+     """},
+    compile_flags=["-O1", "-fcommon"],
+    lccc_only_flags=["-Wl,--sort-common=ascending"],
+    expect_stdout="10\n",
+    expect_symbol_order=["sc_c", "sc_s", "sc_i", "sc_l"],
+    tags=("common", "options"))
+
+case("sort_common_invalid_value_refused",
+    {"a.c": "int common_value; int main(void){return 0;}\n"},
+    compile_flags=["-O1", "-fcommon"],
+    lccc_only_flags=["-Wl,--sort-common=yes"],
+    expect_fail=True,
+    expect_diag=["invalid common section sorting option: yes"],
+    tags=("common", "options", "diagnostics"))
+
+for _order, _flags in (
+    ("before", ["-Wl,--fatal-warnings", "-Wl,--no-undefined-version"]),
+    ("after", ["-Wl,--no-undefined-version", "-Wl,--fatal-warnings"]),
+):
+    case(f"no_undefined_version_warns_fatal_{_order}",
+        {"a.c": "int main(void){return 0;}\n"},
+        lccc_only_flags=_flags,
+        expect_fail=True,
+        expect_diag=["warning treated as error: --no-undefined-version ignored"],
+        tags=("options", "diagnostics"))
 
 case("local_ifunc_static_link",
     {"a.c": """
