@@ -7777,9 +7777,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         .filter(|pair| {
                             (pair.1.0 == 5 || pair.1.0 == 4)
                                 && iv_map.get(&pair.0).is_some_and(|&h| {
-                                    base_ivs
-                                        .iter()
-                                        .any(|&b| intervals_overlap(h, b))
+                                    base_ivs.iter().any(|&b| intervals_overlap(h, b))
                                 })
                         })
                         .map(|pair| *pair.0)
@@ -7792,16 +7790,19 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                             !assignments.iter().any(|(ov, &hr)| {
                                 hr == cr
                                     && ov != &v
-                                    && iv_map.get(ov).is_some_and(|&h| {
-                                        intervals_overlap((s, e), h)
-                                    })
+                                    && iv_map
+                                        .get(ov)
+                                        .is_some_and(|&h| intervals_overlap((s, e), h))
                             })
                         });
                         if let Some(cr) = reg {
                             if config.ra_config.debug_ra_intervals {
                                 lccc::cli::stderr_line(format_args!(
                                     "[RA-P2h] fn={} step0 rehome v{} {:?}->{:?}",
-                                    func.name, v, assignments.get(&v), cr
+                                    func.name,
+                                    v,
+                                    assignments.get(&v),
+                                    cr
                                 ));
                             }
                             assignments.insert(v, cr);
@@ -7846,13 +7847,8 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                     let edx_eff: Vec<u32> = Vec::new();
                     let ecx_eff: Vec<u32> = Vec::new();
                     let _ = (&chain_points, &ecx_stage_points);
-                    let eff_for = |r: PhysReg| -> &Vec<u32> {
-                        if r.0 == 5 {
-                            &edx_eff
-                        } else {
-                            &ecx_eff
-                        }
-                    };
+                    let eff_for =
+                        |r: PhysReg| -> &Vec<u32> { if r.0 == 5 { &edx_eff } else { &ecx_eff } };
                     if config.ra_config.debug_ra_intervals {
                         lccc::cli::stderr_line(format_args!(
                             "[RA-P2h] fn={} stepA raw_ecx={:?} raw_edx={:?} chain_pts={:?} stage_pts={:?}",
@@ -7892,9 +7888,9 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                 .iter()
                                 .filter(|pair| {
                                     *pair.1 == r
-                                        && iv_map.get(pair.0).is_some_and(|&h| {
-                                            intervals_overlap((s, e), h)
-                                        })
+                                        && iv_map
+                                            .get(pair.0)
+                                            .is_some_and(|&h| intervals_overlap((s, e), h))
                                 })
                                 .map(|pair| *pair.0)
                                 .chain(
@@ -7934,7 +7930,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                             "[RA-P2h] fn={} stepA FAILED all_placed=false bases={:?} tentative={:?}",
                             func.name,
                             unassigned_bases,
-                            tentative.iter().map(|&(b, r)| format!("v{}->{:?}", b, r)).collect::<Vec<_>>()
+                            tentative
+                                .iter()
+                                .map(|&(b, r)| format!("v{}->{:?}", b, r))
+                                .collect::<Vec<_>>()
                         ));
                     }
                     if all_placed {
@@ -7946,8 +7945,11 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         for &(b, r) in &tentative {
                             assignments.insert(b, r);
                         }
-                        let clp_v =
-                            i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
+                        let clp_v = i686_hazards::clean_load_pointers(
+                            func,
+                            &assignments,
+                            &config.never_materialized,
+                        );
                         let (mut ecx_v, edx_v) = collect_i686_scratch_hazard_points_refined(
                             func,
                             &non_gpr_values,
@@ -8016,13 +8018,23 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                             if config.ra_config.debug_ra_intervals {
                                 let ecx_kinds: Vec<String> = ecx_v
                                     .iter()
-                                    .map(|&p| format!("{}:{}", p, point_kind.get(&p).copied().unwrap_or("?")))
+                                    .map(|&p| {
+                                        format!(
+                                            "{}:{}",
+                                            p,
+                                            point_kind.get(&p).copied().unwrap_or("?")
+                                        )
+                                    })
                                     .collect();
                                 lccc::cli::stderr_line(format_args!(
                                     "[RA-P2h] fn={} stepA INVALID tentative={:?} ecx_v={:?} edx_v={:?}",
                                     func.name,
-                                    tentative.iter().map(|&(b, r)| format!("v{}->{:?}", b, r)).collect::<Vec<_>>(),
-                                    ecx_kinds, edx_v
+                                    tentative
+                                        .iter()
+                                        .map(|&(b, r)| format!("v{}->{:?}", b, r))
+                                        .collect::<Vec<_>>(),
+                                    ecx_kinds,
+                                    edx_v
                                 ));
                             }
                             for &(b, _) in &tentative {
@@ -8035,7 +8047,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                             lccc::cli::stderr_line(format_args!(
                                 "[RA-P2h] fn={} stepA homed bases={:?}",
                                 func.name,
-                                tentative.iter().map(|&(b, r)| format!("v{}->{:?}", b, r)).collect::<Vec<_>>()
+                                tentative
+                                    .iter()
+                                    .map(|&(b, r)| format!("v{}->{:?}", b, r))
+                                    .collect::<Vec<_>>()
                             ));
                         }
                     }
@@ -8045,8 +8060,11 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             // pointer-cleanliness set and the hazard points against the
             // updated assignments so the scan below sees the genuine hazards.
             if round == 0 {
-                ecx_clean_ptrs_2h =
-                    i686_hazards::clean_load_pointers(func, &assignments, &config.never_materialized);
+                ecx_clean_ptrs_2h = i686_hazards::clean_load_pointers(
+                    func,
+                    &assignments,
+                    &config.never_materialized,
+                );
                 let recomputed = collect_i686_scratch_hazard_points_refined(
                     func,
                     &non_gpr_values,
@@ -8097,7 +8115,6 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                             .all(|&b| assignments.contains_key(&b)))
                 })
                 .collect();
-            let edx_hazards_h = edx_hazards_h;
             if config.ra_config.debug_ra_intervals {
                 lccc::cli::stderr_line(format_args!(
                     "[RA-P2h] fn={} round={} refined edx_hazards={:?}",
@@ -15345,10 +15362,8 @@ fn collect_i686_scratch_hazard_points_refined(
                     seg_override,
                     ..
                 } => {
-                    let default_seg =
-                        *seg_override == crate::common::types::AddressSpace::Default;
-                    let direct32 =
-                        is_gpr32(ty) && direct_allocas.contains(&ptr.0) && default_seg;
+                    let default_seg = *seg_override == crate::common::types::AddressSpace::Default;
+                    let direct32 = is_gpr32(ty) && direct_allocas.contains(&ptr.0) && default_seg;
                     // edx: a gpr32 store never writes %edx — the value stages
                     // through %eax and the pointer is read directly or via its
                     // slot address. Only i128 (src address in %edx) and
@@ -15418,9 +15433,9 @@ fn collect_i686_scratch_hazard_points_refined(
                         .instructions
                         .iter()
                         .find_map(|i| match i {
-                            Instruction::Cmp {
-                                ty, rhs, dest, ..
-                            } if dest.0 == cv.0 && is_gpr32(ty) => {
+                            Instruction::Cmp { ty, rhs, dest, .. }
+                                if dest.0 == cv.0 && is_gpr32(ty) =>
+                            {
                                 Some(const_imm(rhs) || rhs_homed_32(rhs, ty))
                             }
                             _ => None,
