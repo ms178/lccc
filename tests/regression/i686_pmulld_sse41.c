@@ -3,8 +3,10 @@
  * `VecMulI32x4` has two lowerings on i686:
  *
  *   SSE4.1 present : `pmulld` -- one instruction, the exact answer.
- *   SSE2 only      : `pmuludq` x2 + `pshufd` x3 + `punpckldq` -- eight
- *                    instructions reconstructing the same four low halves.
+ *   SSE2 only      : `pmuludq` x2 + `pshufd` x3 + `shufps` -- six instructions
+ *                    reconstructing the same four low halves (`shufps` gathers
+ *                    the four low dwords of the two products, then one
+ *                    `pshufd` puts them back in lane order).
  *
  * The SSE2 sequence is only *sound* because a C int32 multiply keeps the low
  * 32 bits of each lane's product and `pmuludq` gives unsigned 32x32 -> 64,
@@ -17,8 +19,7 @@
  * for round numbers:
  *   - -1 and INT32_MIN, where the product's sign bit is set;
  *   - 46341, the first value whose square exceeds INT32_MAX (so the high half
- *     of the 64-bit product is non-zero and the `punpckldq` selection
- *     matters);
+ *     of the 64-bit product is non-zero and the low-dword selection matters);
  *   - 65536 / 65535, the 16-bit boundaries;
  *   - 0xDEADBEEF, an arbitrary bit pattern with the top bit set.
  *

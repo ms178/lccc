@@ -4261,13 +4261,21 @@ impl I686Codegen {
         // SSE2 baseline reconstruction with `pmuludq` (even-lane 32×32
         // products land in the low dwords of each qword):
         //
-        //   pshufd $0xf5 [x1, x1, x3, x3] duplicates an operand's odd lanes
-        //   into the low dwords of both qwords so the second `pmuludq`
-        //   pairs them; the two `pshufd $0x08` compact the even-lane and
-        //   odd-lane products and `punpckldq` interleaves them back into
-        //   lane order.  The multiply is symmetric, so whichever operand
-        //   already lives in `work` stays there (the handoff case), and the
-        //   whole sequence runs in place — no register-to-register staging.
+        //   P = pmuludq(x, y)          [x0y0, hi, x2y2, hi]
+        //   xh = pshufd(x, 0xf5)       [x1, x1, x3, x3]  odd lanes into the low
+        //   yh = pshufd(y, 0xf5)       [y1, y1, y3, y3]  dwords of both qwords
+        //   Q = pmuludq(xh, yh)        [x1y1, hi, x3y3, hi]
+        //   P = shufps(P, Q, 0x88)     [P0, P2, Q0, Q2]  gather the four lows
+        //   P = pshufd(P, 0xd8)        [P0, Q0, P2, Q2]  lane order
+        //
+        // `shufps` takes two lanes from each source in one pass, so the
+        // reconstruction is 6 SIMD ops (4 on the shuffle port) instead of the
+        // interleave form's 7 (5 shuffles: two `pshufd $0x08` plus
+        // `punpckldq`). On the pmb7 `d[i]=x[i]*y[i]+c` kernel that is the
+        // difference between matching GCC's SSE2 loop and beating it. The
+        // multiply is symmetric, so whichever operand already lives in `work`
+        // stays there (the handoff case), and the whole sequence runs in
+        // place — no register-to-register staging.
         if same_value {
             if a_home != Some(work) {
                 self.vec_load_image(&args[0], work);
@@ -4280,11 +4288,9 @@ impl I686Codegen {
             self.state
                 .emit_fmt(format_args!("    pmuludq %{}, %{}", s1, s1));
             self.state
-                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", work, work));
+                .emit_fmt(format_args!("    shufps $0x88, %{}, %{}", s1, work));
             self.state
-                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", s1, s1));
-            self.state
-                .emit_fmt(format_args!("    punpckldq %{}, %{}", s1, work));
+                .emit_fmt(format_args!("    pshufd $0xd8, %{}, %{}", work, work));
             self.vec_store_result(&d, work);
             return;
         }
@@ -4317,11 +4323,9 @@ impl I686Codegen {
             self.state
                 .emit_fmt(format_args!("    pmuludq %{}, %{}", s1, s2));
             self.state
-                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", work, work));
+                .emit_fmt(format_args!("    shufps $0x88, %{}, %{}", s2, work));
             self.state
-                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", s2, s2));
-            self.state
-                .emit_fmt(format_args!("    punpckldq %{}, %{}", s2, work));
+                .emit_fmt(format_args!("    pshufd $0xd8, %{}, %{}", work, work));
         } else {
             // Other operand in its slot: its scratch copy is overwritten by
             // the odd-lane shuffle, so one scratch holds it.
@@ -4337,11 +4341,9 @@ impl I686Codegen {
             self.state
                 .emit_fmt(format_args!("    pmuludq %{}, %{}", qc, s));
             self.state
-                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", work, work));
+                .emit_fmt(format_args!("    shufps $0x88, %{}, %{}", s, work));
             self.state
-                .emit_fmt(format_args!("    pshufd $0x08, %{}, %{}", s, s));
-            self.state
-                .emit_fmt(format_args!("    punpckldq %{}, %{}", s, work));
+                .emit_fmt(format_args!("    pshufd $0xd8, %{}, %{}", work, work));
         }
         self.vec_store_result(&d, work);
     }
