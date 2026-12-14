@@ -378,8 +378,7 @@ fn vector_emitters_clobber_xmm2(func: &IrFunction) -> bool {
                 // keeps xmm2 in the pool. Every other row here has an
                 // unconditional emitter and is therefore unconditional
                 // too.
-                let sse2_i32_mul_lowering =
-                    !crate::passes::vectorize::x86_sse41_available_pub();
+                let sse2_i32_mul_lowering = !crate::passes::vectorize::x86_sse41_available_pub();
                 matches!(
                     op,
                     O::Pblendvb128

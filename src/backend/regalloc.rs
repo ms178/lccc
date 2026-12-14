@@ -8047,7 +8047,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         let mut sse_chain_alloc: FxHashSet<u32> = FxHashSet::default();
         if sse_chain_pool {
             let avx256_admitted: Vec<u32> = collect_avx256_home_values(func).into_iter().collect();
-            let mut sse_chain_values = collect_sse128_chain_values(func);
+            // x86-64 passes vector arguments in registers (SysV); i686
+            // passes every argument on the stack, so the call-argument
+            // admission below must not ask the x86-64 classifier there.
+            let mut sse_chain_values = collect_sse128_chain_values(func, !config.xmm_vector_only);
             sse_chain_values.extend(avx256_admitted.iter().copied());
             // `(value, physical register)` pairs the allocator returned for
             // the admitted 256-bit values: the basis of `[VECWEB-256]`.
@@ -10200,7 +10203,7 @@ fn collect_avx256_home_values(func: &IrFunction) -> FxHashSet<u32> {
     width_of.into_keys().filter(|v| !bad.contains(v)).collect()
 }
 
-fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
+fn collect_sse128_chain_values(func: &IrFunction, vector_arg_registers: bool) -> FxHashSet<u32> {
     let mut out: FxHashSet<u32> = FxHashSet::default();
     // Values whose PRODUCER commits an XMM register home when the value is
     // allocated one: intrinsic results (`sse_store_dest` / `finish_lane_dest`
@@ -10332,20 +10335,29 @@ fn collect_sse128_chain_values(func: &IrFunction) -> FxHashSet<u32> {
     // an XMM home would be read as 16 bytes of vector.  So the operand has to
     // be a vector by definition (`vector128_values_by_definition`), not
     // merely something a copy defines.
-    let vectors = vector128_values_by_definition(func);
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) = inst
-            else {
-                continue;
-            };
-            for (index, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
-                if bytes != 16 {
+    // Only a target whose ABI passes vector arguments in registers has any
+    // call argument to admit. i686 passes every argument on the stack, and
+    // asking the x86-64 SysV classifier about an i386 call is not merely
+    // useless -- it classified `[Memory, NoClass]` aggregate shapes the
+    // x86-64 path has already intercepted and tripped its
+    // `classify_sysv_struct` assertion (shufflevector_any_width_m32).
+    if vector_arg_registers {
+        let vectors = vector128_values_by_definition(func);
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                let (Instruction::Call { info, .. } | Instruction::CallIndirect { info, .. }) =
+                    inst
+                else {
                     continue;
-                }
-                if let Some(Operand::Value(v)) = info.args.get(index) {
-                    if committing.contains(&v.0) && vectors.contains(&v.0) {
-                        out.insert(v.0);
+                };
+                for (index, bytes) in crate::backend::call_abi::x86_64_vector_register_args(info) {
+                    if bytes != 16 {
+                        continue;
+                    }
+                    if let Some(Operand::Value(v)) = info.args.get(index) {
+                        if committing.contains(&v.0) && vectors.contains(&v.0) {
+                            out.insert(v.0);
+                        }
                     }
                 }
             }
@@ -22822,7 +22834,7 @@ mod sse_destructive_tests {
 
     fn run(func: &IrFunction, pool: &[PhysReg]) -> FxHashMap<u32, PhysReg> {
         let liveness = compute_live_intervals(func);
-        let candidates = collect_sse128_chain_values(func);
+        let candidates = collect_sse128_chain_values(func, true);
         allocate_vector_registers_destructive(func, &candidates, pool, &|_| false, &liveness)
             .into_iter()
             .collect()
@@ -22891,7 +22903,7 @@ mod sse_destructive_tests {
             vec![zero(1), copy(2, 1), vector_call(None, &[2, 1])],
             Terminator::Return(None),
         )]);
-        let candidates = collect_sse128_chain_values(&func);
+        let candidates = collect_sse128_chain_values(&func, true);
         assert!(
             candidates.contains(&2),
             "a copy of a vector, passed by value"
@@ -22923,7 +22935,7 @@ mod sse_destructive_tests {
             block(2, vec![copy(2, 3)], Terminator::Branch(BlockId(3))),
             block(3, vec![vector_call(None, &[2])], Terminator::Return(None)),
         ]);
-        assert!(!collect_sse128_chain_values(&join).contains(&2));
+        assert!(!collect_sse128_chain_values(&join, true).contains(&2));
 
         // A pointer walked by a loop: `r = r + 1` is a copy of address
         // arithmetic into the same value.
@@ -22952,7 +22964,7 @@ mod sse_destructive_tests {
             ),
             block(2, vec![vector_call(None, &[2])], Terminator::Return(None)),
         ]);
-        assert!(!collect_sse128_chain_values(&walk).contains(&2));
+        assert!(!collect_sse128_chain_values(&walk, true).contains(&2));
     }
 
     #[test]

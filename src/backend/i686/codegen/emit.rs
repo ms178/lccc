@@ -1341,13 +1341,9 @@ impl I686Codegen {
     /// Returns `false` when neither end is homed, so the caller keeps its
     /// existing slot-to-slot / scalar vector copy paths.
     fn emit_vec_home_copy(&mut self, dest: &Value, src: &Operand) -> bool {
-        let dest_home = self
-            .dest_reg(dest)
-            .filter(|r| super::emit::is_xmm_home(*r));
+        let dest_home = self.dest_reg(dest).filter(|r| super::emit::is_xmm_home(*r));
         let src_home = match src {
-            Operand::Value(sv) => self
-                .dest_reg(sv)
-                .filter(|r| super::emit::is_xmm_home(*r)),
+            Operand::Value(sv) => self.dest_reg(sv).filter(|r| super::emit::is_xmm_home(*r)),
             Operand::Const(_) => None,
         };
         if let Some(dh) = dest_home {
@@ -4855,7 +4851,6 @@ impl ArchCodegen for I686Codegen {
         }
         self.state.reg_cache.invalidate_acc();
     }
-
 
     /// emit_copy_value: handles F128, wide (F64/I64/U64), vector, and 32-bit copies.
     fn emit_copy_value(&mut self, dest: &Value, src: &Operand) {
