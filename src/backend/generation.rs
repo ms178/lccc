@@ -2405,7 +2405,13 @@ fn build_indexed_gep_map(
                 // (IVSR-DOMAIN-1). `val_ty` is this peel's own extra obligation
                 // and stays here: a cast whose `from_ty` disagrees with the
                 // source value's real type is a width lie the peel must not
-                // trust.
+                // trust.  For a value whose defining instruction carries no
+                // result type (a Copy/Phi root) `val_ty` has no entry; the
+                // propagated `full_ty` map is then the value's real type and
+                // is accepted as the same evidence — this is what lets
+                // `t[i*4]` whose index arrived through a Copy (the common
+                // loop-counter shape) fold to `t(%base,%idx,4)` instead of
+                // materialising the widened offset.
                 //
                 // A pointer-width signedness reinterpretation preserves the
                 // address bits even when it changes the mathematical integer.
@@ -2416,10 +2422,11 @@ fn build_indexed_gep_map(
                 // recognized as freeing these offset registers changes RA.
                 } if (val_ty.get(&v.0) == Some(&from_ty)
                     || (val_ty.get(&v.0).is_none()
-                        && from_ty.size() == 8
-                        && to_ty.size() == 8
-                        && !from_ty.is_float()
-                        && !to_ty.is_float()))
+                        && (full_ty.get(&v.0) == Some(&from_ty)
+                            || (from_ty.size() == 8
+                                && to_ty.size() == 8
+                                && !from_ty.is_float()
+                                && !to_ty.is_float()))))
                     && (from_ty.cast_preserves_integer_value(*to_ty)
                         || (pointer_ring_peel && from_ty.cast_preserves_offset_value(*to_ty)))
                     && !single_use_load(v.0) =>
