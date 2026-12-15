@@ -2208,25 +2208,33 @@ pub(crate) fn collect_folded_gep_links_all(
     let use_counts = count_value_uses(func);
     let stab = analyze_base_stability(func);
     let m = build_indexed_gep_map(func, &use_counts, &stab, seg_indexed);
-    // A Copy dest used as a folded SIB index is a pure materialization of
-    // another value. Extending its live range to the Load/Store consumer
-    // (through `folded_index_uses` as a hidden read) makes the Copy dest
-    // occupy a register across the loop, displacing loop-carried values
-    // that need the register more. The SIB fold itself still fires at the
-    // emitter (the emitter checks `can_indexed_addr_fold` independently),
-    // so filtering Copy-derived indices here corrects the RA input without
-    // disabling the fold optimization.
-    let mut def_copy_dests: FxHashSet<u32> = FxHashSet::default();
+    // A Copy or Phi dest used as a folded SIB index is a materialization
+    // or a loop-carried value. Extending its live range to the Load/Store
+    // consumer (through `folded_index_uses` as a hidden read) makes the
+    // value occupy a register across the loop, displacing loop-carried
+    // values that need the register more. A Phi dest is redefined every
+    // iteration by the loop back-edge, so homing it buys no amortisation;
+    // a Copy dest is a pure materialization of another value. The SIB fold
+    // itself still fires at the emitter (the emitter checks
+    // `can_indexed_addr_fold` independently), so filtering these indices
+    // here corrects the RA input without disabling the fold optimization.
+    let mut def_unsafe_indices: FxHashSet<u32> = FxHashSet::default();
     for block in &func.blocks {
         for inst in &block.instructions {
-            if let Instruction::Copy { dest, .. } = inst {
-                def_copy_dests.insert(dest.0);
+            match inst {
+                Instruction::Copy { dest, .. } => {
+                    def_unsafe_indices.insert(dest.0);
+                }
+                Instruction::Phi { dest, .. } => {
+                    def_unsafe_indices.insert(dest.0);
+                }
+                _ => {}
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        if !def_copy_dests.contains(&info.index.0) {
+        if !def_unsafe_indices.contains(&info.index.0) {
             out.entry(info.index.0).or_default().push(*dest);
         }
     }
