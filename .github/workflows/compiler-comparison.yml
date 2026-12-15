@@ -30,8 +30,9 @@ jobs:
         valgrind --version
         dpkg-query -W gcc-16 g++-16 libc6-dev binutils valgrind
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Build pinned reference trees without switching branches
       id: comparison-build
