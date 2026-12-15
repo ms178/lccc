@@ -15452,6 +15452,23 @@ fn collect_i686_scratch_hazard_points(
 /// Do NOT re-enable without comprehensive codegen-quality validation.
 const RHS_HOMED_32_REFINEMENT_ENABLED: bool = false;
 
+/// STORE-EDX hazard refinement DISABLED: the broadened `edx_clean` in
+/// `collect_i686_scratch_hazard_points_refined`'s Store arm clears %edx
+/// hazards for ALL gpr32 stores (including register-homed-pointer ones),
+/// not just direct-slot stores. This changes RA hazard analysis on
+/// expat_xml_scan's corpus-fill stores and adds 2 moves (moves 16→18,
+/// +12.5%, tolerance 5%). Do NOT re-enable without comprehensive
+/// codegen-quality validation.
+const STORE_EDX_REFINEMENT_ENABLED: bool = false;
+
+/// CONDBRANCH-TERMINATOR hazard refinement DISABLED: the CondBranch
+/// terminator arm now marks %ecx clean when the defining Cmp's RHS is a
+/// constant (or register-homed), where the original was always `(false,
+/// true)`. This changes RA hazard analysis and contributes to the
+/// expat_xml_scan regression (moves 16→18). Do NOT re-enable without
+/// comprehensive codegen-quality validation.
+const CONDBRANCH_TERMINATOR_REFINEMENT_ENABLED: bool = false;
+
 fn collect_i686_scratch_hazard_points_refined(
     func: &IrFunction,
     wide: &FxHashSet<u32>,
@@ -15709,7 +15726,17 @@ fn collect_i686_scratch_hazard_points_refined(
                     // through %eax and the pointer is read directly or via its
                     // slot address. Only i128 (src address in %edx) and
                     // segmented stores touch %edx.
-                    let edx_clean = is_gpr32(ty) && default_seg;
+                    // STORE-EDX REFINEMENT DISABLED: the broadened edx_clean
+                    // (is_gpr32(ty) && default_seg, clearing %edx for ALL
+                    // gpr32 stores including register-homed-pointer ones)
+                    // changes RA hazard analysis on expat_xml_scan's
+                    // corpus-fill stores and adds 2 moves (moves 16→18).
+                    // Restored to the original direct32-scoped behavior.
+                    let edx_clean = if STORE_EDX_REFINEMENT_ENABLED {
+                        is_gpr32(ty) && default_seg
+                    } else {
+                        direct32
+                    };
                     // ecx: clean ONLY for direct-slot stores. The i686 store
                     // emitter stages indirect pointers through the %ecx
                     // address scratch (`emit_load_ptr_from_slot` writes
@@ -15768,21 +15795,27 @@ fn collect_i686_scratch_hazard_points_refined(
             // fused compare is %ecx-clean exactly when the Cmp that defines
             // the condition is (constant or register-homed RHS) — the same
             // rule as the `Cmp` arm above.
+            // CONDBRANCH-TERMINATOR REFINEMENT DISABLED: see
+            // CONDBRANCH_TERMINATOR_REFINEMENT_ENABLED above.
             Terminator::CondBranch { cond, .. } => {
-                let clean = match cond {
-                    Operand::Value(cv) => block
-                        .instructions
-                        .iter()
-                        .find_map(|i| match i {
-                            Instruction::Cmp { ty, rhs, dest, .. }
-                                if dest.0 == cv.0 && is_gpr32(ty) =>
-                            {
-                                Some(const_imm(rhs) || rhs_homed_32(rhs, ty))
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or(false),
-                    _ => false,
+                let clean = if CONDBRANCH_TERMINATOR_REFINEMENT_ENABLED {
+                    match cond {
+                        Operand::Value(cv) => block
+                            .instructions
+                            .iter()
+                            .find_map(|i| match i {
+                                Instruction::Cmp { ty, rhs, dest, .. }
+                                    if dest.0 == cv.0 && is_gpr32(ty) =>
+                                {
+                                    Some(const_imm(rhs) || rhs_homed_32(rhs, ty))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(false),
+                        _ => false,
+                    }
+                } else {
+                    false
                 };
                 (clean, true)
             }
