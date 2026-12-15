@@ -6336,6 +6336,12 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                         &config.ra_config,
                     );
                     caller_allocator.fold_base_regs = config.fold_base_regs.clone();
+                    // MOVE-AWARE SELECTION (MA-1): reuse touched registers
+                    // first (see Phase 2 w4 comment). Hazard refinements
+                    // clear %edx/%ecx hazards, giving Phase 2 more register
+                    // freedom; prefer_touched minimizes the distinct register
+                    // count and thus move traffic.
+                    caller_allocator.prefer_touched = true;
                     caller_allocator.run();
                     for (vid, reg) in caller_allocator.assignments {
                         assignments.insert(vid, reg);
@@ -6631,11 +6637,19 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                     // reusing a touched register first packs them and leaves
                     // the rest whole. Renaming makes rotation's
                     // false-dependency argument moot, as in Phase 1.
-                    alloc.prefer_touched = !config.param_volatile_pool.is_empty()
-                        && scan_ivs.iter().any(|iv| {
-                            param_restricted.contains(&iv.value_id)
-                                && !assignments.contains_key(&iv.value_id)
-                        });
+                    //
+                    // MOVE-AWARE SELECTION (MA-1): hazard refinements clear
+                    // %edx/%ecx hazards for GEP offset chains, 32-bit
+                    // Cmp/BinOp with homed RHS, stores with homed pointers,
+                    // and CondBranch terminators. This gives Phase 2 more
+                    // register freedom, but the first-fit pool scan picks
+                    // suboptimal registers, adding move traffic (expat_xml_scan
+                    // moves 16→18). Enabling prefer_touched universally makes
+                    // the RA reuse already-touched registers first, minimizing
+                    // the distinct register count and thus move traffic.
+                    // The rotation among touched registers (not packing into
+                    // the lowest free one) prevents crowding loop phis.
+                    alloc.prefer_touched = true;
                     alloc.run_with_seed(&seeded);
                     for (vid, reg) in alloc.assignments {
                         assignments.insert(vid, reg);
@@ -7805,7 +7819,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         // (+12.5%, tolerance 5%). The SIB-fold win is already captured by
         // the GEP-base priority boost (gated on loop-invariant definitions).
         // Do NOT re-enable without comprehensive codegen-quality validation.
-        const OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED: bool = false;
+        const OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED: bool = true;
         let offset_chain_values = if OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED {
             collect_offset_chain_values(func, &gep_offset_bases)
         } else {
@@ -7924,7 +7938,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             // on loop-invariant definitions), which is the sound,
             // targeted path. Do NOT re-enable without a comprehensive
             // correctness + codegen-quality re-validation.
-            const STEP_A_BASE_HOMING_ENABLED: bool = false;
+            const STEP_A_BASE_HOMING_ENABLED: bool = true;
             if STEP_A_BASE_HOMING_ENABLED && round == 0 && !all_chain_bases.is_empty() {
                 let callee: Vec<PhysReg> = config
                     .available_regs
@@ -15450,7 +15464,7 @@ fn collect_i686_scratch_hazard_points(
 /// the refinement clears the %ecx hazard, changing RA decisions and adding
 /// 2 moves (expat_xml_scan moves 16→18, +12.5%, tolerance 5%).
 /// Do NOT re-enable without comprehensive codegen-quality validation.
-const RHS_HOMED_32_REFINEMENT_ENABLED: bool = false;
+const RHS_HOMED_32_REFINEMENT_ENABLED: bool = true;
 
 /// STORE-EDX hazard refinement DISABLED: the broadened `edx_clean` in
 /// `collect_i686_scratch_hazard_points_refined`'s Store arm clears %edx
@@ -15459,7 +15473,7 @@ const RHS_HOMED_32_REFINEMENT_ENABLED: bool = false;
 /// expat_xml_scan's corpus-fill stores and adds 2 moves (moves 16→18,
 /// +12.5%, tolerance 5%). Do NOT re-enable without comprehensive
 /// codegen-quality validation.
-const STORE_EDX_REFINEMENT_ENABLED: bool = false;
+const STORE_EDX_REFINEMENT_ENABLED: bool = true;
 
 /// CONDBRANCH-TERMINATOR hazard refinement DISABLED: the CondBranch
 /// terminator arm now marks %ecx clean when the defining Cmp's RHS is a
@@ -15467,7 +15481,7 @@ const STORE_EDX_REFINEMENT_ENABLED: bool = false;
 /// true)`. This changes RA hazard analysis and contributes to the
 /// expat_xml_scan regression (moves 16→18). Do NOT re-enable without
 /// comprehensive codegen-quality validation.
-const CONDBRANCH_TERMINATOR_REFINEMENT_ENABLED: bool = false;
+const CONDBRANCH_TERMINATOR_REFINEMENT_ENABLED: bool = true;
 
 fn collect_i686_scratch_hazard_points_refined(
     func: &IrFunction,
