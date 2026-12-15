@@ -2676,6 +2676,44 @@ impl LinearScanAllocator {
                 self.register_compatible(reg, &range),
                 "find_free_register returned an interfering register"
             );
+            // MOVE-AWARE EVICTION (MA-2): when the pool scan found a free
+            // register but the value has a `follow_value` (producer) whose
+            // register is occupied, prefer evicting the occupant to give
+            // the producer's register to the consumer. This eliminates the
+            // copy move (`movl %producer, %consumer`) that would otherwise
+            // be emitted. Eviction is only attempted when the occupant's
+            // priority is lower than the incoming value's priority — a
+            // higher-priority occupant should keep its register and the
+            // copy move is the cheaper trade.
+            if let Some(producer) = range.follow_value {
+                if let Some(&producer_reg) = self.assignments.get(&producer) {
+                    if producer_reg != reg {
+                        // Find the active interval holding the producer's
+                        // register that conflicts with the incoming range.
+                        let evict_idx = self
+                            .active
+                            .iter()
+                            .enumerate()
+                            .find(|(_, ai)| {
+                                ai.phys_reg == producer_reg
+                                    && (if self.segment_mode {
+                                        ai.range.conflicts_with_segments(&range)
+                                    } else {
+                                        ai.range.conflicts_with(&range)
+                                    })
+                            })
+                            .map(|(i, _)| i);
+                        if let Some(ei) = evict_idx {
+                            let occupant_priority = self.active[ei].range.priority;
+                            if occupant_priority < range.priority {
+                                if self.try_evict(ei, range.clone()) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.commit_assignment(range, reg);
             return;
         }
