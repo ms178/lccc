@@ -15442,6 +15442,16 @@ fn collect_i686_scratch_hazard_points(
 ///     folded indexed form (a single instruction) and the GEP-materialising
 ///     fallback (staging through %eax/%ecx) leave %edx untouched — unless
 ///     the load's DEST is homed in %edx (the store-to-home writes it).
+/// RHS-homed-32 hazard refinement DISABLED: clearing %ecx hazards for
+/// 32-bit integer `Cmp`/`BinOp` instructions whose RHS has a register home
+/// (Refinement (e) in `collect_i686_scratch_hazard_points_refined`) changes
+/// the RA's hazard analysis and regresses code-size on expat_xml_scan —
+/// when the RHS of a 32-bit comparison or binary op has a register home,
+/// the refinement clears the %ecx hazard, changing RA decisions and adding
+/// 2 moves (expat_xml_scan moves 16→18, +12.5%, tolerance 5%).
+/// Do NOT re-enable without comprehensive codegen-quality validation.
+const RHS_HOMED_32_REFINEMENT_ENABLED: bool = false;
+
 fn collect_i686_scratch_hazard_points_refined(
     func: &IrFunction,
     wide: &FxHashSet<u32>,
@@ -15518,7 +15528,12 @@ fn collect_i686_scratch_hazard_points_refined(
     // slot-resident. So the point is %ecx-clean when the RHS has a home.
     // Restricted to 32-bit widths: at 8-bit width `%esi`/`%edi`/`%ebp` have
     // no sub-register and the emitter may stage through %ecx.
+    // DISABLED: causes expat_xml_scan regression (moves 16→18). See
+    // RHS_HOMED_32_REFINEMENT_ENABLED above.
     let rhs_homed_32 = |op: &Operand, ty: &IrType| -> bool {
+        if !RHS_HOMED_32_REFINEMENT_ENABLED {
+            return false;
+        }
         if !matches!(ty, IrType::I32 | IrType::U32 | IrType::Ptr) {
             return false;
         }
