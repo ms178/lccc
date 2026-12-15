@@ -2328,40 +2328,35 @@ pub(crate) fn collect_folded_gep_links_all(
     let use_counts = count_value_uses(func);
     let stab = analyze_base_stability(func);
     let m = build_indexed_gep_map(func, &use_counts, &stab, seg_indexed);
-    // A Copy or Phi dest used as a folded SIB index is a loop-carried value
-    // when its defining block is inside a loop. Extending its live range to
-    // the Load/Store consumer (through `folded_index_uses` as a hidden read)
-    // makes the value occupy a register across the loop, displacing other
-    // loop-carried values that need the register more. A Phi is redefined
-    // every iteration by the loop back-edge, so homing it buys no
-    // amortisation; a loop-carried Copy is likewise redefined each iteration.
-    // Only loop-carried Copy/Phi dests are filtered: filtering non-loop Copy
-    // dests broke the benchmark output gate (shard b) because the RA killed
-    // the value too early — a correctness problem for values not redefined
-    // by a back-edge. The SIB fold itself still fires at the emitter (the
-    // emitter checks `can_indexed_addr_fold` independently), so filtering
-    // these indices here corrects the RA input without disabling the fold.
+    // A non-loop Copy dest used as a folded SIB index is a pure
+    // materialization of another value. Extending its live range to the
+    // Load/Store consumer (through `folded_index_uses` as a hidden read)
+    // makes the value occupy a register, displacing other values that need
+    // the register more. Filtering non-loop Copy dests corrects this: the
+    // RA input no longer forces the Copy dest to stay live at the access,
+    // so the displaced value keeps its register. Loop-carried Copy/Phi
+    // dests are NOT filtered: filtering them broke the benchmark output gate
+    // (shard b) because the RA killed the value too early within an
+    // iteration — a correctness problem for values redefined by a back-edge
+    // but still needed at the Load/Store within the same iteration. The SIB
+    // fold itself still fires at the emitter (the emitter checks
+    // `can_indexed_addr_fold` independently), so filtering these indices
+    // here corrects the RA input without disabling the fold.
     let loop_depth = compute_block_loop_depth(func);
-    let mut def_loop_carried: FxHashSet<u32> = FxHashSet::default();
+    let mut def_non_loop_copy: FxHashSet<u32> = FxHashSet::default();
     for (bi, block) in func.blocks.iter().enumerate() {
-        if loop_depth.get(bi).copied().unwrap_or(0) == 0 {
+        if loop_depth.get(bi).copied().unwrap_or(0) != 0 {
             continue;
         }
         for inst in &block.instructions {
-            match inst {
-                Instruction::Copy { dest, .. } => {
-                    def_loop_carried.insert(dest.0);
-                }
-                Instruction::Phi { dest, .. } => {
-                    def_loop_carried.insert(dest.0);
-                }
-                _ => {}
+            if let Instruction::Copy { dest, .. } = inst {
+                def_non_loop_copy.insert(dest.0);
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        if !def_loop_carried.contains(&info.index.0) {
+        if !def_non_loop_copy.contains(&info.index.0) {
             out.entry(info.index.0).or_default().push(*dest);
         }
     }
