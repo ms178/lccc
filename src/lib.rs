@@ -245,7 +245,7 @@ mod cli_argument_tests {
 
         let args = vec![
             std::ffi::OsString::from("lccc"),
-            std::ffi::OsString::from_vec(b"source-\\xff.c".to_vec()),
+            std::ffi::OsString::from_vec(b"source-\xff.c".to_vec()),
         ];
         let error = collect_cli_args(args).unwrap_err();
         assert!(error.contains("argument 1"), "{error}");
