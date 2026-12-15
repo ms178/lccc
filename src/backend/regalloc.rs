@@ -4556,19 +4556,21 @@ fn bump_gep_base_priority(
         if !liveness.gep_base_values.contains(&r.value_id) {
             continue;
         }
-        // Only boost bases that live inside a loop. The ×64 structural
-        // multiplier compensates for the folded reads that are invisible in
-        // the IR operand walk AND amortised over loop iterations: one home
-        // removes the whole address-materialisation chain at every access in
-        // the loop. In straight-line code (`loop_depth == 0`) there are no
-        // iterations to amortise over — the chain is paid once per use and
-        // the regular use-count priority already ranks the base correctly.
-        // Boosting straight-line bases displaced other live values and
-        // regressed code-size metrics (expat_xml_scan moves 16→18,
-        // glibc_memcmp stackmem 17→19, both >10% over the 5% tolerance).
-        if r.loop_depth == 0 {
+        // A GEP base is worth boosting only when the backend actually reads
+        // it through a folded addressing mode. `folded_read_points` records
+        // every such hidden read; a base with NO entries is never read
+        // through folded addressing — its GEP is materialised into a scratch
+        // register normally, and homing it buys no SIB fold. The old
+        // `unwrap_or(1)` defaulted such bases to a single read and gave them
+        // the same ×64 structural boost as a hot multi-read base, displacing
+        // live values for no gain. That caused CI shard-a regressions:
+        //   expat_xml_scan: moves 16→18 (+12.5%, tolerance 5%)
+        //   glibc_memcmp:   stackmem 17→19 (+11.8%, tolerance 5%)
+        // Both bases had zero folded read points; the boost was pure cost.
+        let Some(read_points) = liveness.folded_read_points.get(&r.value_id) else {
             continue;
-        }
+        };
+        let read_count = read_points.len();
         // `loop_depth` is the max of the def block and use-block depths; a
         // base folded across an inner loop is read every iteration there.
         // A GEP base folded into addressing is read at EVERY folded access —
@@ -4580,11 +4582,6 @@ fn bump_gep_base_priority(
         // removes the whole address-materialisation chain at every access,
         // so a hot-loop base must not lose its register to a transient
         // temporary that the IR use count happens to rank higher.
-        let read_count = liveness
-            .folded_read_points
-            .get(&r.value_id)
-            .map(|pts| pts.len())
-            .unwrap_or(1);
         let weight = crate::backend::live_range::loop_depth_weight(r.loop_depth)
             .saturating_mul(read_count.max(1) as u64)
             .saturating_mul(64);
