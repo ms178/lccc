@@ -4547,22 +4547,17 @@ fn bump_folded_index_priority(
                 .loop_extents
                 .iter()
                 .any(|&(hs, le)| bs >= hs && be <= le);
-            block
-                .instructions
-                .iter()
-                .any(|inst| {
-                    let is_def = inst
-                        .dest()
-                        .is_some_and(|d| d.0 == range.value_id);
-                    if !is_def {
-                        return false;
-                    }
-                    // Skip if the def is inside a loop, or is a Copy.
-                    if in_loop {
-                        return true;
-                    }
-                    matches!(inst, Instruction::Copy { .. })
-                })
+            block.instructions.iter().any(|inst| {
+                let is_def = inst.dest().is_some_and(|d| d.0 == range.value_id);
+                if !is_def {
+                    return false;
+                }
+                // Skip if the def is inside a loop, or is a Copy.
+                if in_loop {
+                    return true;
+                }
+                matches!(inst, Instruction::Copy { .. })
+            })
         });
         if def_in_loop_or_copy {
             continue;
