@@ -4512,6 +4512,8 @@ fn bump_folded_index_priority(
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
     safe_homes: &FxHashSet<u32>,
     ra_config: &RaConfig,
+    liveness: &LivenessResult,
+    func: &IrFunction,
 ) {
     if ra_config.no_index_home {
         return;
@@ -4523,6 +4525,32 @@ fn bump_folded_index_priority(
         let Some(consumers) = folded_index_uses.get(&range.value_id) else {
             continue;
         };
+        // A folded index whose DEFINITION lies inside a loop is redefined on
+        // every iteration (e.g. `pos++` in expat_xml_scan's corpus-fill
+        // loop). The write clobbers any home every iteration, so homing buys
+        // no amortisation: the scale/address chain is rebuilt from scratch
+        // each pass anyway. Boosting such an index displaced other live
+        // values for no gain, regressing expat_xml_scan moves 16→18
+        // (+12.5%, tolerance 5%). Scan every instruction that defines this
+        // value and skip if any def falls inside a loop extent.
+        let def_in_loop = func.blocks.iter().enumerate().any(|(bi, block)| {
+            let bs = liveness.block_starts[bi];
+            let be = liveness.block_ends[bi];
+            let in_loop = liveness
+                .loop_extents
+                .iter()
+                .any(|&(hs, le)| bs >= hs && be <= le);
+            if !in_loop {
+                return false;
+            }
+            block
+                .instructions
+                .iter()
+                .any(|inst| inst.dest().is_some_and(|d| d.0 == range.value_id))
+        });
+        if def_in_loop {
+            continue;
+        }
         // The folded Load/Store reads the index outside the visible IR use
         // chain. Rank it by loop frequency and number of folded consumers so a
         // one-use mask/index does not lose its home to transient temporaries.
@@ -5972,6 +6000,8 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             &config.folded_index_uses,
             &safe_folded_index_homes,
             &config.ra_config,
+            &liveness,
+            func,
         );
         // NOTE on the policy boosts: the loop-span admission cap prices
         // candidates with the ranges' own weighted-use costs, and neither
