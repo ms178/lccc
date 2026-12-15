@@ -53,7 +53,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_toolchain_cache:
-        description: Also publish Rust 1.99.1 and Clang 23.1.7 hash-cache assets
+        description: Also publish reviewed Rust 1.100.1 and Clang 23.1.7 hash-cache assets
         type: boolean
         default: false
       patched_llvm_slp:
@@ -91,7 +91,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Test controlled LLVM builder and cache refusal paths
         run: python3 scripts/test_llvm_slp_oracle_builder.py
       - name: Verify archive hashes, secure extraction and exact tool identities
@@ -104,7 +104,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Fetch the reviewed toolchain tag blobs (clang archive source)
         run: git fetch --depth 1 origin "refs/tags/harness-cache-9:refs/tags/harness-cache-9"
       - uses: dtolnay/rust-toolchain@1.100.1
@@ -119,7 +119,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LCCC_CLANG_ORACLE_PREFIX: ${{ runner.temp }}/clang-23.1.7
         run: python3 scripts/publish_toolchain_cache.py "$RUNNER_TEMP/toolchain-cache"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: toolchain-cache-lock
           path: ${{ runner.temp }}/toolchain-cache/toolchain-cache.json
@@ -147,7 +147,7 @@ jobs:
       RESEARCH_CASES: ${{ inputs.cases || (github.event_name == 'pull_request' && 'zlib_ng_slide_hash,linux_list_sort,sqlite_vdbe_serial,byte_load_reassembly,f32_sse1_map,fp32_product_map,fp64_product_map,zlib_ng_compare256,arith_loop,sqlite_varint,hot_web_loop,sha256_transform,glibc_strstr,binary_trees,expat_xml_scan,strlen_bench,loop_patterns,mandelbrot,aarch64_select_patterns,qsort' || 'nbody,hot_web_loop,byte_load_reassembly,expat_siphash24,double_reduction,spectral_norm,matmul,binary_trees,expat_xml_scan,zstd_count,f32_sse1_map,fp32_product_map,fp64_product_map') }}
       RESEARCH_ROUNDS: ${{ inputs.rounds || (github.event_name == 'pull_request' && '9' || '31') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -158,7 +158,7 @@ jobs:
           python3 scripts/ci_test_report.py -- bash scripts/ci_prepare_research_tools.sh
       # Cache/bootstrap and research comparisons use the same exact release.
       - name: Cache exact research comparison Clang
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/lccc/llvm-oracle-23.1.7
           key: research-comparison-llvm-23.1.7-bfee2ae6c504a259-${{ runner.os }}-${{ runner.arch }}
@@ -718,7 +718,7 @@ jobs:
         run: python3 scripts/publish_cpu_runtime_evidence.py results/research --assembly-profile native --assembly-cases byte_load_reassembly,zlib_ng_compare256,arith_loop,nbody
       - name: Retain all identities, flags, counters, assembly and failures
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: compiler-research
           path: results/research/
@@ -730,13 +730,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: Identify the toolchain bundle for this runner image
         id: toolchain-key
         run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
       - name: Cache the provisioned oracle toolchain
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/lccc-toolchain
           key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -748,7 +748,7 @@ jobs:
         run: ninja --version
       - name: Enable bounded swap for source compilation
         run: bash scripts/ci_enable_swap.sh
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/lccc/gcc-oracle/16.2
@@ -768,7 +768,7 @@ jobs:
           echo "$RUNNER_TEMP/modern-oracles" >> "$GITHUB_PATH"
       - name: Verify the lane's oracle toolchain
         run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2 --clang-version 23.1.7
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/llvm-slp-oracles
           key: llvm-slp-a1d36a0-a8eea17-${{ runner.os }}-${{ hashFiles('scripts/ci_build_llvm_slp_oracles.sh') }}
@@ -793,7 +793,7 @@ jobs:
           cp "$RUNNER_TEMP/llvm-slp-oracles/"{build.json,SHA256SUMS,version-base.txt,version-patched.txt} results/llvm-slp/
       - name: Retain timings, exact build identities and failures
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: llvm-slp-pr227303-comparison
           path: |
