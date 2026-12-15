@@ -4563,13 +4563,27 @@ fn bump_gep_base_priority(
         // register normally, and homing it buys no SIB fold. The old
         // `unwrap_or(1)` defaulted such bases to a single read and gave them
         // the same ×64 structural boost as a hot multi-read base, displacing
-        // live values for no gain. That caused CI shard-a regressions:
-        //   expat_xml_scan: moves 16→18 (+12.5%, tolerance 5%)
-        //   glibc_memcmp:   stackmem 17→19 (+11.8%, tolerance 5%)
-        // Both bases had zero folded read points; the boost was pure cost.
+        // live values for no gain.
         let Some(read_points) = liveness.folded_read_points.get(&r.value_id) else {
             continue;
         };
+        // A base whose DEFINITION lies inside a loop is redefined on every
+        // iteration (e.g. `src1 += 4` in glibc_memcmp's unrolled loop). The
+        // write clobbers any home every iteration, so homing buys no
+        // amortisation: the address-materialisation chain is rebuilt from
+        // scratch each pass anyway. Boosting such a base displaced the loaded
+        // comparison values (`a0..b3`) that need registers more, regressing
+        // glibc_memcmp stackmem 17→19 (+11.8%, tolerance 5%). A loop-invariant
+        // base (def outside the loop, like pmb7's `x`/`y`/`d`) is read
+        // every iteration with no clobber — homing removes the whole
+        // address chain at every access, which is the win.
+        if liveness
+            .loop_extents
+            .iter()
+            .any(|&(hs, le)| r.start >= hs && r.start <= le)
+        {
+            continue;
+        }
         let read_count = read_points.len();
         // `loop_depth` is the max of the def block and use-block depths; a
         // base folded across an inner loop is read every iteration there.
