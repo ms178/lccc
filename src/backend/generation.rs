@@ -2328,35 +2328,44 @@ pub(crate) fn collect_folded_gep_links_all(
     let use_counts = count_value_uses(func);
     let stab = analyze_base_stability(func);
     let m = build_indexed_gep_map(func, &use_counts, &stab, seg_indexed);
-    // A non-loop Copy dest used as a folded SIB index is a pure
-    // materialization of another value. Extending its live range to the
-    // Load/Store consumer (through `folded_index_uses` as a hidden read)
-    // makes the value occupy a register, displacing other values that need
-    // the register more. Filtering non-loop Copy dests corrects this: the
-    // RA input no longer forces the Copy dest to stay live at the access,
-    // so the displaced value keeps its register. Loop-carried Copy/Phi
-    // dests are NOT filtered: filtering them broke the benchmark output gate
-    // (shard b) because the RA killed the value too early within an
-    // iteration — a correctness problem for values redefined by a back-edge
-    // but still needed at the Load/Store within the same iteration. The SIB
-    // fold itself still fires at the emitter (the emitter checks
-    // `can_indexed_addr_fold` independently), so filtering these indices
-    // here corrects the RA input without disabling the fold.
-    let loop_depth = compute_block_loop_depth(func);
-    let mut def_non_loop_copy: FxHashSet<u32> = FxHashSet::default();
-    for (bi, block) in func.blocks.iter().enumerate() {
-        if loop_depth.get(bi).copied().unwrap_or(0) != 0 {
-            continue;
-        }
+    // A Copy dest whose source is a Phi is a materialization of a
+    // loop-carried value. Extending its live range to the Load/Store
+    // consumer (through `folded_index_uses` as a hidden read) makes the
+    // Copy dest occupy a register across the loop, displacing other
+    // loop-carried values that need the register more. Since the source
+    // Phi is redefined every iteration by the loop back-edge, the Copy
+    // is also redefined each iteration — homing it buys no amortisation.
+    // Filtering these Copy dests corrects the RA input without disabling
+    // the SIB fold (the emitter checks `can_indexed_addr_fold`
+    // independently). Copy dests whose source is NOT a Phi (non-loop
+    // materializations) are NOT filtered: filtering them broke the
+    // benchmark output gate (shard b) because the RA killed the value
+    // too early — a correctness problem for values not redefined by a
+    // back-edge.
+    let phi_dests: FxHashSet<u32> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.instructions.iter())
+        .filter_map(|inst| match inst {
+            Instruction::Phi { dest, .. } => Some(dest.0),
+            _ => None,
+        })
+        .collect();
+    let mut def_phi_source_copy: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
         for inst in &block.instructions {
-            if let Instruction::Copy { dest, .. } = inst {
-                def_non_loop_copy.insert(dest.0);
+            if let Instruction::Copy { dest, src } = inst {
+                if let Operand::Value(src_val) = src {
+                    if phi_dests.contains(&src_val.0) {
+                        def_phi_source_copy.insert(dest.0);
+                    }
+                }
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        if !def_non_loop_copy.contains(&info.index.0) {
+        if !def_phi_source_copy.contains(&info.index.0) {
             out.entry(info.index.0).or_default().push(*dest);
         }
     }
