@@ -42,11 +42,8 @@ pub fn link_builtin(
 ) -> Result<(), String> {
     // Parse user arguments using shared infrastructure
     let parsed_args = linker_common::parse_linker_args(user_args);
-    if parsed_args.is_pie {
-        return Err(
-            "-pie is unsupported for RISC-V executables: this linker emits fixed-address ET_EXEC output"
-                .to_owned(),
-        );
+    if parsed_args.is_pie && parsed_args.is_static {
+        return Err("static PIE output is not supported for RISC-V".to_owned());
     }
     parsed_args.require_gc_report_support(false, "RISC-V")?;
     parsed_args.validate_common_options()?;
@@ -55,6 +52,7 @@ pub fn link_builtin(
     let trace = parsed_args.trace_files;
     let rpath = linker_common::rpath_dyn_entry(&parsed_args);
     let is_static = parsed_args.is_static;
+    let is_pie = parsed_args.is_pie;
     let interpreter = if is_static {
         None
     } else {
@@ -580,6 +578,7 @@ fn link_objects(
         shared_lib_syms,
         rpath,
         is_static,
+        is_pie,
         interpreter,
         &mut debug_sections,
         !strip_all,
@@ -944,19 +943,4 @@ fn report_common_warnings(
         common.add_object(obj);
     }
     linker_common::warn_common::report_common_warnings(&common.into_warnings(), fatal_warnings)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::link_builtin;
-
-    #[test]
-    fn pie_is_rejected_instead_of_emitting_fixed_address_exec() {
-        let args = ["-pie".to_owned()];
-        let error = link_builtin(&[], &[], "unused-output", &args, &[], &[], &[], &[])
-            .expect_err("RISC-V PIE output is not implemented");
-        assert!(error.contains("-pie"));
-        assert!(error.contains("RISC-V"));
-        assert!(error.contains("fixed-address ET_EXEC"));
-    }
 }

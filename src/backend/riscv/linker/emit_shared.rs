@@ -1140,6 +1140,7 @@ pub fn emit_shared_library(
         gd_tls_relax_info: &empty_relax,
         gd_tls_call_nop: &empty_nop,
         collect_relatives: true,
+        executable: false,
         plt_sym_addrs: &plt_sym_addrs,
         gp: global_syms
             .get("__global_pointer$")
@@ -1517,6 +1518,7 @@ mod tests {
             needs_plt: false,
             plt_idx: 0,
             section_idx: None,
+            absolute: false,
             placeholder: false,
         }
     }

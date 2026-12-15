@@ -417,6 +417,10 @@ pub struct GlobalSym {
     pub plt_idx: usize,
     /// Section index in the merged section list, if defined locally.
     pub section_idx: Option<usize>,
+    /// The input definition is SHN_ABS rather than an address inside the image.
+    /// Linker-synthesized symbols can have no section index without being
+    /// absolute, so keep this distinct from `section_idx.is_none()`.
+    pub absolute: bool,
     /// True when this link *synthesized* the definition at value 0 as a weak
     /// placeholder for an optional runtime hook (`_ITM_registerTMCloneTable`,
     /// ...). Such a symbol is not a definition of the program: bfd leaves it

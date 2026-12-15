@@ -184,6 +184,7 @@ pub fn build_global_symbols(
                 needs_plt: false,
                 plt_idx: 0,
                 section_idx: section,
+                absolute: defined && sym.shndx == SHN_ABS,
                 placeholder: false,
             };
             if let Some(e) = old {

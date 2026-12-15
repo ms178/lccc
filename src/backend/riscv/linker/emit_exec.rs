@@ -26,13 +26,16 @@ use crate::backend::elf::{
     DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_GNU_HASH, DT_INIT_ARRAY, DT_INIT_ARRAYSZ,
     DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ, DT_PREINIT_ARRAY,
     DT_PREINIT_ARRAYSZ, DT_RELA, DT_RELAENT, DT_RELASZ, DT_STRSZ, DT_STRTAB, DT_SYMENT, DT_SYMTAB,
-    DT_VERNEED, DT_VERNEEDNUM, DT_VERSYM, EM_RISCV as EM_RISCV_ELF, ET_EXEC, PF_R, PF_W, PF_X,
+    DT_FLAGS_1, DT_RELACOUNT, DT_VERNEED, DT_VERNEEDNUM, DT_VERSYM, DF_1_PIE,
+    EM_RISCV as EM_RISCV_ELF, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X,
     PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE, PT_TLS, SHF_INFO_LINK,
     SHT_NOTE, STT_FUNC, STT_GNU_IFUNC, STT_TLS,
 };
 
 const PT_GNU_EH_FRAME: u32 = 0x6474e550;
 const PT_RISCV_ATTRIBUTES: u32 = 0x70000003;
+const R_RISCV_RELATIVE: u64 = 3;
+const R_RISCV_64_DYN: u64 = 2;
 /// `RISCV_GP_SYMBOL`.
 const GP_SYMBOL: &str = "__global_pointer$";
 
@@ -55,6 +58,7 @@ pub(super) const INTERP: &[u8] = b"/lib/ld-linux-riscv64-lp64d.so.1\0";
 /// `sec_indices`: section layout ordering
 /// `actual_needed_libs`: NEEDED sonames for .dynamic
 /// `is_static`: true for static linking (no PLT/GOT/.dynamic)
+/// `is_pie`: emit a base-zero ET_DYN executable with load-bias relocations
 /// `debug_sections`: the DWARF to append (none under `-s`/`-S`)
 /// `keep_symtab`: write `.symtab` (false under `-s`)
 /// `output_path`: output file path
@@ -77,6 +81,7 @@ pub fn emit_executable(
     shared_lib_syms: &super::input::SharedLibSyms,
     rpath: Option<&(i64, String)>,
     is_static: bool,
+    is_pie: bool,
     interp: Option<&[u8]>,
     debug_sections: &mut debug::DebugSections,
     keep_symtab: bool,
@@ -89,6 +94,8 @@ pub fn emit_executable(
     gnu_stack: Option<u32>,
     probe: Option<&mut LayoutProbe>,
 ) -> Result<(), String> {
+    let base_addr = if is_pie { 0 } else { BASE_ADDR };
+
     // ── Phase 4: Compute generated section sizes and layout ────────────
 
     let plt_entry_size: u64 = 16;
@@ -101,6 +108,33 @@ pub fn emit_executable(
     let got_plt_entries = if is_static { 0 } else { plt_symbols.len() + 2 };
     let got_plt_size = got_plt_entries as u64 * 8;
     let got_size = got.size();
+
+    // Read-only, non-code sections containing absolute 64-bit relocations
+    // must be writable while ld.so applies PIE fixups. Keep their SHF_WRITE
+    // metadata unchanged, but lay them at the head of the RW/RELRO window.
+    let mut pie_relro_sections: FxHashSet<usize> = FxHashSet::default();
+    if is_pie {
+        for (obj_idx, (_, obj)) in input_objs.iter().enumerate() {
+            for (sec_idx, relas) in obj.relocations.iter().enumerate() {
+                if !relas
+                    .iter()
+                    .any(|rela| rela.rela_type == super::relocations::R_RISCV_64)
+                {
+                    continue;
+                }
+                let Some(&(merged_idx, _)) = sec_mapping.get(&(obj_idx, sec_idx)) else {
+                    continue;
+                };
+                let section = &merged_sections[merged_idx];
+                if section.sh_flags & SHF_ALLOC != 0
+                    && section.sh_flags & (SHF_WRITE | SHF_EXECINSTR | SHF_TLS) == 0
+                    && section.sh_type != SHT_NOBITS
+                {
+                    pie_relro_sections.insert(merged_idx);
+                }
+            }
+        }
+    }
 
     let has_interpreter = !is_static && interp.is_some();
     let interp_size = if has_interpreter {
@@ -126,10 +160,41 @@ pub fn emit_executable(
     let tls_dyn_relocs: usize = tls_import_slots()
         .map(|(_, kind, _)| if kind == GotKind::TlsGd { 2 } else { 1 })
         .sum();
+    // Reserve a RELA slot for every absolute 64-bit input relocation and
+    // every GOT word in a PIE. The applied relocation walk later classifies
+    // each as RELATIVE, symbol-based, absolute, or unused; any spare slots
+    // remain zeroed R_RISCV_NONE entries, so the dynamic table stays bounded
+    // before section addresses are assigned.
+    let pie_rela_count_bound = if is_pie {
+        input_objs
+            .iter()
+            .map(|(_, obj)| {
+                obj.relocations
+                    .iter()
+                    .enumerate()
+                    .filter(|(sec_idx, _)| {
+                        obj.sections
+                            .get(*sec_idx)
+                            .is_some_and(|section| section.flags & SHF_ALLOC != 0)
+                    })
+                    .map(|(_, relas)| {
+                        relas
+                            .iter()
+                            .filter(|reloc| reloc.rela_type == super::relocations::R_RISCV_64)
+                            .count()
+                    })
+                    .sum::<usize>()
+            })
+            .sum::<usize>()
+            + (got_size / 8) as usize
+            + plt_symbols.len()
+    } else {
+        0
+    };
     let rela_dyn_size = if is_static {
         0
     } else {
-        (copy_symbols.len() + tls_dyn_relocs) as u64 * 24
+        (copy_symbols.len() + tls_dyn_relocs + pie_rela_count_bound) as u64 * 24
     };
     let rela_plt_size = if is_static {
         0
@@ -205,6 +270,7 @@ pub fn emit_executable(
         got_plt_size: if is_static { 0 } else { got_plt_size },
         ifunc_count,
         copy_symbols,
+        pie_relro_sections: &pie_relro_sections,
     })?;
     let has_rw_segment = rw_probe.end != 0;
     let relro_phdr = relro && rw_probe.relro_end_raw != 0;
@@ -252,7 +318,7 @@ pub fn emit_executable(
 
     // Start laying out the RX segment
     let mut file_offset = headers_size;
-    let mut vaddr = BASE_ADDR + headers_size;
+    let mut vaddr = base_addr + headers_size;
 
     // `.note.gnu.build-id` heads the text segment in GNU ld's default
     // script, ahead of `.interp` and the dynamic tables.
@@ -511,7 +577,7 @@ pub fn emit_executable(
         if ms.sh_flags & SHF_ALLOC == 0 {
             continue;
         }
-        if ms.sh_flags & SHF_WRITE != 0 {
+        if ms.sh_flags & SHF_WRITE != 0 || pie_relro_sections.contains(&si) {
             continue;
         }
         if ms.name == ".riscv.attributes" {
@@ -560,6 +626,7 @@ pub fn emit_executable(
                 got_plt_size: if is_static { 0 } else { got_plt_size },
                 ifunc_count,
                 copy_symbols,
+                pie_relro_sections: &pie_relro_sections,
             })
         };
         let rounded = checked_layout_align(rx_end, PAGE_SIZE)?;
@@ -738,7 +805,7 @@ pub fn emit_executable(
         .unwrap_or(0);
 
     let linker_addrs = LinkerSymbolAddresses {
-        base_addr: BASE_ADDR,
+        base_addr,
         got_addr: got_plt_vaddr,
         dynamic_addr: dynamic_vaddr,
         bss_addr: bss_vaddr,
@@ -773,9 +840,14 @@ pub fn emit_executable(
                     needs_plt: false,
                     plt_idx: 0,
                     section_idx: None,
+                    absolute: false,
                     placeholder: false,
                 });
-            if !entry.defined {
+            if should_define_linker_symbol(
+                entry,
+                placeholder,
+                shared_lib_syms.contains_key(name),
+            ) {
                 entry.value = value;
                 entry.defined = true;
                 entry.binding = binding;
@@ -892,17 +964,15 @@ pub fn emit_executable(
         ];
         // The RX segment exactly as the loop above lays it: these sections,
         // in this order, back to back.
-        let rx_seq: Vec<usize> = sec_indices
-            .iter()
-            .copied()
-            .filter(|&i| {
-                let ms = &merged_sections[i];
-                ms.sh_flags & SHF_ALLOC != 0
-                    && ms.sh_flags & SHF_WRITE == 0
-                    && ms.name != ".riscv.attributes"
-                    && Some(i) != build_id_idx
-            })
-            .collect();
+        // Keep the relaxation probe's RX sequence identical to this output
+        // layout. PIE read-only sections that need R_RISCV_RELATIVE writes
+        // live in the RW/RELRO segment, despite retaining read-only flags.
+        let rx_seq = relax_probe_rx_sequence(
+            merged_sections,
+            sec_indices,
+            build_id_idx,
+            &pie_relro_sections,
+        );
         fill_relax_probe(
             probe,
             &RelaxProbeLayout {
@@ -958,14 +1028,17 @@ pub fn emit_executable(
         tls_vaddr,
         gd_tls_relax_info: &gd_tls_relax_info,
         gd_tls_call_nop: &gd_tls_call_nop,
-        collect_relatives: false,
+        collect_relatives: is_pie,
+        executable: true,
         plt_sym_addrs: &empty_plt_addrs,
         gp: global_syms
             .get("__global_pointer$")
             .filter(|g| g.defined)
             .map_or(0, |g| g.value),
     };
-    reloc::apply_relocations(input_objs, merged_sections, &ctx)?;
+    let reloc_result = reloc::apply_relocations(input_objs, merged_sections, &ctx)?;
+    let mut relative_entries = reloc_result.relative_entries;
+    let mut got_symbol_entries: Vec<(u64, String, i64)> = Vec::new();
 
     // ── Phase 7: Build GOT data ─────────────────────────────────────────
 
@@ -975,10 +1048,31 @@ pub fn emit_executable(
         if kind != GotKind::Addr && tls_imports.iter().any(|t| t == key) {
             continue;
         }
+        let slot_addr = got_vaddr + off;
         let value = if let Some(gs) = global_syms.get(key) {
-            gs.value
+            if is_pie && kind == GotKind::Addr && !gs.defined && gs.needs_plt {
+                got_symbol_entries.push((slot_addr, key.to_string(), 0));
+                0
+            } else {
+                if is_pie
+                    && kind == GotKind::Addr
+                    && gs.defined
+                    && !gs.absolute
+                    && !gs.placeholder
+                {
+                    relative_entries.push((slot_addr, gs.value));
+                }
+                gs.value
+            }
         } else if let Some(&(oi, si, addend)) = local_got_sym_info.get(key) {
-            local_sym_vaddrs[oi][si].wrapping_add(addend as u64)
+            let value = local_sym_vaddrs[oi][si].wrapping_add(addend as u64);
+            if is_pie
+                && kind == GotKind::Addr
+                && input_objs[oi].1.symbols[si].shndx != SHN_ABS
+            {
+                relative_entries.push((slot_addr, value));
+            }
+            value
         } else {
             return Err(format!("missing RISC-V GOT symbol '{key}'"));
         };
@@ -1002,6 +1096,12 @@ pub fn emit_executable(
         let plt0 = plt_vaddr;
         if off + 8 <= got_plt_data.len() {
             got_plt_data[off..off + 8].copy_from_slice(&plt0.to_le_bytes());
+        }
+        // In a PIE the lazy-binding fallback pointer itself needs the load
+        // bias before the first call reaches PLT[0]. JUMP_SLOT will later
+        // replace this value with the resolved function address.
+        if is_pie {
+            relative_entries.push((got_plt_vaddr + off as u64, plt0));
         }
     }
 
@@ -1033,7 +1133,37 @@ pub fn emit_executable(
 
     // ── Phase 9b: Build .rela.dyn (COPY relocations) ───────────────────
 
+    let relative_count = relative_entries.len();
     let mut rela_dyn_data = Vec::with_capacity(rela_dyn_size as usize);
+    // The leading RELATIVE run is both the common loader fast path and the
+    // exact range described by DT_RELACOUNT.
+    for &(at, addend) in &relative_entries {
+        rela_dyn_data.extend_from_slice(&at.to_le_bytes());
+        rela_dyn_data.extend_from_slice(&R_RISCV_RELATIVE.to_le_bytes());
+        rela_dyn_data.extend_from_slice(&(addend as i64).to_le_bytes());
+    }
+    for (at, name, addend) in &reloc_result.symbol_entries {
+        let sym_idx = dynsym_names
+            .iter()
+            .position(|n| n == name)
+            .ok_or_else(|| format!("missing dynamic symbol for R_RISCV_64 relocation: '{name}'"))?
+            as u64
+            + 1;
+        rela_dyn_data.extend_from_slice(&at.to_le_bytes());
+        rela_dyn_data.extend_from_slice(&((sym_idx << 32) | R_RISCV_64_DYN).to_le_bytes());
+        rela_dyn_data.extend_from_slice(&addend.to_le_bytes());
+    }
+    for (at, name, addend) in &got_symbol_entries {
+        let sym_idx = dynsym_names
+            .iter()
+            .position(|n| n == name)
+            .ok_or_else(|| format!("missing dynamic symbol for RISC-V GOT slot: '{name}'"))?
+            as u64
+            + 1;
+        rela_dyn_data.extend_from_slice(&at.to_le_bytes());
+        rela_dyn_data.extend_from_slice(&((sym_idx << 32) | R_RISCV_64_DYN).to_le_bytes());
+        rela_dyn_data.extend_from_slice(&addend.to_le_bytes());
+    }
     for (name, _size) in copy_symbols {
         if let Some(&(addr, _sz)) = copy_sym_addrs.get(name) {
             let sym_idx = dynsym_names.iter().position(|n| n == name).unwrap_or(0) + 1;
@@ -1065,6 +1195,15 @@ pub fn emit_executable(
             rela_dyn_data.extend_from_slice(&0i64.to_le_bytes());
         }
     }
+    if rela_dyn_data.len() > rela_dyn_size as usize {
+        return Err(format!(
+            "internal error: RISC-V dynamic relocations need {} bytes, reserved {rela_dyn_size}",
+            rela_dyn_data.len()
+        ));
+    }
+    // `.rela.plt` follows the reserved range in the file, so leave unused
+    // slots as R_RISCV_NONE rather than moving the next table after emission.
+    rela_dyn_data.resize(rela_dyn_size as usize, 0);
 
     // ── Phase 9c: Build IPLT stubs, IFUNC GOT slots and .rela.iplt ──────
 
@@ -1162,7 +1301,19 @@ pub fn emit_executable(
             add_dyn(DT_VERNEEDNUM, verneed_count);
             add_dyn(DT_VERSYM, versym_vaddr);
         }
+        if is_pie {
+            add_dyn(DT_FLAGS_1, DF_1_PIE as u64);
+            if relative_count > 0 {
+                add_dyn(DT_RELACOUNT, relative_count as u64);
+            }
+        }
         add_dyn(DT_NULL, 0);
+        if dynamic_data.len() > dynamic_size as usize {
+            return Err(format!(
+                "internal error: RISC-V dynamic section needs {} bytes, reserved {dynamic_size}",
+                dynamic_data.len()
+            ));
+        }
         dynamic_data.resize(dynamic_size as usize, 0);
     }
 
@@ -1193,7 +1344,7 @@ pub fn emit_executable(
         merged_map
             .get(".text")
             .map(|&i| section_vaddrs[i])
-            .unwrap_or(BASE_ADDR)
+            .unwrap_or(base_addr)
     };
 
     // ── Phase 13: .riscv.attributes data ────────────────────────────────
@@ -1212,7 +1363,7 @@ pub fn emit_executable(
     // ELF header
     write_elf_header(
         &mut elf,
-        ET_EXEC,
+        if is_pie { ET_DYN } else { ET_EXEC },
         EM_RISCV_ELF,
         entry_point,
         num_phdrs as u16,
@@ -1223,7 +1374,7 @@ pub fn emit_executable(
     assert_eq!(elf.len(), 64);
 
     let rx_filesz = rx_segment_end_offset;
-    let rx_memsz = rx_segment_end_vaddr - BASE_ADDR;
+    let rx_memsz = rx_segment_end_vaddr - base_addr;
 
     if !is_static {
         write_phdr(
@@ -1231,8 +1382,8 @@ pub fn emit_executable(
             6, /* PT_PHDR */
             PF_R,
             64,
-            BASE_ADDR + 64,
-            BASE_ADDR + 64,
+            base_addr + 64,
+            base_addr + 64,
             phdr_size,
             phdr_size,
             8,
@@ -1271,8 +1422,8 @@ pub fn emit_executable(
         PT_LOAD,
         PF_R | PF_X,
         0,
-        BASE_ADDR,
-        BASE_ADDR,
+        base_addr,
+        base_addr,
         rx_filesz,
         rx_memsz,
         PAGE_SIZE,
@@ -1412,7 +1563,10 @@ pub fn emit_executable(
     // Write RX merged sections
     for &si in sec_indices {
         let ms = &merged_sections[si];
-        if ms.sh_flags & SHF_ALLOC == 0 || ms.sh_flags & SHF_WRITE != 0 {
+        if ms.sh_flags & SHF_ALLOC == 0
+            || ms.sh_flags & SHF_WRITE != 0
+            || pie_relro_sections.contains(&si)
+        {
             continue;
         }
         if ms.name == ".riscv.attributes" || Some(si) == build_id_idx {
@@ -1434,7 +1588,9 @@ pub fn emit_executable(
     for &si in sec_indices {
         let ms = &merged_sections[si];
         if ms.sh_flags & SHF_ALLOC == 0
-            || (ms.sh_flags & SHF_WRITE == 0 && ms.sh_flags & SHF_TLS == 0)
+            || (ms.sh_flags & SHF_WRITE == 0
+                && ms.sh_flags & SHF_TLS == 0
+                && !pie_relro_sections.contains(&si))
             || ms.sh_type == SHT_NOBITS
             || ms.data.is_empty()
         {
@@ -1548,6 +1704,29 @@ pub fn emit_executable(
     });
     specs.extend(debug_sections.headers());
     let headers = shdr::order_headers(specs);
+    // In ET_DYN, the executable's gp value is an image address and symbol
+    // lookup must add the load bias. Keep the ET_EXEC SHN_ABS spelling, but
+    // give the PIE definition an ordinary allocated section index (the
+    // address is often a linker-script point between sections, so fall back
+    // to any allocated header when no section contains the exact value).
+    if is_pie {
+        if let Some(i) = dynsym_names.iter().position(|name| name == GP_SYMBOL) {
+            let gp = global_syms
+                .get(GP_SYMBOL)
+                .filter(|sym| sym.defined)
+                .map_or(0, |sym| sym.value);
+            let gp_shndx = shdr::section_header_of(&headers, gp, false).or_else(|| {
+                headers
+                    .iter()
+                    .position(|header| header.flags & SHF_ALLOC != 0)
+                    .and_then(|index| u16::try_from(index + 1).ok())
+            });
+            if let Some(shndx) = gp_shndx {
+                let at = dynsym_offset as usize + (i + 1) * 24 + 6;
+                elf[at..at + 2].copy_from_slice(&shndx.to_le_bytes());
+            }
+        }
+    }
     // A COPY-relocated definition lives in the section holding its slot
     // (`.bss`), as bfd records it, rather than SHN_ABS.
     for (i, name) in dynsym_names.iter().enumerate() {
@@ -1722,6 +1901,18 @@ fn iplt_symbols(
     names
 }
 
+/// Whether to synthesize a linker-provided definition for this symbol. An
+/// optional-hook placeholder must not hide a shared-library definition (or a
+/// PLT already assigned for it); ordinary linker-script symbols still fill
+/// undefined names as before.
+fn should_define_linker_symbol(
+    sym: &GlobalSym,
+    placeholder: bool,
+    has_dynamic_provider: bool,
+) -> bool {
+    !sym.defined && !(placeholder && (sym.needs_plt || has_dynamic_provider))
+}
+
 /// `st_value` of an imported function's `.dynsym` entry in an executable.
 /// An undefined symbol whose address the executable takes keeps its PLT
 /// entry address: the dynamic linker then makes that address canonical, so
@@ -1832,6 +2023,29 @@ fn relro_inputs_present(
     })
 }
 
+/// The merged sections the relaxation probe must treat as the RX sequence.
+/// This mirrors the real placement loop, including PIE read-only sections
+/// temporarily mapped in RW/RELRO because the loader applies absolute fixups.
+fn relax_probe_rx_sequence(
+    merged_sections: &[MergedSection],
+    sec_indices: &[usize],
+    build_id_idx: Option<usize>,
+    pie_relro_sections: &FxHashSet<usize>,
+) -> Vec<usize> {
+    sec_indices
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let section = &merged_sections[i];
+            section.sh_flags & SHF_ALLOC != 0
+                && section.sh_flags & SHF_WRITE == 0
+                && section.name != ".riscv.attributes"
+                && Some(i) != build_id_idx
+                && !pie_relro_sections.contains(&i)
+        })
+        .collect()
+}
+
 /// What [`lay_rw`] lays out.
 struct RwInputs<'a> {
     merged_sections: &'a [MergedSection],
@@ -1845,6 +2059,7 @@ struct RwInputs<'a> {
     got_plt_size: u64,
     ifunc_count: u64,
     copy_symbols: &'a [(String, u64)],
+    pie_relro_sections: &'a FxHashSet<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -1935,12 +2150,7 @@ fn lay_rw(inp: &RwInputs) -> Result<RwLayout, String> {
         }
     }
     let mut init_arrays = FxHashMap::default();
-    for name in [
-        ".preinit_array",
-        ".init_array",
-        ".fini_array",
-        ".data.rel.ro",
-    ] {
+    for name in [".preinit_array", ".init_array", ".fini_array"] {
         if let Some(i) = by_name(name) {
             dot = checked_layout_align(dot, align(i))?;
             sections.push((i, dot));
@@ -1950,6 +2160,25 @@ fn lay_rw(inp: &RwInputs) -> Result<RwLayout, String> {
             init_arrays.insert(name.to_string(), (dot, size(i)));
             dot = checked_layout_add(dot, size(i))?;
         }
+    }
+    for &i in inp.sec_indices {
+        if inp.pie_relro_sections.contains(&i) {
+            dot = checked_layout_align(dot, align(i))?;
+            sections.push((i, dot));
+            if size(i) != 0 {
+                relro_sections.push((dot, size(i), align(i)));
+            }
+            dot = checked_layout_add(dot, size(i))?;
+        }
+    }
+    if let Some(i) = by_name(".data.rel.ro") {
+        dot = checked_layout_align(dot, align(i))?;
+        sections.push((i, dot));
+        if size(i) != 0 {
+            relro_sections.push((dot, size(i), align(i)));
+        }
+        init_arrays.insert(".data.rel.ro".to_string(), (dot, size(i)));
+        dot = checked_layout_add(dot, size(i))?;
     }
     if inp.dynamic_size != 0 {
         dot = checked_layout_align(dot, 8)?;
@@ -2089,6 +2318,7 @@ mod tests {
             needs_plt: true,
             plt_idx: 0,
             section_idx: None,
+            absolute: false,
             placeholder: false,
         }
     }
@@ -2181,6 +2411,21 @@ mod tests {
     }
 
     #[test]
+    fn optional_hook_placeholder_does_not_shadow_a_dynamic_definition() {
+        let mut unresolved_weak = import(STB_WEAK, 0);
+        unresolved_weak.needs_plt = false;
+        assert!(should_define_linker_symbol(&unresolved_weak, true, false));
+        assert!(!should_define_linker_symbol(&unresolved_weak, true, true));
+
+        let plt_import = import(STB_WEAK, 0x104e0);
+        assert!(!should_define_linker_symbol(&plt_import, true, false));
+
+        let mut defined = unresolved_weak;
+        defined.defined = true;
+        assert!(!should_define_linker_symbol(&defined, true, false));
+    }
+
+    #[test]
     fn only_address_references_need_a_canonical_plt_address() {
         // Calls (every call form) and GOT loads do not take the address;
         // an absolute word, a `lui`/`addi` pair and an `auipc` do. A
@@ -2223,5 +2468,35 @@ mod tests {
             .collect();
         taken.sort();
         assert_eq!(taken, ["hi", "pcrel", "word"]);
+    }
+
+    #[test]
+    fn pie_relocation_relro_sections_are_not_in_the_rx_relax_probe() {
+        let merged = |name: &str, flags| MergedSection {
+            name: name.to_string(),
+            sh_type: SHT_PROGBITS,
+            sh_flags: flags,
+            data: vec![0; 4],
+            nobits_size: 0,
+            vaddr: 0,
+            align: 4,
+            entsize: 0,
+            script_write: false,
+        };
+        let sections = vec![
+            merged(".text", SHF_ALLOC | SHF_EXECINSTR),
+            merged(".rodata.relocated", SHF_ALLOC),
+            merged(".rodata", SHF_ALLOC),
+            merged(".data", SHF_ALLOC | SHF_WRITE),
+            merged(".riscv.attributes", 0),
+            merged(".note.gnu.build-id", SHF_ALLOC),
+        ];
+        let pie_relro = [1usize].into_iter().collect();
+
+        assert_eq!(
+            relax_probe_rx_sequence(&sections, &[0, 1, 2, 3, 4, 5], Some(5), &pie_relro),
+            vec![0, 2],
+            "a relocated read-only section is placed in RW/RELRO and must not shift the probed RX end"
+        );
     }
 }

@@ -4,7 +4,7 @@
 //! `.dynsym`/`.dynstr` tables, `.rela.dyn`/`.rela.plt`, and copy relocations.
 //! This is the code path used when shared library symbols are present.
 
-use crate::common::fx_hash::FxHashMap;
+use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
 use super::elf::*;
 use super::tls_got::R_AARCH64_TLS_TPREL64;
@@ -33,7 +33,9 @@ pub(super) fn emit_dynamic_executable(
     discard_all: bool,
     discard_temporary: bool,
     interp: Option<&[u8]>,
+    is_pie: bool,
 ) -> Result<(), String> {
+    let base_addr = if is_pie { 0 } else { BASE_ADDR };
     let mut dynstr = DynStrTab::new();
     for lib in needed_sonames {
         dynstr.add(lib);
@@ -107,8 +109,65 @@ pub(super) fn emit_dynamic_executable(
                     .unwrap_or(false)
         })
         .count();
-    let rela_dyn_count = rela_dyn_glob_count + copy_reloc_syms.len();
+    // A PIE may also need RELATIVE entries for absolute 64-bit pointers in
+    // input sections and local addresses prefilled into .got. Reserve their
+    // maximum before layout; the relocation walk later writes the actual
+    // entries first and leaves any unused tail zeroed (R_AARCH64_NONE).
+    let pie_rela_count_bound = if is_pie {
+        objects
+            .iter()
+            .map(|obj| {
+                obj.relocations
+                    .iter()
+                    .enumerate()
+                    .filter(|(sec_idx, _)| {
+                        obj.sections
+                            .get(*sec_idx)
+                            .is_some_and(|section| section.flags & SHF_ALLOC != 0)
+                    })
+                    .map(|(_, relas)| {
+                        relas
+                            .iter()
+                            .filter(|rela| rela.rela_type == R_AARCH64_ABS64)
+                            .count()
+                    })
+                    .sum::<usize>()
+            })
+            .sum::<usize>()
+            + got_entries
+                .iter()
+                .filter(|(name, is_plt)| !name.is_empty() && !*is_plt)
+                .count()
+    } else {
+        0
+    };
+    let rela_dyn_count = rela_dyn_glob_count + copy_reloc_syms.len() + pie_rela_count_bound;
     let rela_dyn_size = rela_dyn_count as u64 * 24;
+
+    // Read-only data that receives an absolute-address relocation must remain
+    // writable until ld.so applies its RELATIVE fixup. Place those sections
+    // at the head of the RW segment, inside the existing RELRO window, rather
+    // than leaving them in a PF_R-only LOAD.
+    let mut pie_relro_sections: FxHashSet<usize> = FxHashSet::default();
+    if is_pie {
+        for (obj_idx, obj) in objects.iter().enumerate() {
+            for (sec_idx, relas) in obj.relocations.iter().enumerate() {
+                if !relas.iter().any(|rela| rela.rela_type == R_AARCH64_ABS64) {
+                    continue;
+                }
+                let Some(&(out_idx, _)) = section_map.get(&(obj_idx, sec_idx)) else {
+                    continue;
+                };
+                let section = &output_sections[out_idx];
+                if section.flags & SHF_ALLOC != 0
+                    && section.flags & (SHF_WRITE | SHF_EXECINSTR | SHF_TLS) == 0
+                    && section.sh_type != SHT_NOBITS
+                {
+                    pie_relro_sections.insert(out_idx);
+                }
+            }
+        }
+    }
 
     // Build .gnu.hash — shared oracle-measured sizing (linker_common/hash.rs):
     // bloom words = next_pow2(n/4), shift = log2(bloom_bits), buckets = n/4.
@@ -181,7 +240,10 @@ pub(super) fn emit_dynamic_executable(
         .iter()
         .any(|s| s.name == ".fini_array" && s.mem_size > 0);
     // fixed entries + DT_FLAGS + DT_FLAGS_1 + NULL, [DT_RUNPATH]
-    let mut dyn_count = needed_sonames.len() as u64 + 16 + u64::from(rpath.is_some());
+    let mut dyn_count = needed_sonames.len() as u64
+        + 16
+        + u64::from(rpath.is_some())
+        + u64::from(is_pie); // DT_RELACOUNT
     if has_init_array {
         dyn_count += 2;
     }
@@ -209,40 +271,40 @@ pub(super) fn emit_dynamic_executable(
     // === Layout ===
     let mut offset = 64 + phdr_total_size;
     let interp_offset = offset;
-    let interp_addr = BASE_ADDR + offset;
+    let interp_addr = base_addr + offset;
     if let Some(interp) = interp {
         offset += interp.len() as u64;
     }
 
     offset = (offset + 7) & !7;
     let gnu_hash_offset = offset;
-    let gnu_hash_addr = BASE_ADDR + offset;
+    let gnu_hash_addr = base_addr + offset;
     offset += gnu_hash_size;
     offset = (offset + 7) & !7;
     let dynsym_offset = offset;
-    let dynsym_addr = BASE_ADDR + offset;
+    let dynsym_addr = base_addr + offset;
     offset += dynsym_size;
     let dynstr_offset = offset;
-    let dynstr_addr = BASE_ADDR + offset;
+    let dynstr_addr = base_addr + offset;
     offset += dynstr_size;
     offset = (offset + 7) & !7;
     let rela_dyn_offset = offset;
-    let rela_dyn_addr = BASE_ADDR + offset;
+    let rela_dyn_addr = base_addr + offset;
     offset += rela_dyn_size;
     offset = (offset + 7) & !7;
     let rela_plt_offset = offset;
-    let rela_plt_addr = BASE_ADDR + offset;
+    let rela_plt_addr = base_addr + offset;
     offset += rela_plt_size;
 
     // Text segment
     offset = (offset + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     let text_page_offset = offset;
-    let text_page_addr = BASE_ADDR + offset;
+    let text_page_addr = base_addr + offset;
     for sec in output_sections.iter_mut() {
         if sec.flags & SHF_EXECINSTR != 0 && sec.flags & SHF_ALLOC != 0 {
             let a = sec.alignment.max(4);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             offset += sec.mem_size;
         }
@@ -250,7 +312,7 @@ pub(super) fn emit_dynamic_executable(
     // PLT in text segment
     let (plt_addr, plt_offset) = if plt_size > 0 {
         offset = (offset + 15) & !15;
-        let a = BASE_ADDR + offset;
+        let a = base_addr + offset;
         let o = offset;
         offset += plt_size;
         (a, o)
@@ -262,39 +324,50 @@ pub(super) fn emit_dynamic_executable(
     // Rodata segment (separate LOAD R)
     offset = (offset + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     let rodata_page_offset = offset;
-    let rodata_page_addr = BASE_ADDR + offset;
-    for sec in output_sections.iter_mut() {
+    let rodata_page_addr = base_addr + offset;
+    for (sec_idx, sec) in output_sections.iter_mut().enumerate() {
         if sec.flags & SHF_ALLOC != 0
             && sec.flags & SHF_EXECINSTR == 0
             && sec.flags & SHF_WRITE == 0
             && sec.sh_type != SHT_NOBITS
             && sec.flags & SHF_TLS == 0
+            && !pie_relro_sections.contains(&sec_idx)
         {
             let a = sec.alignment.max(1);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             offset += sec.mem_size;
         }
     }
-    let eh_frame_hdr = EhFrameHdr::reserve(objects, output_sections, &mut offset, BASE_ADDR);
+    let eh_frame_hdr = EhFrameHdr::reserve(objects, output_sections, &mut offset, base_addr);
     let rodata_total_size = offset - rodata_page_offset;
 
     // RW segment
     offset = (offset + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     let rw_page_offset = offset;
-    let rw_page_addr = BASE_ADDR + offset;
+    let rw_page_addr = base_addr + offset;
 
     let mut init_array_addr = 0u64;
     let mut init_array_size = 0u64;
     let mut fini_array_addr = 0u64;
     let mut fini_array_size = 0u64;
 
+    for (sec_idx, sec) in output_sections.iter_mut().enumerate() {
+        if pie_relro_sections.contains(&sec_idx) {
+            let a = sec.alignment.max(1);
+            offset = (offset + a - 1) & !(a - 1);
+            sec.addr = base_addr + offset;
+            sec.file_offset = offset;
+            offset += sec.mem_size;
+        }
+    }
+
     for sec in output_sections.iter_mut() {
         if sec.name == ".init_array" {
             let a = sec.alignment.max(8);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             init_array_addr = sec.addr;
             init_array_size = sec.mem_size;
@@ -306,7 +379,7 @@ pub(super) fn emit_dynamic_executable(
         if sec.name == ".fini_array" {
             let a = sec.alignment.max(8);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             fini_array_addr = sec.addr;
             fini_array_size = sec.mem_size;
@@ -321,7 +394,7 @@ pub(super) fn emit_dynamic_executable(
         if sec.name == ".data.rel.ro" {
             let a = sec.alignment.max(1);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             offset += sec.mem_size;
         }
@@ -329,11 +402,11 @@ pub(super) fn emit_dynamic_executable(
 
     offset = (offset + 7) & !7;
     let dynamic_offset = offset;
-    let dynamic_addr = BASE_ADDR + offset;
+    let dynamic_addr = base_addr + offset;
     offset += dynamic_size;
     offset = (offset + 7) & !7;
     let got_offset = offset;
-    let got_addr = BASE_ADDR + offset;
+    let got_addr = base_addr + offset;
     offset += got_size;
 
     // GOT.PLT — RELRO-covered: DT_FLAGS=DF_BIND_NOW / DT_FLAGS_1=DF_1_NOW
@@ -341,7 +414,7 @@ pub(super) fn emit_dynamic_executable(
     // (bfd's `-z now` rule; lazy-binding toolchains leave .got.plt outside.)
     offset = (offset + 7) & !7;
     let got_plt_offset = offset;
-    let got_plt_addr = BASE_ADDR + offset;
+    let got_plt_addr = base_addr + offset;
     offset += got_plt_size;
 
     // RELRO window [arrays, .data.rel.ro, .dynamic, .got, .got.plt] closes at
@@ -363,7 +436,7 @@ pub(super) fn emit_dynamic_executable(
         {
             let a = sec.alignment.max(1);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             offset += sec.mem_size;
         }
@@ -379,7 +452,7 @@ pub(super) fn emit_dynamic_executable(
         if sec.flags & SHF_TLS != 0 && sec.flags & SHF_ALLOC != 0 && sec.sh_type != SHT_NOBITS {
             let a = sec.alignment.max(1);
             offset = (offset + a - 1) & !(a - 1);
-            sec.addr = BASE_ADDR + offset;
+            sec.addr = base_addr + offset;
             sec.file_offset = offset;
             if tls_addr == 0 {
                 tls_addr = sec.addr;
@@ -392,7 +465,7 @@ pub(super) fn emit_dynamic_executable(
         }
     }
     if tls_addr == 0 && has_tls_sections {
-        tls_addr = BASE_ADDR + offset;
+        tls_addr = base_addr + offset;
         tls_file_offset = offset;
     }
     for sec in output_sections.iter_mut() {
@@ -410,7 +483,7 @@ pub(super) fn emit_dynamic_executable(
     tls_mem_size = (tls_mem_size + tls_align - 1) & !(tls_align - 1);
     let has_tls = tls_addr != 0;
 
-    let bss_addr = BASE_ADDR + offset;
+    let bss_addr = base_addr + offset;
     let mut bss_size = 0u64;
     for sec in output_sections.iter_mut() {
         if sec.sh_type == SHT_NOBITS && sec.flags & SHF_ALLOC != 0 && sec.flags & SHF_TLS == 0 {
@@ -497,7 +570,7 @@ pub(super) fn emit_dynamic_executable(
     // Define linker-provided symbols
     let text_seg_end = text_page_addr + text_total_size;
     let linker_addrs = LinkerSymbolAddresses {
-        base_addr: BASE_ADDR,
+        base_addr,
         got_addr: got_plt_addr,
         dynamic_addr,
         bss_addr,
@@ -570,7 +643,7 @@ pub(super) fn emit_dynamic_executable(
     out[5] = ELFDATA2LSB;
     out[6] = 1;
     out[7] = 0; // ELFOSABI_NONE for dynamic executables
-    w16(&mut out, 16, ET_EXEC);
+    w16(&mut out, 16, if is_pie { ET_DYN } else { ET_EXEC });
     w16(&mut out, 18, EM_AARCH64);
     w32(&mut out, 20, 1);
     w64(&mut out, 24, entry_addr);
@@ -592,7 +665,7 @@ pub(super) fn emit_dynamic_executable(
         PT_PHDR,
         PF_R,
         64,
-        BASE_ADDR + 64,
+        base_addr + 64,
         phdr_total_size,
         phdr_total_size,
         8,
@@ -614,7 +687,7 @@ pub(super) fn emit_dynamic_executable(
     }
     let ro_seg_end = rela_plt_offset + rela_plt_size;
     wphdr(
-        &mut out, ph, PT_LOAD, PF_R, 0, BASE_ADDR, ro_seg_end, ro_seg_end, PAGE_SIZE,
+        &mut out, ph, PT_LOAD, PF_R, 0, base_addr, ro_seg_end, ro_seg_end, PAGE_SIZE,
     );
     ph += 56;
     wphdr(
@@ -841,6 +914,8 @@ pub(super) fn emit_dynamic_executable(
     // types come from `tls_got`, the one place they are defined)
     const R_AARCH64_GLOB_DAT: u64 = 1025;
     const R_AARCH64_COPY: u64 = 1024;
+    const R_AARCH64_RELATIVE: u64 = 1027;
+    let mut pie_relative_entries: Vec<(u64, u64)> = Vec::with_capacity(pie_rela_count_bound);
     let mut rd = rela_dyn_offset as usize;
     let mut gd_a = got_addr;
     for (name, is_plt) in got_entries {
@@ -863,6 +938,15 @@ pub(super) fn emit_dynamic_executable(
             w64(&mut out, rd + 8, (si << 32) | r_type);
             w64(&mut out, rd + 16, 0);
             rd += 24;
+        } else if is_pie
+            && globals.get(name).is_some_and(|g| {
+                g.defined_in.is_some()
+                    && (g.section_idx != SHN_ABS || g.defined_in == Some(usize::MAX))
+                    && (g.info & 0xf) != STT_TLS
+            })
+        {
+            let value = globals.get(name).map_or(0, |g| g.value);
+            pie_relative_entries.push((gd_a, value));
         }
         gd_a += 8;
     }
@@ -880,6 +964,7 @@ pub(super) fn emit_dynamic_executable(
             rd += 24;
         }
     }
+    let rela_dyn_nonrelative_end = rd;
 
     // .rela.plt (R_AARCH64_JUMP_SLOT = 1026)
     const R_AARCH64_JUMP_SLOT: u64 = 1026;
@@ -967,6 +1052,7 @@ pub(super) fn emit_dynamic_executable(
     }
 
     // .dynamic
+    let mut relacount_value_offset = None;
     let mut dd = dynamic_offset as usize;
     for lib in needed_sonames {
         let so = dynstr.get_offset(lib);
@@ -1000,10 +1086,19 @@ pub(super) fn emit_dynamic_executable(
         (DT_RELAENT, 24),
         (DT_GNU_HASH, gnu_hash_addr),
         (DT_FLAGS, DF_BIND_NOW as u64),
-        (DT_FLAGS_1, DF_1_NOW as u64),
+        (
+            DT_FLAGS_1,
+            (DF_1_NOW | if is_pie { DF_1_PIE } else { 0 }) as u64,
+        ),
     ] {
         w64(&mut out, dd, tag as u64);
         w64(&mut out, dd + 8, val);
+        dd += 16;
+    }
+    if is_pie {
+        w64(&mut out, dd, DT_RELACOUNT as u64);
+        w64(&mut out, dd + 8, 0);
+        relacount_value_offset = Some(dd + 8);
         dd += 16;
     }
     if has_init_array {
@@ -1145,9 +1240,32 @@ pub(super) fn emit_dynamic_executable(
                         } else {
                             s
                         };
-                        w64(&mut out, fp, (t as i64 + a) as u64);
+                        let value = (t as i64 + a) as u64;
+                        let needs_relative =
+                            is_pie && pie_abs64_needs_relative(sym, &globals_snap, output_sections);
+                        if needs_relative && output_sections[out_idx].flags & SHF_EXECINSTR != 0 {
+                            return Err(format!(
+                                "absolute relocation against '{}' in executable section '{}' cannot be used when making a PIE; use position-independent code",
+                                sym.name, output_sections[out_idx].name
+                            ));
+                        }
+                        w64(&mut out, fp, value);
+                        if needs_relative {
+                            pie_relative_entries.push((p, value));
+                        }
                     }
                     R_AARCH64_ABS32 | R_AARCH64_ABS16 => {
+                        if is_pie && pie_abs64_needs_relative(sym, &globals_snap, output_sections) {
+                            let kind = if rela.rela_type == R_AARCH64_ABS32 {
+                                "R_AARCH64_ABS32"
+                            } else {
+                                "R_AARCH64_ABS16"
+                            };
+                            return Err(format!(
+                                "relocation {kind} against '{}' cannot be used when making a PIE; use position-independent relocations",
+                                sym.name
+                            ));
+                        }
                         let v = (s as i64).wrapping_add(a);
                         reloc::write_checked_data(&mut out, fp, rela.rela_type, v, &sym.name)?;
                     }
@@ -1242,6 +1360,12 @@ pub(super) fn emit_dynamic_executable(
                     | R_AARCH64_MOVW_SABS_G0
                     | R_AARCH64_MOVW_SABS_G1
                     | R_AARCH64_MOVW_SABS_G2 => {
+                        if is_pie && pie_abs64_needs_relative(sym, &globals_snap, output_sections) {
+                            return Err(format!(
+                                "absolute MOVW relocation against '{}' cannot be used when making a PIE; use position-independent relocations",
+                                sym.name
+                            ));
+                        }
                         let v = (s as i64).wrapping_add(a);
                         reloc::encode_movw_group(&mut out, fp, rela.rela_type, v, &sym.name)?;
                     }
@@ -1289,6 +1413,35 @@ pub(super) fn emit_dynamic_executable(
                     }
                 }
             }
+        }
+    }
+
+    // PIE RELATIVE entries lead .rela.dyn so a loader can use DT_RELACOUNT
+    // semantics even when the table also carries symbol and COPY relocations.
+    if is_pie {
+        let relative_size = pie_relative_entries.len() * 24;
+        let nonrelative_size = rela_dyn_nonrelative_end - rela_dyn_offset as usize;
+        if relative_size + nonrelative_size > rela_dyn_size as usize {
+            return Err(format!(
+                "internal error: AArch64 PIE relocations need {} bytes, reserved {rela_dyn_size}",
+                relative_size + nonrelative_size
+            ));
+        }
+        if relative_size > 0 && nonrelative_size > 0 {
+            out.copy_within(
+                rela_dyn_offset as usize..rela_dyn_nonrelative_end,
+                rela_dyn_offset as usize + relative_size,
+            );
+        }
+        let mut rd = rela_dyn_offset as usize;
+        for &(place, addend) in &pie_relative_entries {
+            w64(&mut out, rd, place);
+            w64(&mut out, rd + 8, R_AARCH64_RELATIVE);
+            w64(&mut out, rd + 16, addend);
+            rd += 24;
+        }
+        if let Some(value_offset) = relacount_value_offset {
+            w64(&mut out, value_offset, pie_relative_entries.len() as u64);
         }
     }
 
@@ -1352,6 +1505,39 @@ pub(super) fn emit_dynamic_executable(
         let _ = std::fs::set_permissions(output_path, std::fs::Permissions::from_mode(0o755));
     }
     Ok(())
+}
+
+/// Whether the value written by an AArch64 absolute relocation points into
+/// this PIE image and therefore needs an R_AARCH64_RELATIVE fixup. A user
+/// SHN_ABS definition stays absolute; linker-provided boundary symbols are
+/// image addresses when they fall within (or at the end of) a loaded section.
+fn pie_abs64_needs_relative(
+    sym: &Symbol,
+    globals: &FxHashMap<String, GlobalSymbol>,
+    output_sections: &[OutputSection],
+) -> bool {
+    if sym.shndx == SHN_ABS {
+        return false;
+    }
+    if !sym.name.is_empty() && !sym.is_local() {
+        if let Some(global) = globals.get(sym.name.as_str()) {
+            if global.copy_reloc {
+                return true;
+            }
+            if global.is_dynamic {
+                return global.plt_idx.is_some();
+            }
+            if global.defined_in == Some(usize::MAX) && global.section_idx == SHN_ABS {
+                return output_sections.iter().any(|section| {
+                    section.flags & SHF_ALLOC != 0
+                        && global.value >= section.addr
+                        && global.value <= section.addr.saturating_add(section.mem_size)
+                });
+            }
+            return global.defined_in.is_some() && global.section_idx != SHN_ABS;
+        }
+    }
+    !sym.is_undefined()
 }
 
 /// Resolve a symbol address for dynamic linking. Dynamic symbols go through PLT.

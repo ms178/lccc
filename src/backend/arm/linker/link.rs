@@ -50,11 +50,9 @@ pub fn link_builtin(
     let all_lib_paths: Vec<String> = lib_paths.iter().map(|s| s.to_string()).collect();
 
     let parsed_common = linker_common::parse_linker_args(user_args);
-    if parsed_common.is_pie {
-        return Err(
-            "-pie is unsupported for AArch64 executables: this linker emits fixed-address ET_EXEC output"
-                .to_owned(),
-        );
+    let is_pie = parsed_common.is_pie;
+    if is_pie && is_static {
+        return Err("static PIE output is not supported for AArch64".to_owned());
     }
     objects.set_allow_multiple_definition(parsed_common.allow_multiple_definition());
     parsed_common.validate_common_options()?;
@@ -438,7 +436,7 @@ pub fn link_builtin(
     // Check if we have any dynamic symbols
     let has_dynamic_syms = globals.values().any(|g| g.is_dynamic);
 
-    if has_dynamic_syms && !is_static {
+    if (has_dynamic_syms || is_pie) && !is_static {
         // Create PLT/GOT for dynamic symbols
         let (plt_names, got_entries) = create_plt_got(&objects, &mut globals);
         let interpreter = parsed_common.requested_interpreter(INTERP)?;
@@ -460,6 +458,7 @@ pub fn link_builtin(
             parsed_common.discard_all,
             parsed_common.discard_temporary,
             interpreter.as_deref(),
+            is_pie,
         )
     } else {
         // Fall back to static emit
@@ -865,20 +864,5 @@ fn resolve_dynamic_symbols_for_shared(
         if provides_any {
             needed_sonames.push(soname);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::link_builtin;
-
-    #[test]
-    fn pie_is_rejected_instead_of_emitting_fixed_address_exec() {
-        let args = ["-pie".to_owned()];
-        let error = link_builtin(&[], &[], "unused-output", &args, &[], &[], &[], &[], false)
-            .expect_err("AArch64 PIE output is not implemented");
-        assert!(error.contains("-pie"));
-        assert!(error.contains("AArch64"));
-        assert!(error.contains("fixed-address ET_EXEC"));
     }
 }

@@ -3118,7 +3118,49 @@ _start:
                             not any(s[0] == ".dynamic" for s in sections):
                         return Result(name, "FAIL",
                                       f"shared {suffix}: PT_DYNAMIC/.dynamic was lost")
-                cross_note += " and AArch64"
+                # Exercise actual AArch64 PIE emission with both a dynamic PLT
+                # call and a local absolute pointer in read-only storage. The
+                # latter must become a leading RELATIVE relocation, be mapped
+                # writable for startup, and then fall under GNU_RELRO.
+                aarch64_pie_src = os.path.join(td, "aarch64-pie.s")
+                aarch64_pie_obj = os.path.join(td, "aarch64-pie.o")
+                aarch64_pie_out = os.path.join(td, "aarch64-pie.lccc")
+                with open(aarch64_pie_src, "w") as f:
+                    f.write(""".text
+.globl _start
+.type _start,%function
+_start:
+    bl dep
+    ret
+.weak _ITM_registerTMCloneTable
+.section .rodata,\"a\",%progbits
+.balign 8
+.xword pie_target
+.xword _ITM_registerTMCloneTable
+.data
+.balign 8
+pie_target:
+    .xword 7
+""")
+                pie_assembled = sh([clang, "--target=aarch64-linux-gnu", "-c", "-fPIC",
+                                    "-o", aarch64_pie_obj, aarch64_pie_src], cwd=td)
+                if pie_assembled.returncode:
+                    return Result(name, "FAIL",
+                                  "could not assemble AArch64 PIE fixture: "
+                                  f"{pie_assembled.stderr.decode(errors='replace')[-300:]}")
+                pie_linked = sh([lccc_ld, "-m", "aarch64linux", "-pie", "-e", "_start",
+                                 "-o", aarch64_pie_out, aarch64_pie_obj, dep_so], cwd=td)
+                if pie_linked.returncode:
+                    return Result(name, "FAIL",
+                                  "AArch64 -pie link failed: "
+                                  f"{pie_linked.stderr.decode(errors='replace')[-350:]}")
+                with open(aarch64_pie_out, "rb") as f:
+                    pie_data = f.read()
+                try:
+                    _validate_pie_elf(pie_data, 1027)  # R_AARCH64_RELATIVE
+                except (AssertionError, struct.error, ValueError) as error:
+                    return Result(name, "FAIL", f"AArch64 -pie ELF validation failed: {error}")
+                cross_note += " and AArch64 PIE"
                 rv_dep_src = os.path.join(td, "riscv-dep.s")
                 rv_dep_obj = os.path.join(td, "riscv-dep.o")
                 rv_dep_so = os.path.join(td, "libriscv-dep.so")
@@ -3171,7 +3213,51 @@ _start:
                             not any(s[0] == ".dynamic" for s in sections):
                         return Result(name, "FAIL",
                                       "RISC-V no-interpreter: PT_DYNAMIC/.dynamic was lost")
-                    cross_note += " and RISC-V"
+                    # RISC-V's PIE path is a separate base-zero layout. Use
+                    # a PC-relative imported call plus an R_RISCV_64 pointer
+                    # in .rodata to verify both the image bias and startup
+                    # relocation permissions without needing qemu/sysroot.
+                    rv_pie_src = os.path.join(td, "riscv-pie.s")
+                    rv_pie_obj = os.path.join(td, "riscv-pie.o")
+                    rv_pie_out = os.path.join(td, "riscv-pie.lccc")
+                    with open(rv_pie_src, "w") as f:
+                        f.write(""".option pic
+.text
+.globl _start
+.type _start,@function
+_start:
+    call dep
+    la a0, _ITM_registerTMCloneTable
+    ret
+.weak _ITM_registerTMCloneTable
+.section .rodata,\"a\",@progbits
+.balign 8
+.dword pie_target
+.dword _ITM_registerTMCloneTable
+.data
+.balign 8
+pie_target:
+    .dword 7
+""")
+                    rv_pie_asm = sh([clang, "--target=riscv64-linux-gnu", "-c", "-fPIC",
+                                     "-o", rv_pie_obj, rv_pie_src], cwd=td)
+                    if rv_pie_asm.returncode:
+                        return Result(name, "FAIL",
+                                      "could not assemble RISC-V PIE fixture: "
+                                      f"{rv_pie_asm.stderr.decode(errors='replace')[-300:]}")
+                    rv_pie_linked = sh([lccc_ld, "-m", "elf64lriscv", "-pie", "-e", "_start",
+                                        "-o", rv_pie_out, rv_pie_obj, rv_dep_so], cwd=td)
+                    if rv_pie_linked.returncode:
+                        return Result(name, "FAIL",
+                                      "RISC-V -pie link failed: "
+                                      f"{rv_pie_linked.stderr.decode(errors='replace')[-350:]}")
+                    with open(rv_pie_out, "rb") as f:
+                        rv_pie_data = f.read()
+                    try:
+                        _validate_pie_elf(rv_pie_data, 3)  # R_RISCV_RELATIVE
+                    except (AssertionError, struct.error, ValueError) as error:
+                        return Result(name, "FAIL", f"RISC-V -pie ELF validation failed: {error}")
+                    cross_note += " and RISC-V PIE"
                 else:
                     cross_note += " (RISC-V smoke skipped: Clang target unavailable)"
             else:
@@ -8344,6 +8430,90 @@ def _elf_bytes_shdrs(d):
     return hdrs
 
 
+def _validate_pie_elf(data, relative_type):
+    """Check the load-bias and RELATIVE-relocation contract of a PIE image."""
+    assert data[:4] == b"\x7fELF" and data[4:6] == b"\x02\x01", "not ELF64 little-endian"
+    e_type, = struct.unpack_from("<H", data, 16)
+    assert e_type == 3, f"-pie emitted ELF type {e_type}, expected ET_DYN"
+    phdrs = _elf_bytes_phdrs(data)
+    assert phdrs is not None, "invalid ELF64 program headers"
+    loads = [p for p in phdrs if p[0] == _PT_LOAD]
+    assert loads and any(p[2] == 0 and p[3] == 0 for p in loads), \
+        "PIE image does not have a base-zero PT_LOAD"
+    for p in loads:
+        if p[6] > 1:
+            assert p[2] % p[6] == p[3] % p[6], \
+                f"PT_LOAD offset/vaddr are not congruent: {p}"
+
+    sections = _elf_bytes_shdrs(data)
+    by_name = {s[0]: s for s in sections}
+    dynamic = by_name.get(".dynamic")
+    rela_dyn = by_name.get(".rela.dyn")
+    rodata = by_name.get(".rodata")
+    assert dynamic is not None and rela_dyn is not None, \
+        "PIE output is missing .dynamic or .rela.dyn"
+    assert rodata is not None and rodata[2] & _SHF_ALLOC and not rodata[2] & 1, \
+        "the absolute pointer fixture did not retain read-only allocated .rodata"
+
+    tags = []
+    for off in range(dynamic[4], dynamic[4] + dynamic[5], 16):
+        tag, value = struct.unpack_from("<qQ", data, off)
+        if tag == 0:
+            break
+        tags.append((tag, value))
+    flags_1 = next((value for tag, value in tags if tag == 0x6FFFFFFB), 0)
+    rela_addr = next((value for tag, value in tags if tag == 7), None)  # DT_RELA
+    rela_size = next((value for tag, value in tags if tag == 8), None)  # DT_RELASZ
+    rela_ent = next((value for tag, value in tags if tag == 9), None)  # DT_RELAENT
+    rela_count = next((value for tag, value in tags if tag == 0x6FFFFFF9), 0)
+    assert flags_1 & 0x08000000, f"DT_FLAGS_1 lacks DF_1_PIE: {flags_1:#x}"
+    assert rela_addr == rela_dyn[3], ".dynamic DT_RELA does not point at .rela.dyn"
+    assert rela_size is not None and rela_size >= rela_dyn[5] and rela_size % 24 == 0, \
+        "DT_RELASZ does not cover complete RELA records in .rela.dyn"
+    assert rela_ent == 24, f"DT_RELAENT is {rela_ent}, expected 24"
+
+    assert rela_dyn[5] % 24 == 0, ".rela.dyn has a partial RELA record"
+    relas = [struct.unpack_from("<QQq", data, off)
+             for off in range(rela_dyn[4], rela_dyn[4] + rela_dyn[5], 24)]
+    assert rela_count > 0, "PIE emitted no DT_RELACOUNT for the local pointer"
+    assert rela_count <= len(relas), "DT_RELACOUNT exceeds .rela.dyn"
+    assert all((info & 0xFFFFFFFF) == relative_type for _, info, _ in relas[:rela_count]), \
+        "DT_RELACOUNT does not describe a leading run of RELATIVE relocations"
+    assert rodata[5] >= 16, "the weak-null pointer fixture is missing from .rodata"
+    local_pointer, = struct.unpack_from("<Q", data, rodata[4])
+    assert any(
+        place == rodata[3]
+        and (info & 0xFFFFFFFF) == relative_type
+        and addend == local_pointer
+        for place, info, addend in relas[:rela_count]
+    ), (
+        "the local .rodata pointer does not have a matching leading "
+        "RELATIVE relocation"
+    )
+    weak_slot = rodata[3] + 8
+    weak_value, = struct.unpack_from("<Q", data, rodata[4] + 8)
+    assert weak_value == 0, f"undefined weak pointer was not left null: {weak_value:#x}"
+    assert not any(place == weak_slot for place, _, _ in relas), \
+        "undefined weak pointer received a dynamic relocation and would become non-null"
+    assert not any(
+        (info & 0xFFFFFFFF) == relative_type and addend == 0
+        for _, info, addend in relas[:rela_count]
+    ), "an unresolved weak GOT entry was rebased into a non-null image address"
+
+    writable_load = next((p for p in loads if p[1] & _PF_W
+                          and p[3] <= rodata[3]
+                          and rodata[3] + rodata[5] <= p[3] + p[5]
+                          and p[2] <= rodata[4]
+                          and rodata[4] + rodata[5] <= p[2] + p[4]), None)
+    assert writable_load is not None, \
+        "relocation-time .rodata storage is not in a writable PT_LOAD"
+    relro = next((p for p in phdrs if p[0] == _PT_GNU_RELRO), None)
+    assert relro is not None and relro[3] <= rodata[3] \
+        and rodata[3] + rodata[5] <= relro[3] + relro[5], \
+        ".rodata relocation storage is not covered by PT_GNU_RELRO"
+    return phdrs, sections, tags
+
+
 def _relro_nobits_pad_test(args, oracles):
     """RELRO page pad must cost address space, not file space (two RW LOADs).
 
@@ -9426,9 +9596,9 @@ def _positional_shared_operands_test(args, oracles):
             env = {"LD_LIBRARY_PATH": td}
             shim = "-B" + _shim_for(td, lccc_ld)
             # This differential is about positional symbol ordering, not
-            # PIE. Force ET_EXEC for the AArch64/RISC-V cross drivers, whose
-            # linker entry points reject PIE on this PR base and whose specs
-            # may request it by default.
+            # PIE. Keep the AArch64/RISC-V cross-driver outputs ET_EXEC so the
+            # oracle does not depend on their toolchain's default-PIE specs;
+            # their PIE emitter is covered by the cross-target smoke above.
             exec_mode = ["-no-pie"] if tag in {"aarch64", "riscv64"} else []
 
             def outcome(linker, inputs, out):

@@ -39,8 +39,11 @@ pub struct RelocContext<'a> {
     pub gd_tls_relax_info: &'a FxHashMap<u64, (u64, i64)>,
     /// For executable linking: vaddrs of __tls_get_addr calls to NOP out
     pub gd_tls_call_nop: &'a FxHashSet<u64>,
-    /// Whether to collect R_RISCV_RELATIVE dynamic relocations (shared lib mode)
+    /// Whether to collect R_RISCV_RELATIVE dynamic relocations (PIE/shared).
     pub collect_relatives: bool,
+    /// Executable relocations bind definitions in the main image locally;
+    /// shared objects instead honor ELF symbol preemption.
+    pub executable: bool,
     /// For shared library linking: PLT stub addresses for undefined symbols
     pub plt_sym_addrs: &'a FxHashMap<String, u64>,
     /// `__global_pointer$`, or 0 when the link defines none (GNU ld's
@@ -366,7 +369,7 @@ fn lookup_got_entry(
     if let Some(off) = ctx.got.offset(&key, kind) {
         return Ok(ctx.got_vaddr + off);
     }
-    if kind == GotKind::Addr && !ctx.collect_relatives {
+    if kind == GotKind::Addr && ctx.executable {
         if let Some(gs) = ctx
             .global_syms
             .get(sym.name.as_str())
@@ -387,14 +390,20 @@ fn relocate_address64(
     sym: &Symbol,
     sym_idx: usize,
     ctx: &RelocContext,
+    is_allocated: bool,
     result: &mut RelocResult,
 ) -> u64 {
     // ELF address arithmetic is modulo 2^64, including negative RELA addends.
     let value = symbol_value.wrapping_add(addend as u64);
-    if !ctx.collect_relatives {
+    if !ctx.collect_relatives || !is_allocated {
         return value;
     }
-    match shared_address_kind(sym, sym_idx, ctx) {
+    let kind = if ctx.executable {
+        executable_address_kind(sym, sym_idx, ctx)
+    } else {
+        shared_address_kind(sym, sym_idx, ctx)
+    };
+    match kind {
         SharedAddressKind::Symbol => {
             result
                 .symbol_entries
@@ -412,6 +421,75 @@ enum SharedAddressKind {
     Absolute,
     Relative,
     Symbol,
+}
+
+/// Executable definitions bind to the main image, even when their ELF
+/// visibility is DEFAULT. Imports remain symbol relocations; weak references
+/// with no provider resolve to zero; SHN_ABS values never acquire the load
+/// bias. This differs from a shared object's preemption rules.
+fn executable_address_kind(
+    sym: &Symbol,
+    sym_idx: usize,
+    ctx: &RelocContext,
+) -> SharedAddressKind {
+    let global = if !sym.name.is_empty() && !sym.is_local() {
+        ctx.global_syms.get(sym.name.as_str())
+    } else {
+        None
+    };
+    if let Some(global) = global {
+        // Optional-hook placeholders model BFD's unresolved weak symbol at
+        // address zero. They are linker bookkeeping, not addresses in the
+        // PIE image, so the loader must not add the image bias to them.
+        if global.placeholder {
+            return SharedAddressKind::Absolute;
+        }
+        if global.defined {
+            return if global.absolute {
+                SharedAddressKind::Absolute
+            } else {
+                SharedAddressKind::Relative
+            };
+        }
+        if global.needs_plt {
+            return SharedAddressKind::Symbol;
+        }
+        if global.binding == STB_WEAK {
+            return SharedAddressKind::Absolute;
+        }
+        return SharedAddressKind::Symbol;
+    }
+    if sym.shndx == SHN_ABS || sym_idx == 0 || sym.binding() == STB_WEAK {
+        SharedAddressKind::Absolute
+    } else if sym.shndx == SHN_UNDEF {
+        SharedAddressKind::Symbol
+    } else {
+        SharedAddressKind::Relative
+    }
+}
+
+/// Reject absolute immediates/data fields that have no dynamic relocation
+/// capable of applying the PIE load bias. PC-relative and GP/TP-relative
+/// forms do not call this: their differences remain valid after sliding.
+fn reject_pie_absolute_reloc(
+    kind: &str,
+    sym: &Symbol,
+    sym_idx: usize,
+    obj_name: &str,
+    ctx: &RelocContext,
+    is_allocated: bool,
+) -> Result<(), String> {
+    if ctx.executable
+        && ctx.collect_relatives
+        && is_allocated
+        && executable_address_kind(sym, sym_idx, ctx) != SharedAddressKind::Absolute
+    {
+        return Err(format!(
+            "{kind} against '{}' cannot be used when making a RISC-V PIE; use position-independent relocations in '{}'",
+            sym.name, obj_name
+        ));
+    }
+    Ok(())
 }
 
 /// Classify after cross-object binding/visibility resolution. ABS definitions
@@ -448,16 +526,25 @@ fn relocate_address32(
     sym_idx: usize,
     obj_name: &str,
     ctx: &RelocContext,
+    is_allocated: bool,
 ) -> Result<u32, String> {
-    // RV64 shared addresses cannot be frozen to link-time S+A. A
-    // RELATIVE fixup would also overwrite eight bytes, not this word.
+    // RV64 position-independent addresses cannot be frozen to link-time
+    // S+A. A RELATIVE fixup would also overwrite eight bytes, not this word.
     // Match LLD's rejection unless resolution is genuinely absolute;
-    // default-visible ABS globals are not exempt from preemption.
-    if ctx.collect_relatives
-        && shared_address_kind(sym, sym_idx, ctx) != SharedAddressKind::Absolute
-    {
+    // default-visible ABS globals in a DSO are not exempt from preemption.
+    let address_kind = if ctx.executable {
+        executable_address_kind(sym, sym_idx, ctx)
+    } else {
+        shared_address_kind(sym, sym_idx, ctx)
+    };
+    if ctx.collect_relatives && is_allocated && address_kind != SharedAddressKind::Absolute {
+        let output_kind = if ctx.executable {
+            "PIE executable"
+        } else {
+            "shared output"
+        };
         return Err(format!(
-            "R_RISCV_32 requires a non-preemptible absolute symbol in shared output: '{}' in '{}'",
+            "R_RISCV_32 requires a non-preemptible absolute symbol in {output_kind}: '{}' in '{}'",
             sym.name, obj_name
         ));
     }
@@ -489,7 +576,7 @@ fn undefined_weak_without_plt(sym: &super::elf_read::Symbol, ctx: &RelocContext)
         && ctx
             .global_syms
             .get(sym.name.as_str())
-            .is_none_or(|g| !g.defined)
+            .is_none_or(|g| (!g.defined || g.placeholder) && !g.needs_plt)
 }
 
 /// Signed 12-bit I/S-type immediate range.
@@ -567,19 +654,32 @@ fn apply_one_reloc(
     ctx: &RelocContext,
     result: &mut RelocResult,
 ) -> Result<(), String> {
+    let section_flags = obj.sections.get(sec_idx).map_or(0, |section| section.flags);
+    let is_allocated = section_flags & SHF_ALLOC != 0;
     match rela_type {
         R_RISCV_RELAX | R_RISCV_ALIGN => { /* hints, skip */ }
 
         R_RISCV_64 => {
+            if ctx.executable
+                && ctx.collect_relatives
+                && is_allocated
+                && section_flags & SHF_EXECINSTR != 0
+                && executable_address_kind(sym, sym_idx, ctx) != SharedAddressKind::Absolute
+            {
+                return Err(format!(
+                    "R_RISCV_64 in executable section '{}' cannot be used when making a PIE; use position-independent code",
+                    obj.sections[sec_idx].name
+                ));
+            }
             let field = off
                 .checked_add(8)
                 .and_then(|end| data.get_mut(off..end))
                 .ok_or_else(|| format!("R_RISCV_64 field exceeds output in '{}'", obj_name))?;
-            let value = relocate_address64(s, a, p, sym, sym_idx, ctx, result);
+            let value = relocate_address64(s, a, p, sym, sym_idx, ctx, is_allocated, result);
             field.copy_from_slice(&value.to_le_bytes());
         }
         R_RISCV_32 => {
-            let value = relocate_address32(s, a, sym, sym_idx, obj_name, ctx)?;
+            let value = relocate_address32(s, a, sym, sym_idx, obj_name, ctx, is_allocated)?;
             let field = off
                 .checked_add(4)
                 .and_then(|end| data.get_mut(off..end))
@@ -696,6 +796,7 @@ fn apply_one_reloc(
             patch_cj_type(data, off, offset_val);
         }
         R_RISCV_HI20 => {
+            reject_pie_absolute_reloc("R_RISCV_HI20", sym, sym_idx, obj_name, ctx, is_allocated)?;
             let hi = checked_hi20(s.wrapping_add(a as u64), "R_RISCV_HI20", sym, obj_name)?;
             if off + 4 <= data.len() {
                 let insn = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
@@ -704,10 +805,12 @@ fn apply_one_reloc(
             }
         }
         R_RISCV_LO12_I => {
+            reject_pie_absolute_reloc("R_RISCV_LO12_I", sym, sym_idx, obj_name, ctx, is_allocated)?;
             let val = (s as i64 + a) as u32;
             patch_i_type(data, off, val & 0xFFF);
         }
         R_RISCV_LO12_S => {
+            reject_pie_absolute_reloc("R_RISCV_LO12_S", sym, sym_idx, obj_name, ctx, is_allocated)?;
             let val = (s as i64 + a) as u32;
             patch_s_type(data, off, val & 0xFFF);
         }
@@ -773,6 +876,7 @@ fn apply_one_reloc(
             }
         }
         R_RISCV_RVC_LUI => {
+            reject_pie_absolute_reloc("R_RISCV_RVC_LUI", sym, sym_idx, obj_name, ctx, is_allocated)?;
             let field = off
                 .checked_add(2)
                 .and_then(|end| data.get_mut(off..end))
@@ -788,9 +892,32 @@ fn apply_one_reloc(
             field.copy_from_slice(&insn.to_le_bytes());
         }
 
+        R_RISCV_SET6 | R_RISCV_SET8 | R_RISCV_SET16 | R_RISCV_SET32 => {
+            if ctx.executable
+                && ctx.collect_relatives
+                && obj
+                    .sections
+                    .get(sec_idx)
+                    .is_some_and(|section| section.flags & SHF_ALLOC != 0)
+            {
+                reject_pie_absolute_reloc(
+                    match rela_type {
+                        R_RISCV_SET6 => "R_RISCV_SET6",
+                        R_RISCV_SET8 => "R_RISCV_SET8",
+                        R_RISCV_SET16 => "R_RISCV_SET16",
+                        _ => "R_RISCV_SET32",
+                    },
+                    sym,
+                    sym_idx,
+                    obj_name,
+                    ctx,
+                    is_allocated,
+                )?;
+            }
+            apply_data_reloc(rela_type, data, off, s.wrapping_add(a as u64), p);
+        }
         R_RISCV_ADD8 | R_RISCV_ADD16 | R_RISCV_ADD32 | R_RISCV_ADD64 | R_RISCV_SUB8
-        | R_RISCV_SUB16 | R_RISCV_SUB32 | R_RISCV_SUB64 | R_RISCV_SET6 | R_RISCV_SUB6
-        | R_RISCV_SET8 | R_RISCV_SET16 | R_RISCV_SET32 | R_RISCV_32_PCREL => {
+        | R_RISCV_SUB16 | R_RISCV_SUB32 | R_RISCV_SUB64 | R_RISCV_SUB6 | R_RISCV_32_PCREL => {
             apply_data_reloc(rela_type, data, off, s.wrapping_add(a as u64), p);
         }
         R_RISCV_SET_ULEB128 | R_RISCV_SUB_ULEB128 => {
@@ -915,7 +1042,7 @@ fn apply_tls_hi20(
         patch_u_type(data, off, delta as u32);
         return Ok(());
     }
-    if kind == GotKind::TlsGd && !ctx.collect_relatives {
+    if kind == GotKind::TlsGd && ctx.executable {
         // GD->LE relaxation of a variable the executable defines:
         // auipc -> lui with the TP offset (`collect_gd_tls_relax_info`).
         let tprel = (s as i64 + a - ctx.tls_vaddr as i64) as u32;
@@ -939,7 +1066,7 @@ fn find_hi20_value_for_reloc(
     auipc_addr: u64,
     sec_offset: u64,
 ) -> i64 {
-    if ctx.collect_relatives {
+    if !ctx.executable {
         super::relocations::find_hi20_value_shared(
             obj,
             obj_idx,
@@ -1205,5 +1332,79 @@ mod tests {
             &symbol(STB_LOCAL, "", 1),
             &unloaded
         ));
+    }
+
+    #[test]
+    fn weak_placeholders_stay_zero_and_weak_imports_keep_their_plt() {
+        let mut globals = FxHashMap::default();
+        globals.insert(
+            "_ITM_registerTMCloneTable".to_string(),
+            GlobalSym {
+                value: 0,
+                size: 0,
+                binding: STB_WEAK,
+                sym_type: STT_NOTYPE,
+                visibility: STV_DEFAULT,
+                defined: true,
+                needs_plt: false,
+                plt_idx: 0,
+                section_idx: None,
+                absolute: false,
+                placeholder: true,
+            },
+        );
+        globals.insert(
+            "weak_import".to_string(),
+            GlobalSym {
+                value: 0x1234,
+                size: 0,
+                binding: STB_WEAK,
+                sym_type: STT_FUNC,
+                visibility: STV_DEFAULT,
+                defined: false,
+                needs_plt: true,
+                plt_idx: 0,
+                section_idx: None,
+                absolute: false,
+                placeholder: false,
+            },
+        );
+        let sec_mapping: FxHashMap<(usize, usize), (usize, u64)> = FxHashMap::default();
+        let section_vaddrs: [u64; 0] = [];
+        let local_sym_vaddrs: Vec<Vec<u64>> = Vec::new();
+        let got = GotLayout::new(std::iter::empty::<(String, GotKind)>());
+        let gd_tls_relax_info: FxHashMap<u64, (u64, i64)> = FxHashMap::default();
+        let gd_tls_call_nop: FxHashSet<u64> = FxHashSet::default();
+        let plt_sym_addrs: FxHashMap<String, u64> = FxHashMap::default();
+        let ctx = RelocContext {
+            sec_mapping: &sec_mapping,
+            section_vaddrs: &section_vaddrs,
+            local_sym_vaddrs: &local_sym_vaddrs,
+            global_syms: &globals,
+            got_vaddr: 0,
+            got: &got,
+            got_plt_vaddr: 0,
+            tls_vaddr: 0,
+            gd_tls_relax_info: &gd_tls_relax_info,
+            gd_tls_call_nop: &gd_tls_call_nop,
+            collect_relatives: true,
+            executable: true,
+            plt_sym_addrs: &plt_sym_addrs,
+            gp: 0,
+            symbolic: crate::backend::linker_common::Symbolic::None,
+        };
+        let placeholder = symbol(STB_WEAK, "_ITM_registerTMCloneTable", SHN_UNDEF);
+        let weak_import = symbol(STB_WEAK, "weak_import", SHN_UNDEF);
+
+        assert_eq!(
+            executable_address_kind(&placeholder, 1, &ctx),
+            SharedAddressKind::Absolute
+        );
+        assert!(undefined_weak_without_plt(&placeholder, &ctx));
+        assert_eq!(
+            executable_address_kind(&weak_import, 2, &ctx),
+            SharedAddressKind::Symbol
+        );
+        assert!(!undefined_weak_without_plt(&weak_import, &ctx));
     }
 }
