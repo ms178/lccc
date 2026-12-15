@@ -7898,7 +7898,19 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             // prologue saves all four callee-saved registers unconditionally,
             // so no new save/restore is introduced. Iterate: one move can
             // free a register that lets another blocker move.
-            if round == 0 && !all_chain_bases.is_empty() {
+            //
+            // DISABLED: this step was measured net-negative. Re-homing
+            // scratch holders to displace GEP-offset bases into callee-
+            // saved registers spills other live values and regresses code-
+            // size on workloads whose GEP offsets are loop-redefined
+            // (expat_xml_scan moves 16→18, +12.5%, tolerance 5%). The
+            // SIB-fold win from homed bases is already captured by the
+            // GEP-base priority boost in `bump_gep_base_priority` (gated
+            // on loop-invariant definitions), which is the sound,
+            // targeted path. Do NOT re-enable without a comprehensive
+            // correctness + codegen-quality re-validation.
+            const STEP_A_BASE_HOMING_ENABLED: bool = false;
+            if STEP_A_BASE_HOMING_ENABLED && round == 0 && !all_chain_bases.is_empty() {
                 let callee: Vec<PhysReg> = config
                     .available_regs
                     .iter()
