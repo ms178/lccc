@@ -4577,6 +4577,7 @@ fn bump_gep_base_priority(
     ranges: &mut [crate::backend::live_range::LiveRange],
     liveness: &LivenessResult,
     func: &IrFunction,
+    boost_mult: u64,
 ) {
     if liveness.gep_base_values.is_empty() {
         return;
@@ -4647,7 +4648,7 @@ fn bump_gep_base_priority(
         // temporary that the IR use count happens to rank higher.
         let weight = crate::backend::live_range::loop_depth_weight(r.loop_depth)
             .saturating_mul(read_count.max(1) as u64)
-            .saturating_mul(64);
+            .saturating_mul(boost_mult);
         let boosted = r.priority.max(weight);
         if boosted > r.priority {
             // A GEP base folded into addressing is read at every folded
@@ -6172,7 +6173,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         }
     }
     bump_coalesce_group_priority(&mut phase1_ranges, &coalesce_groups, &use_count);
-    bump_gep_base_priority(&mut phase1_ranges, &liveness, func);
+    bump_gep_base_priority(&mut phase1_ranges, &liveness, func, 64);
     // Wave one: values a call point cuts through.  They have no alternative
     // home, so they are allocated first, against the whole pool.
     let (mandatory, optional): (Vec<_>, Vec<_>) = if waves {
@@ -7283,7 +7284,15 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 // parameters). Re-weight by the group's total loop-weighted
                 // uses before the spill allocator ranks them.
                 bump_coalesce_group_priority(&mut phase2c_ranges, &coalesce_groups, &use_count);
-                bump_gep_base_priority(&mut phase2c_ranges, &liveness, func);
+                // Phase 2c uses a reduced boost (×8 vs Phase 1's ×64): the
+                // remaining callee-saved pool is small (often 1-3 registers
+                // after Phase 1), so an aggressive ×64 boost displaces
+                // loop-carried values (hash, ptr) that need the register
+                // more, adding move traffic (expat_xml_scan moves 16→18).
+                // ×8 still gives the GEP base a meaningful priority boost
+                // to claim a home when the pool has room, without
+                // displacing critical values in the small pool.
+                bump_gep_base_priority(&mut phase2c_ranges, &liveness, func, 8);
                 // NOTE (2026-09-08): running this scan with the
                 // span-pressure valve off was tried and REVERTED: without
                 // the valve the first-admitted spans clog the pool (the
