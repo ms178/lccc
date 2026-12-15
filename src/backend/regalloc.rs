@@ -4556,6 +4556,19 @@ fn bump_gep_base_priority(
         if !liveness.gep_base_values.contains(&r.value_id) {
             continue;
         }
+        // Only boost bases that live inside a loop. The ×64 structural
+        // multiplier compensates for the folded reads that are invisible in
+        // the IR operand walk AND amortised over loop iterations: one home
+        // removes the whole address-materialisation chain at every access in
+        // the loop. In straight-line code (`loop_depth == 0`) there are no
+        // iterations to amortise over — the chain is paid once per use and
+        // the regular use-count priority already ranks the base correctly.
+        // Boosting straight-line bases displaced other live values and
+        // regressed code-size metrics (expat_xml_scan moves 16→18,
+        // glibc_memcmp stackmem 17→19, both >10% over the 5% tolerance).
+        if r.loop_depth == 0 {
+            continue;
+        }
         // `loop_depth` is the max of the def block and use-block depths; a
         // base folded across an inner loop is read every iteration there.
         // A GEP base folded into addressing is read at EVERY folded access —
