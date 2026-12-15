@@ -23,13 +23,13 @@ use crate::backend::linker_common::shdr::{self, ShdrSpec};
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
 use crate::backend::elf::{
-    DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_GNU_HASH, DT_INIT_ARRAY, DT_INIT_ARRAYSZ,
-    DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ, DT_PREINIT_ARRAY,
-    DT_PREINIT_ARRAYSZ, DT_RELA, DT_RELAENT, DT_RELASZ, DT_STRSZ, DT_STRTAB, DT_SYMENT, DT_SYMTAB,
-    DT_FLAGS_1, DT_RELACOUNT, DT_VERNEED, DT_VERNEEDNUM, DT_VERSYM, DF_1_PIE,
-    EM_RISCV as EM_RISCV_ELF, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X,
-    PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE, PT_TLS, SHF_INFO_LINK,
-    SHT_NOTE, STT_FUNC, STT_GNU_IFUNC, STT_TLS,
+    DF_1_PIE, DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_FLAGS_1, DT_GNU_HASH, DT_INIT_ARRAY,
+    DT_INIT_ARRAYSZ, DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ,
+    DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_RELA, DT_RELACOUNT, DT_RELAENT, DT_RELASZ, DT_STRSZ,
+    DT_STRTAB, DT_SYMENT, DT_SYMTAB, DT_VERNEED, DT_VERNEEDNUM, DT_VERSYM,
+    EM_RISCV as EM_RISCV_ELF, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_RELRO,
+    PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE, PT_TLS, SHF_INFO_LINK, SHT_NOTE, STT_FUNC,
+    STT_GNU_IFUNC, STT_TLS,
 };
 
 const PT_GNU_EH_FRAME: u32 = 0x6474e550;
@@ -843,11 +843,7 @@ pub fn emit_executable(
                     absolute: false,
                     placeholder: false,
                 });
-            if should_define_linker_symbol(
-                entry,
-                placeholder,
-                shared_lib_syms.contains_key(name),
-            ) {
+            if should_define_linker_symbol(entry, placeholder, shared_lib_syms.contains_key(name)) {
                 entry.value = value;
                 entry.defined = true;
                 entry.binding = binding;
@@ -1054,22 +1050,14 @@ pub fn emit_executable(
                 got_symbol_entries.push((slot_addr, key.to_string(), 0));
                 0
             } else {
-                if is_pie
-                    && kind == GotKind::Addr
-                    && gs.defined
-                    && !gs.absolute
-                    && !gs.placeholder
-                {
+                if is_pie && kind == GotKind::Addr && gs.defined && !gs.absolute && !gs.placeholder {
                     relative_entries.push((slot_addr, gs.value));
                 }
                 gs.value
             }
         } else if let Some(&(oi, si, addend)) = local_got_sym_info.get(key) {
             let value = local_sym_vaddrs[oi][si].wrapping_add(addend as u64);
-            if is_pie
-                && kind == GotKind::Addr
-                && input_objs[oi].1.symbols[si].shndx != SHN_ABS
-            {
+            if is_pie && kind == GotKind::Addr && input_objs[oi].1.symbols[si].shndx != SHN_ABS {
                 relative_entries.push((slot_addr, value));
             }
             value
@@ -1143,12 +1131,11 @@ pub fn emit_executable(
         rela_dyn_data.extend_from_slice(&(addend as i64).to_le_bytes());
     }
     for (at, name, addend) in &reloc_result.symbol_entries {
-        let sym_idx = dynsym_names
-            .iter()
-            .position(|n| n == name)
-            .ok_or_else(|| format!("missing dynamic symbol for R_RISCV_64 relocation: '{name}'"))?
-            as u64
-            + 1;
+        let sym_idx =
+            dynsym_names.iter().position(|n| n == name).ok_or_else(|| {
+                format!("missing dynamic symbol for R_RISCV_64 relocation: '{name}'")
+            })? as u64
+                + 1;
         rela_dyn_data.extend_from_slice(&at.to_le_bytes());
         rela_dyn_data.extend_from_slice(&((sym_idx << 32) | R_RISCV_64_DYN).to_le_bytes());
         rela_dyn_data.extend_from_slice(&addend.to_le_bytes());

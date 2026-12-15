@@ -214,6 +214,7 @@ pub fn link_builtin(
         defsym_defs: &defsym_defs,
         shared_lib_syms: &shared_lib_syms,
         is_static,
+        is_pie,
         interpreter: interpreter.as_deref(),
         actual_needed_libs: &actual_needed_libs,
         rpath: rpath.as_ref(),
@@ -407,6 +408,7 @@ struct ExecLink<'a> {
     defsym_defs: &'a [(String, String)],
     shared_lib_syms: &'a input::SharedLibSyms,
     is_static: bool,
+    is_pie: bool,
     /// Interpreter payload, or `None` for --no-dynamic-linker.
     interpreter: Option<&'a [u8]>,
     actual_needed_libs: &'a [String],
@@ -439,6 +441,7 @@ fn link_objects(
         defsym_defs,
         shared_lib_syms,
         is_static,
+        is_pie,
         interpreter,
         actual_needed_libs,
         rpath,

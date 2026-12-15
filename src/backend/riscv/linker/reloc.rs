@@ -416,7 +416,7 @@ fn relocate_address64(
     value
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SharedAddressKind {
     Absolute,
     Relative,
@@ -427,11 +427,7 @@ enum SharedAddressKind {
 /// visibility is DEFAULT. Imports remain symbol relocations; weak references
 /// with no provider resolve to zero; SHN_ABS values never acquire the load
 /// bias. This differs from a shared object's preemption rules.
-fn executable_address_kind(
-    sym: &Symbol,
-    sym_idx: usize,
-    ctx: &RelocContext,
-) -> SharedAddressKind {
+fn executable_address_kind(sym: &Symbol, sym_idx: usize, ctx: &RelocContext) -> SharedAddressKind {
     let global = if !sym.name.is_empty() && !sym.is_local() {
         ctx.global_syms.get(sym.name.as_str())
     } else {
@@ -876,7 +872,14 @@ fn apply_one_reloc(
             }
         }
         R_RISCV_RVC_LUI => {
-            reject_pie_absolute_reloc("R_RISCV_RVC_LUI", sym, sym_idx, obj_name, ctx, is_allocated)?;
+            reject_pie_absolute_reloc(
+                "R_RISCV_RVC_LUI",
+                sym,
+                sym_idx,
+                obj_name,
+                ctx,
+                is_allocated,
+            )?;
             let field = off
                 .checked_add(2)
                 .and_then(|end| data.get_mut(off..end))

@@ -240,10 +240,8 @@ pub(super) fn emit_dynamic_executable(
         .iter()
         .any(|s| s.name == ".fini_array" && s.mem_size > 0);
     // fixed entries + DT_FLAGS + DT_FLAGS_1 + NULL, [DT_RUNPATH]
-    let mut dyn_count = needed_sonames.len() as u64
-        + 16
-        + u64::from(rpath.is_some())
-        + u64::from(is_pie); // DT_RELACOUNT
+    let mut dyn_count =
+        needed_sonames.len() as u64 + 16 + u64::from(rpath.is_some()) + u64::from(is_pie); // DT_RELACOUNT
     if has_init_array {
         dyn_count += 2;
     }
