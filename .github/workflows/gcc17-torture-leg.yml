@@ -81,14 +81,14 @@ jobs:
       LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
       - name: Compute weekly apt cache epoch
         id: apt-epoch
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - name: Cache GCC package downloads
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/lccc-apt
           key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -98,7 +98,7 @@ jobs:
         id: toolchain-key
         run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
       - name: Cache provisioned oracle toolchain
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/lccc-toolchain
           key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -113,7 +113,7 @@ jobs:
       # `gcc-16`/`g++-16` -- `gcc` keeps meaning the provisioned multilib driver
       # that `-m32` eligibility probes need.
       - name: Cache the GCC 16.2 oracle
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/lccc/gcc-oracle
           key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -122,7 +122,7 @@ jobs:
       - name: Verify GCC 16.2 and i686 multilib
         run: bash scripts/ci_verify_oracles.sh --gcc-version 16.2
       - name: Download compiler artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: lccc-fast-binaries-${{ github.sha }}
           path: target/fastbuild
@@ -197,7 +197,7 @@ jobs:
         run: echo '::warning title=Filtered corpus::Filtered dispatch is advisory and does not run the whole-corpus ratchet.'
       - name: Publish machine-readable reports and failures
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gcc17-torture-${{ inputs.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/gcc17-torture/${{ inputs.arch }}
