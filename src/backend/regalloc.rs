@@ -4533,22 +4533,38 @@ fn bump_folded_index_priority(
         // values for no gain, regressing expat_xml_scan moves 16→18
         // (+12.5%, tolerance 5%). Scan every instruction that defines this
         // value and skip if any def falls inside a loop extent.
-        let def_in_loop = func.blocks.iter().enumerate().any(|(bi, block)| {
+        //
+        // Also skip when the def is a Copy instruction: a Copy dest is a
+        // pure materialization of another value (the COPY_INDEX_FOLD path
+        // keys folded-index entries on Copy dests). Homing a Copy dest
+        // displaces the real value's register for no benefit — the Copy
+        // is just a copy. The real value, if it needs a home, gets its
+        // own boost through its own def chain.
+        let def_in_loop_or_copy = func.blocks.iter().enumerate().any(|(bi, block)| {
             let bs = liveness.block_starts[bi];
             let be = liveness.block_ends[bi];
             let in_loop = liveness
                 .loop_extents
                 .iter()
                 .any(|&(hs, le)| bs >= hs && be <= le);
-            if !in_loop {
-                return false;
-            }
             block
                 .instructions
                 .iter()
-                .any(|inst| inst.dest().is_some_and(|d| d.0 == range.value_id))
+                .any(|inst| {
+                    let is_def = inst
+                        .dest()
+                        .is_some_and(|d| d.0 == range.value_id);
+                    if !is_def {
+                        return false;
+                    }
+                    // Skip if the def is inside a loop, or is a Copy.
+                    if in_loop {
+                        return true;
+                    }
+                    matches!(inst, Instruction::Copy { .. })
+                })
         });
-        if def_in_loop {
+        if def_in_loop_or_copy {
             continue;
         }
         // The folded Load/Store reads the index outside the visible IR use
