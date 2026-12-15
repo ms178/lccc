@@ -9425,11 +9425,17 @@ def _positional_shared_operands_test(args, oracles):
                 continue
             env = {"LD_LIBRARY_PATH": td}
             shim = "-B" + _shim_for(td, lccc_ld)
+            # This differential is about positional symbol ordering, not
+            # PIE. Force ET_EXEC for the AArch64/RISC-V cross drivers, whose
+            # linker entry points reject PIE on this PR base and whose specs
+            # may request it by default.
+            exec_mode = ["-no-pie"] if tag in {"aarch64", "riscv64"} else []
 
             def outcome(linker, inputs, out):
-                linked = sh([*linker, *inputs, "-o", out], cwd=td)
+                linked = sh([*linker, *exec_mode, *inputs, "-o", out], cwd=td)
                 if linked.returncode:
-                    return ("link failed",)
+                    stderr = linked.stderr.decode(errors="replace").strip()
+                    return ("link failed", linked.returncode, stderr[:300])
                 ran = sh([*runner, os.path.join(td, out)], cwd=td, env=env)
                 dynamic = sh(["readelf", "-d", out], cwd=td).stdout.decode(errors="replace")
                 # The recorded string, not just the library: GNU ld records
