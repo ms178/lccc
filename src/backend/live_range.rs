@@ -2704,17 +2704,8 @@ impl LinearScanAllocator {
                             })
                             .map(|(i, _)| i);
                         if let Some(ei) = evict_idx {
-                            // Only evict when the occupant's remaining spill
-                            // cost is negligible (about to die) — then the
-                            // eviction is nearly free and the copy move
-                            // saved is a clear win. Evicting a value with
-                            // remaining uses costs a spill/reload (2+ insns)
-                            // that exceeds the 1-insn copy move saved.
-                            let occupant_cost = self.active[ei]
-                                .range
-                                .spill_cost_at(range.start);
                             let occupant_priority = self.active[ei].range.priority;
-                            if occupant_cost == 0 && occupant_priority < range.priority {
+                            if occupant_priority < range.priority {
                                 if self.try_evict(ei, range.clone()) {
                                     return;
                                 }
