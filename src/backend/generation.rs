@@ -2261,7 +2261,7 @@ fn compute_block_loop_depth(func: &IrFunction) -> Vec<u32> {
                         // Back edge: succ is currently on the DFS stack.
                         back_edges.push((node, succ));
                     }
-                    2 => {}
+                    _ => {}
                 }
             }
         }
