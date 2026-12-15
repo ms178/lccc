@@ -7795,7 +7795,22 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         // The full offset chain (Cast/Shl/… feeding the GEP offsets) and the
         // union of every GEP-offset base. The chain is dead when ALL bases
         // are homed.
-        let offset_chain_values = collect_offset_chain_values(func, &gep_offset_bases);
+        //
+        // HAZARD REFINEMENT DISABLED: clearing %edx/%ecx hazards for the
+        // offset chain when all GEP-offset bases are homed changes the RA's
+        // hazard analysis and regresses code-size on workloads where a
+        // global array base (e.g. expat_xml_data in expat_xml_scan's
+        // corpus-fill loop) receives a register home, clearing hazards that
+        // should block a scratch placement — expat_xml_scan moves 16→18
+        // (+12.5%, tolerance 5%). The SIB-fold win is already captured by
+        // the GEP-base priority boost (gated on loop-invariant definitions).
+        // Do NOT re-enable without comprehensive codegen-quality validation.
+        const OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED: bool = false;
+        let offset_chain_values = if OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED {
+            collect_offset_chain_values(func, &gep_offset_bases)
+        } else {
+            FxHashSet::default()
+        };
         let mut all_chain_bases: FxHashSet<u32> = FxHashSet::default();
         for bases in gep_offset_bases.values() {
             for &b in bases {
