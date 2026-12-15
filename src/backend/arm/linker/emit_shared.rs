@@ -4,7 +4,7 @@
 //! for external function calls, and a `.dynamic` section for the dynamic linker.
 
 use crate::backend::elf::{STB_LOCAL, STV_DEFAULT};
-use crate::common::fx_hash::FxHashMap;
+use crate::common::fx_hash::{FxHashMap, FxHashSet};
 
 use super::elf::*;
 use super::reloc::{
@@ -21,6 +21,16 @@ use super::{debug, reloc};
 use crate::backend::linker_common;
 use crate::backend::linker_common::shdr;
 use linker_common::{DynStrTab, OutputSection};
+
+/// Append a dynamic symbol name only on its first encounter while retaining
+/// first-seen order for the emitted `.dynsym` table.
+fn push_dyn_sym_name(names: &mut Vec<String>, seen: &mut FxHashSet<String>, name: String) {
+    if seen.contains(name.as_str()) {
+        return;
+    }
+    seen.insert(name.clone());
+    names.push(name);
+}
 
 /// Emit a shared library (.so) ELF file for AArch64.
 pub(super) fn emit_shared_library(
@@ -63,8 +73,11 @@ pub(super) fn emit_shared_library(
         dynstr.add(path);
     }
 
-    // Export all defined global symbols
+    // Export all defined global symbols. `dyn_sym_names` remains the source of
+    // deterministic .dynsym ordering; the owned set avoids repeated linear
+    // scans as imports and references are appended.
     let mut dyn_sym_names: Vec<String> = Vec::new();
+    let mut dyn_sym_set: FxHashSet<String> = FxHashSet::default();
     let mut exported: Vec<String> = globals
         .iter()
         .filter(|(_, g)| {
@@ -84,18 +97,19 @@ pub(super) fn emit_shared_library(
         .collect();
     exported.sort();
     for name in exported {
-        if !dyn_sym_names.contains(&name) {
-            dyn_sym_names.push(name);
-        }
+        push_dyn_sym_name(&mut dyn_sym_names, &mut dyn_sym_set, name);
     }
     for (name, gsym) in globals.iter() {
-        if gsym.is_dynamic && !dyn_sym_names.contains(name) {
-            dyn_sym_names.push(name.clone());
+        if gsym.is_dynamic {
+            push_dyn_sym_name(&mut dyn_sym_names, &mut dyn_sym_set, name.clone());
         }
     }
 
-    // Collect PLT symbols: external functions referenced by CALL26/JUMP26
+    // Collect PLT symbols: external functions referenced by CALL26/JUMP26.
+    // Keep the ordered vector for dynsym layout and borrow input names only
+    // for membership checks.
     let mut so_plt_names: Vec<String> = Vec::new();
+    let mut so_plt_set: FxHashSet<&str> = FxHashSet::default();
     for obj in objects.iter() {
         for sec_relas in &obj.relocations {
             for rela in sec_relas {
@@ -114,7 +128,7 @@ pub(super) fn emit_shared_library(
                         } else {
                             sym.is_undefined() && !sym.is_local()
                         };
-                        if needs_plt && !so_plt_names.contains(&sym.name.to_string()) {
+                        if needs_plt && so_plt_set.insert(sym.name.as_str()) {
                             so_plt_names.push(sym.name.to_string());
                         }
                     }
@@ -125,9 +139,7 @@ pub(super) fn emit_shared_library(
     }
     // Add PLT symbols to dyn_sym_names if not already present
     for name in &so_plt_names {
-        if !dyn_sym_names.contains(name) {
-            dyn_sym_names.push(name.clone());
-        }
+        push_dyn_sym_name(&mut dyn_sym_names, &mut dyn_sym_set, name.clone());
     }
     // Assign PLT indices
     for (i, name) in so_plt_names.iter().enumerate() {
@@ -163,8 +175,12 @@ pub(super) fn emit_shared_library(
                         } else {
                             sym.is_undefined() && !sym.is_local()
                         };
-                        if sym_needs_got && !dyn_sym_names.contains(&sym.name.to_string()) {
-                            dyn_sym_names.push(sym.name.to_string());
+                        if sym_needs_got {
+                            push_dyn_sym_name(
+                                &mut dyn_sym_names,
+                                &mut dyn_sym_set,
+                                sym.name.to_string(),
+                            );
                         }
                     }
                     R_AARCH64_ABS64 if !sym.is_local() => {
@@ -176,9 +192,12 @@ pub(super) fn emit_shared_library(
                             && globals
                                 .get(sym.name.as_str())
                                 .is_some_and(|g| imported_abs64(g) && g.visibility == STV_DEFAULT)
-                            && !dyn_sym_names.iter().any(|n| n == sym.name.as_str())
                         {
-                            dyn_sym_names.push(sym.name.to_string());
+                            push_dyn_sym_name(
+                                &mut dyn_sym_names,
+                                &mut dyn_sym_set,
+                                sym.name.to_string(),
+                            );
                         }
                     }
                     // A TLS variable of another module.
@@ -188,8 +207,12 @@ pub(super) fn emit_shared_library(
                             .map_or(sym.is_undefined(), |g| {
                                 g.is_dynamic || g.defined_in.is_none()
                             });
-                        if undefined && !dyn_sym_names.contains(&sym.name.to_string()) {
-                            dyn_sym_names.push(sym.name.to_string());
+                        if undefined {
+                            push_dyn_sym_name(
+                                &mut dyn_sym_names,
+                                &mut dyn_sym_set,
+                                sym.name.to_string(),
+                            );
                         }
                     }
                     _ => {}
@@ -197,6 +220,8 @@ pub(super) fn emit_shared_library(
             }
         }
     }
+
+    drop(dyn_sym_set);
 
     // Reorder dyn_sym_names: undefined/import symbols first, then defined/export symbols.
     // The .gnu.hash table only covers defined symbols (those after symoffset).
@@ -254,6 +279,14 @@ pub(super) fn emit_shared_library(
         &mut hashed_sym_hashes,
         gnu_hash_nbuckets,
     );
+    // This is the final dynsym order (including the GNU-hash permutation).
+    // Borrow the stable names to avoid a linear `.position()` for each
+    // relocation's symbol index below.
+    let dyn_sym_indices: FxHashMap<&str, u64> = dyn_sym_names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index as u64 + 1))
+        .collect();
 
     let mut gnu_hash_buckets = vec![0u32; gnu_hash_nbuckets as usize];
     let mut gnu_hash_chains = vec![0u32; num_hashed];
@@ -497,7 +530,7 @@ pub(super) fn emit_shared_library(
     // This must be done before layout to correctly reserve .rela.dyn space.
     {
         let mut got_pre_count: usize = 0;
-        let mut got_pre_names: Vec<String> = Vec::new();
+        let mut got_pre_names: FxHashSet<&str> = FxHashSet::default();
         for obj in objects.iter() {
             for sec_relas in &obj.relocations {
                 for rela in sec_relas {
@@ -525,8 +558,7 @@ pub(super) fn emit_shared_library(
                         }
                         _ => false,
                     };
-                    if needs_got && !got_pre_names.contains(&sym_name.to_string()) {
-                        got_pre_names.push(sym_name.to_string());
+                    if needs_got && got_pre_names.insert(sym_name.as_str()) {
                         got_pre_count += 1;
                     }
                 }
@@ -562,6 +594,7 @@ pub(super) fn emit_shared_library(
     let got_offset = offset;
     let got_addr = base_addr + offset;
     let mut got_needed: Vec<String> = Vec::new();
+    let mut got_needed_set: FxHashSet<&str> = FxHashSet::default();
     for obj in objects.iter() {
         for sec_relas in &obj.relocations {
             for rela in sec_relas {
@@ -580,7 +613,7 @@ pub(super) fn emit_shared_library(
                 }
                 match rela.rela_type {
                     R_AARCH64_ADR_GOT_PAGE | R_AARCH64_LD64_GOT_LO12_NC => {
-                        if !got_needed.contains(&sym.name.to_string()) {
+                        if got_needed_set.insert(sym.name.as_str()) {
                             got_needed.push(sym.name.to_string());
                         }
                     }
@@ -597,7 +630,7 @@ pub(super) fn emit_shared_library(
                         } else {
                             sym.is_undefined() && !sym.is_local()
                         };
-                        if sym_needs_got && !got_needed.contains(&sym.name.to_string()) {
+                        if sym_needs_got && got_needed_set.insert(sym.name.as_str()) {
                             got_needed.push(sym.name.to_string());
                         }
                     }
@@ -1060,7 +1093,7 @@ pub(super) fn emit_shared_library(
                     None => gsym.info >> 4,
                 };
                 let orig_type = gsym.info & 0xf;
-                let stype = if so_plt_names.contains(name) {
+                let stype = if so_plt_set.contains(name.as_str()) {
                     STT_FUNC
                 } else if orig_type != 0 {
                     orig_type
@@ -1076,7 +1109,7 @@ pub(super) fn emit_shared_library(
                 w64(&mut out, ds + 16, 0);
             }
         } else {
-            let stype = if so_plt_names.contains(name) {
+            let stype = if so_plt_set.contains(name.as_str()) {
                 STT_FUNC
             } else {
                 0u8 /* STT_NOTYPE */
@@ -1138,20 +1171,12 @@ pub(super) fn emit_shared_library(
                 rela_dyn_entries.push((gea, R_AARCH64_RELATIVE_DYN, gsym.value));
             } else {
                 // Dynamic/undefined symbol: emit GLOB_DAT with the dynsym index
-                let si = dyn_sym_names
-                    .iter()
-                    .position(|n| n == name)
-                    .map(|p| p + 1)
-                    .unwrap_or(0) as u64;
+                let si = dyn_sym_indices.get(name.as_str()).copied().unwrap_or(0);
                 rela_dyn_entries.push((gea, (si << 32) | R_AARCH64_GLOB_DAT_DYN, 0));
             }
         } else {
             // Symbol not in globals - try to find in dynsym for GLOB_DAT
-            let si = dyn_sym_names
-                .iter()
-                .position(|n| n == name)
-                .map(|p| p + 1)
-                .unwrap_or(0) as u64;
+            let si = dyn_sym_indices.get(name.as_str()).copied().unwrap_or(0);
             if si != 0 {
                 rela_dyn_entries.push((gea, (si << 32) | R_AARCH64_GLOB_DAT_DYN, 0));
             }
@@ -1172,10 +1197,9 @@ pub(super) fn emit_shared_library(
             .wrapping_sub(tls_addr)
         };
         let si = if slot.preemptible {
-            dyn_sym_names
-                .iter()
-                .position(|n| n == sym.name.as_str())
-                .map(|p| p as u64 + 1)
+            dyn_sym_indices
+                .get(sym.name.as_str())
+                .copied()
                 .ok_or_else(|| format!("missing dynamic symbol for AArch64 TLS '{}'", sym.name))?
                 << 32
         } else {
@@ -1249,16 +1273,16 @@ pub(super) fn emit_shared_library(
                             .filter(|g| !sym.is_local() && imported_abs64(g));
                         if let Some(g) = import {
                             if g.visibility == STV_DEFAULT {
-                                let idx = dyn_sym_names
-                                    .iter()
-                                    .position(|name| name == sym.name.as_str())
+                                let sym_index = dyn_sym_indices
+                                    .get(sym.name.as_str())
+                                    .copied()
                                     .ok_or_else(|| {
                                         format!(
                                             "missing dynamic symbol for ABS64 import '{}'",
                                             sym.name
                                         )
                                     })?;
-                                let info = (((idx + 1) as u64) << 32) | u64::from(R_AARCH64_ABS64);
+                                let info = (sym_index << 32) | u64::from(R_AARCH64_ABS64);
                                 w64(&mut out, fp, 0);
                                 rela_dyn_entries.push((p, info, a as u64));
                             } else if g.info >> 4 == STB_WEAK {
@@ -1641,12 +1665,8 @@ pub(super) fn emit_shared_library(
         let mut rp = so_rela_plt_offset as usize;
         for (i, name) in so_plt_names.iter().enumerate() {
             let gea = so_got_plt_addr + 24 + i as u64 * 8;
-            // Find the dynsym index for this symbol
-            let si = dyn_sym_names
-                .iter()
-                .position(|n| n == name)
-                .map(|p| p + 1)
-                .unwrap_or(0) as u64;
+            // Find the dynsym index for this symbol.
+            let si = dyn_sym_indices.get(name.as_str()).copied().unwrap_or(0);
             w64(&mut out, rp, gea);
             w64(&mut out, rp + 8, (si << 32) | R_AARCH64_JUMP_SLOT);
             w64(&mut out, rp + 16, 0);
@@ -1790,4 +1810,20 @@ pub(super) fn emit_shared_library(
         let _ = std::fs::set_permissions(output_path, std::fs::Permissions::from_mode(0o755));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_dyn_sym_name;
+    use crate::common::fx_hash::FxHashSet;
+
+    #[test]
+    fn dynsym_name_membership_keeps_first_seen_order() {
+        let mut names = Vec::new();
+        let mut seen = FxHashSet::default();
+        for name in ["first", "second", "first", "third", "second"] {
+            push_dyn_sym_name(&mut names, &mut seen, name.to_owned());
+        }
+        assert_eq!(names, ["first", "second", "third"]);
+    }
 }

@@ -106,7 +106,9 @@ pub fn emit_shared_library(
     // object jumped to address 0.
     let mut plt_symbols: Vec<String> = Vec::new();
     {
-        let mut plt_set: FxHashSet<String> = FxHashSet::default();
+        // Borrow names from the immutable input objects for deduplication;
+        // only the ordered vector owns a copy needed by emission.
+        let mut plt_set: FxHashSet<&str> = FxHashSet::default();
         for (_, obj) in input_objs.iter() {
             for relocs in &obj.relocations {
                 for reloc in relocs {
@@ -118,9 +120,8 @@ pub fn emit_shared_library(
                                 // local zero, not an import. It has no dynsym
                                 // entry and must never produce JUMP_SLOT(0).
                                 if needs_shared_plt(gsym, symbolic)
-                                    && !plt_set.contains(sym.name.as_str())
+                                    && plt_set.insert(sym.name.as_str())
                                 {
-                                    plt_set.insert(sym.name.to_string());
                                     plt_symbols.push(sym.name.to_string());
                                 }
                             }
@@ -301,6 +302,9 @@ pub fn emit_shared_library(
     for name in exported {
         dyn_sym_names.push(name);
     }
+    // `global_syms` is keyed by name, so this undefined pass is disjoint from
+    // the defined exports above and already unique; avoid rescanning the
+    // growing dynsym vector for every import.
     for (name, gsym) in global_syms.iter() {
         if !gsym.defined {
             if gsym.visibility != STV_DEFAULT {
@@ -312,9 +316,7 @@ pub fn emit_shared_library(
                     name
                 ));
             }
-            if !dyn_sym_names.contains(name) {
-                dyn_sym_names.push(name.clone());
-            }
+            dyn_sym_names.push(name.clone());
         }
     }
 
@@ -366,6 +368,13 @@ pub fn emit_shared_library(
         &mut hashed_sym_hashes,
         gnu_hash_nbuckets,
     );
+    // The counting sort above establishes the final dynsym order. Borrow its
+    // names into an index table so each dynamic relocation resolves in O(1).
+    let dyn_sym_indices: FxHashMap<&str, u64> = dyn_sym_names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index as u64 + 1))
+        .collect();
 
     let mut gnu_hash_buckets = vec![0u32; gnu_hash_nbuckets as usize];
     let mut gnu_hash_chains = vec![0u32; num_hashed];
@@ -1189,16 +1198,15 @@ pub fn emit_shared_library(
             }
         }
         for (rel_offset, sym_name, addend) in &glob_dat_entries {
-            let si = dyn_sym_names
-                .iter()
-                .position(|n| n == sym_name)
-                .map(|j| j + 1)
+            let si = dyn_sym_indices
+                .get(sym_name.as_str())
+                .copied()
                 .ok_or_else(|| {
                     format!(
                         "missing dynamic symbol for RISC-V relocation: '{}'",
                         sym_name
                     )
-                })? as u64;
+                })?;
             if rd + 24 <= elf.len() {
                 elf[rd..rd + 8].copy_from_slice(&rel_offset.to_le_bytes());
                 elf[rd + 8..rd + 16]
@@ -1209,10 +1217,9 @@ pub fn emit_shared_library(
         }
         for (rel_offset, sym_name, r_type, addend) in &tls_dyn_entries {
             let si = match sym_name {
-                Some(n) => dyn_sym_names
-                    .iter()
-                    .position(|d| d == n)
-                    .map(|j| j as u64 + 1)
+                Some(n) => dyn_sym_indices
+                    .get(n.as_str())
+                    .copied()
                     .ok_or_else(|| format!("missing dynamic symbol for RISC-V TLS slot: '{n}'"))?,
                 None => 0,
             };
@@ -1230,12 +1237,10 @@ pub fn emit_shared_library(
         let mut rp = rela_plt_offset as usize;
         for (i, name) in plt_symbols.iter().enumerate() {
             let got_entry_addr = got_plt_vaddr + (2 + i) as u64 * 8;
-            let si = dyn_sym_names
-                .iter()
-                .position(|n| n == name)
-                .map(|j| j + 1)
-                .ok_or_else(|| format!("missing dynamic RISC-V PLT symbol '{}'", name))?
-                as u64;
+            let si = dyn_sym_indices
+                .get(name.as_str())
+                .copied()
+                .ok_or_else(|| format!("missing dynamic RISC-V PLT symbol '{}'", name))?;
             let r_info = (si << 32) | R_RISCV_JUMP_SLOT;
             if rp + 24 <= elf.len() {
                 elf[rp..rp + 8].copy_from_slice(&got_entry_addr.to_le_bytes());

@@ -42,6 +42,12 @@ pub fn link_builtin(
 ) -> Result<(), String> {
     // Parse user arguments using shared infrastructure
     let parsed_args = linker_common::parse_linker_args(user_args);
+    if parsed_args.is_pie {
+        return Err(
+            "-pie is unsupported for RISC-V executables: this linker emits fixed-address ET_EXEC output"
+                .to_owned(),
+        );
+    }
     parsed_args.require_gc_report_support(false, "RISC-V")?;
     parsed_args.validate_common_options()?;
     parsed_args.warn_unimplemented_keyword_options(0x1000)?;
@@ -938,4 +944,19 @@ fn report_common_warnings(
         common.add_object(obj);
     }
     linker_common::warn_common::report_common_warnings(&common.into_warnings(), fatal_warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_builtin;
+
+    #[test]
+    fn pie_is_rejected_instead_of_emitting_fixed_address_exec() {
+        let args = ["-pie".to_owned()];
+        let error = link_builtin(&[], &[], "unused-output", &args, &[], &[], &[], &[])
+            .expect_err("RISC-V PIE output is not implemented");
+        assert!(error.contains("-pie"));
+        assert!(error.contains("RISC-V"));
+        assert!(error.contains("fixed-address ET_EXEC"));
+    }
 }
