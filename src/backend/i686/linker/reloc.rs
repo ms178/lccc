@@ -16,7 +16,7 @@ use super::types::*;
 /// Context for relocation application, containing all addresses needed
 /// to resolve relocations.
 pub(super) struct RelocContext<'a> {
-    pub global_symbols: &'a FxHashMap<String, LinkerSymbol>,
+    pub global_symbols: &'a GlobalSymbols,
     pub output_sections: &'a mut Vec<OutputSection>,
     pub section_map: &'a SectionMap,
     pub got_base: u32,

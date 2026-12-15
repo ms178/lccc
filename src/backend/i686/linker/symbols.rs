@@ -20,7 +20,7 @@ pub(super) fn import_shared_commons(inputs: &mut [InputObject], imports: &FxHash
         return;
     }
     for sym in inputs.iter_mut().flat_map(|obj| &mut obj.symbols) {
-        if sym.section_index == SHN_COMMON && imports.contains(&sym.name) {
+        if sym.section_index == SHN_COMMON && imports.contains(sym.name.as_str()) {
             sym.section_index = SHN_UNDEF;
             sym.value = 0;
         }
@@ -90,8 +90,8 @@ pub(super) fn resolve_symbols(
     allow_multiple_definition: bool,
     output_sections: &mut Vec<OutputSection>,
     section_name_to_idx: &mut FxHashMap<String, usize>,
-) -> Result<FxHashMap<String, LinkerSymbol>, String> {
-    let mut global_symbols: FxHashMap<String, LinkerSymbol> = FxHashMap::default();
+) -> Result<GlobalSymbols, String> {
+    let mut global_symbols: GlobalSymbols = FxHashMap::default();
     let mut commons = Vec::new();
     let mut have_unmapped = false;
 
@@ -267,7 +267,7 @@ fn resolve_comdat_references(
     obj: &InputObject,
     section_map: &SectionMap,
     discarded: &FxHashSet<(usize, usize)>,
-    globals: &mut FxHashMap<String, LinkerSymbol>,
+    globals: &mut GlobalSymbols,
     dynlib_syms: &super::input::DynlibSyms,
 ) -> Result<FxHashSet<usize>, String> {
     let mut discarded_only = FxHashSet::default();
@@ -329,7 +329,7 @@ fn resolve_comdat_references(
 
 fn register_reference(
     sym: &InputSymbol,
-    globals: &mut FxHashMap<String, LinkerSymbol>,
+    globals: &mut GlobalSymbols,
     dynlib_syms: &super::input::DynlibSyms,
 ) {
     if let Some(existing) = globals.get_mut(sym.name.as_str()) {
@@ -393,7 +393,7 @@ fn allocate_common_symbols(
     commons: &[&str],
     output_sections: &mut Vec<OutputSection>,
     section_name_to_idx: &mut FxHashMap<String, usize>,
-    globals: &mut FxHashMap<String, LinkerSymbol>,
+    globals: &mut GlobalSymbols,
 ) -> Result<(), String> {
     if commons.is_empty() {
         return Ok(());
@@ -460,7 +460,7 @@ fn allocate_common_symbols(
 pub(super) fn mark_plt_got_needs(
     inputs: &[InputObject],
     discarded: &FxHashSet<(usize, usize)>,
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
 ) -> Vec<(usize, usize)> {
     let mut local_got: Vec<(usize, usize)> = Vec::new();
     let mut local_seen: FxHashSet<(usize, usize)> = FxHashSet::default();
@@ -611,10 +611,8 @@ fn is_branch_rel32(sec: &InputSection, offset: u32) -> bool {
         || (off >= 2 && sec.data[off - 2] == 0x0f && (0x80..=0x8f).contains(&op))
 }
 
-pub(super) fn check_undefined_symbols(
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
-) -> Result<(), String> {
-    let truly_undefined: Vec<&String> = global_symbols
+pub(super) fn check_undefined_symbols(global_symbols: &GlobalSymbols) -> Result<(), String> {
+    let truly_undefined: Vec<&SymStr> = global_symbols
         .iter()
         .filter(|(n, s)| {
             !s.is_defined
@@ -643,7 +641,7 @@ pub(super) fn check_undefined_symbols(
 // ══════════════════════════════════════════════════════════════════════════════
 
 pub(super) fn build_plt_got_lists(
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
 ) -> (Vec<String>, Vec<String>, Vec<String>, usize, usize) {
     let mut plt_symbols: Vec<String> = Vec::new();
     let mut got_dyn_symbols: Vec<String> = Vec::new();
@@ -655,13 +653,13 @@ pub(super) fn build_plt_got_lists(
     // start -- a lazy `.got.plt` slot holds `PLT+6` until the first call.
     for (name, sym) in global_symbols.iter() {
         if sym.needs_plt {
-            plt_symbols.push(name.clone());
+            plt_symbols.push(name.to_string());
         }
         if sym.needs_got {
             if sym.is_dynamic {
-                got_dyn_symbols.push(name.clone());
+                got_dyn_symbols.push(name.to_string());
             } else {
-                got_local_symbols.push(name.clone());
+                got_local_symbols.push(name.to_string());
             }
         }
     }
@@ -670,20 +668,20 @@ pub(super) fn build_plt_got_lists(
     got_local_symbols.sort();
 
     for (i, name) in plt_symbols.iter().enumerate() {
-        if let Some(sym) = global_symbols.get_mut(name) {
+        if let Some(sym) = global_symbols.get_mut(name.as_str()) {
             sym.plt_index = i;
             sym.got_index = i;
         }
     }
     // Dynamic GOT symbols come first (they need .dynsym entries + GLOB_DAT)
     for (i, name) in got_dyn_symbols.iter().enumerate() {
-        if let Some(sym) = global_symbols.get_mut(name) {
+        if let Some(sym) = global_symbols.get_mut(name.as_str()) {
             sym.got_index = plt_symbols.len() + i;
         }
     }
     // Local GOT symbols come after (filled at link time, no .dynsym needed)
     for (i, name) in got_local_symbols.iter().enumerate() {
-        if let Some(sym) = global_symbols.get_mut(name) {
+        if let Some(sym) = global_symbols.get_mut(name.as_str()) {
             sym.got_index = plt_symbols.len() + got_dyn_symbols.len() + i;
         }
     }
@@ -705,13 +703,11 @@ pub(super) fn build_plt_got_lists(
 /// applied by ld.so); a dynamic executable calling the resolver directly
 /// returned the implementation's address instead of calling it.  A
 /// shared-library IFUNC is the library's business (`is_dynamic`).
-pub(super) fn collect_ifunc_symbols(
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
-) -> Vec<String> {
+pub(super) fn collect_ifunc_symbols(global_symbols: &GlobalSymbols) -> Vec<String> {
     let mut ifunc_symbols: Vec<String> = global_symbols
         .iter()
         .filter(|(_, s)| s.is_defined && !s.is_dynamic && s.sym_type == STT_GNU_IFUNC)
-        .map(|(n, _)| n.clone())
+        .map(|(n, _)| n.to_string())
         .collect();
     ifunc_symbols.sort();
     ifunc_symbols
@@ -749,7 +745,7 @@ mod tests {
         inputs: &[InputObject],
         section_map: &SectionMap,
         libs: &DynlibSyms,
-    ) -> Result<FxHashMap<String, LinkerSymbol>, String> {
+    ) -> Result<GlobalSymbols, String> {
         resolve_symbols(
             inputs,
             section_map,
@@ -763,7 +759,7 @@ mod tests {
 
     fn sym(name: &str, value: u32, shndx: u16) -> InputSymbol {
         InputSymbol {
-            name: name.to_string(),
+            name: SymStr::new(name),
             value,
             size: 0,
             binding: STB_GLOBAL,

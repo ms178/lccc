@@ -61,7 +61,7 @@ use crate::backend::linker_common::shdr::emitted_hdr;
 /// Identity of a relocation target: named global, or an object-local symbol.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SymKey {
-    Global(String),
+    Global(SymStr),
     Local(usize, usize),
 }
 
@@ -69,7 +69,7 @@ enum SymKey {
 #[derive(Clone, Debug)]
 struct Target {
     key: SymKey,
-    name: String,
+    name: SymStr,
     /// Resolved at link time (see the module documentation).
     local: bool,
     /// Defined in this image (a section it lives in was kept, or ABS).
@@ -306,7 +306,7 @@ fn classify(
     obj_idx: usize,
     sym_idx: usize,
     sym: &InputSymbol,
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     section_map: &SectionMap,
     sections: &FxHashMap<String, usize>,
     opts: &LinkOptions,
@@ -366,7 +366,7 @@ fn classify(
 fn symbol_value(
     obj_idx: usize,
     sym: &InputSymbol,
-    global_symbols: &FxHashMap<String, LinkerSymbol>,
+    global_symbols: &GlobalSymbols,
     section_map: &SectionMap,
     output_sections: &[OutputSection],
 ) -> u32 {
@@ -409,9 +409,9 @@ fn write32(data: &mut [u8], off: usize, v: u32) -> Result<(), String> {
 }
 
 fn build_shared_verneed_32(
-    imports: &[String],
-    import_set: &FxHashSet<String>,
-    dynsym_names: &[String],
+    imports: &[SymStr],
+    import_set: &FxHashSet<SymStr>,
+    dynsym_names: &[SymStr],
     needed_sonames: &[String],
     dynlib_syms: &super::input::DynlibSyms,
     dynstr: &mut DynStrTab,
@@ -435,7 +435,7 @@ fn build_shared_verneed_32(
     let mut versym_data: Vec<u8> = Vec::with_capacity((dynsym_names.len() + 1) * 2);
     versym_data.extend_from_slice(&0u16.to_le_bytes());
     for name in dynsym_names {
-        let idx = if import_set.contains(name) {
+        let idx = if import_set.contains(name.as_str()) {
             match dynlib_syms.get(name.as_str()) {
                 Some(d) => verneed_plan.index_of(&d.lib, d.version.as_deref()),
                 None => linker_common::symver::VER_NDX_GLOBAL,
@@ -452,7 +452,7 @@ fn build_shared_verneed_32(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_shared_library_32(
     inputs: &[InputObject],
-    global_symbols: &mut FxHashMap<String, LinkerSymbol>,
+    global_symbols: &mut GlobalSymbols,
     output_sections: &mut Vec<OutputSection>,
     section_name_to_idx: &FxHashMap<String, usize>,
     section_map: &SectionMap,
@@ -471,8 +471,8 @@ pub(super) fn emit_shared_library_32(
     let sections = section_name_to_idx;
 
     // ── Pass 1: classify every relocation ────────────────────────────────
-    let mut plt_names: Vec<String> = Vec::new();
-    let mut plt_set: FxHashSet<String> = FxHashSet::default();
+    let mut plt_names: Vec<SymStr> = Vec::new();
+    let mut plt_set: FxHashSet<SymStr> = FxHashSet::default();
     let mut got_slots: Vec<(SymKey, GotKind)> = Vec::new();
     let mut got_set: FxHashSet<(SymKey, GotKind)> = FxHashSet::default();
     let mut slot_target: FxHashMap<(SymKey, GotKind), Target> = FxHashMap::default();
@@ -484,8 +484,8 @@ pub(super) fn emit_shared_library_32(
     // names it); `Some` means the image needs DT_TEXTREL.
     let mut textrel_site: Option<String> = None;
     let mut static_tls = false;
-    let mut imports: Vec<String> = Vec::new();
-    let mut import_set: FxHashSet<String> = FxHashSet::default();
+    let mut imports: Vec<SymStr> = Vec::new();
+    let mut import_set: FxHashSet<SymStr> = FxHashSet::default();
     let mut errors: Vec<String> = Vec::new();
 
     for (obj_idx, obj) in inputs.iter().enumerate() {
@@ -644,7 +644,7 @@ pub(super) fn emit_shared_library_32(
     let got_size = next_word * 4;
 
     // ── .dynsym: imports (unhashed), then exported definitions (hashed) ──
-    let mut exported: Vec<String> = global_symbols
+    let mut exported: Vec<&SymStr> = global_symbols
         .iter()
         .filter(|(name, gs)| {
             gs.is_defined
@@ -660,17 +660,17 @@ pub(super) fn emit_shared_library_32(
                     || opts.dynamic_list.matches(name)
                     || dso_refs.contains(name.as_str()))
         })
-        .map(|(n, _)| n.clone())
+        .map(|(name, _)| name)
         .collect();
-    exported.sort();
+    exported.sort_unstable();
 
-    let mut dynsym_names: Vec<String> = Vec::with_capacity(imports.len() + exported.len());
+    // Dynamic-table names use the same small-string representation as the
+    // resolved symbol map. The export view borrows map keys until the hash
+    // permutation is known, then each final name is copied exactly once.
+    let mut dynsym_names: Vec<SymStr> = Vec::with_capacity(imports.len() + exported.len());
     dynsym_names.extend(imports.iter().cloned());
     let gnu_hash_symoffset = dynsym_names.len() + 1;
     let (gnu_hash_data, sorted_indices) = build_gnu_hash_32(&exported, gnu_hash_symoffset as u32);
-    // Move the exported names into place instead of cloning them a second
-    // time: `build_gnu_hash_32` has already returned everything it derives from
-    // `exported`, so the vector is dead from here on.
     append_in_bucket_order(&mut dynsym_names, exported, &sorted_indices);
     // Key by a BORROWED &str so building the index costs no name allocation at
     // all.  `dynsym_names` is not mutated after this point; the borrow lives
@@ -706,7 +706,7 @@ pub(super) fn emit_shared_library_32(
     let dynstr_data = dynstr.as_bytes().to_vec();
 
     let sysv_hash = opts.hash_style.wants_sysv().then(|| {
-        let names: Vec<&str> = dynsym_names.iter().map(String::as_str).collect();
+        let names: Vec<&str> = dynsym_names.iter().map(SymStr::as_str).collect();
         linker_common::build_sysv_hash(&names)
     });
     let want_gnu_hash = opts.hash_style.wants_gnu();
@@ -1210,12 +1210,12 @@ pub(super) fn emit_shared_library_32(
         canonical_plt: false,
     };
     let gs = global_symbols
-        .entry("_GLOBAL_OFFSET_TABLE_".to_string())
+        .entry(SymStr::new("_GLOBAL_OFFSET_TABLE_"))
         .or_insert_with(|| new_sym(got_base, STB_LOCAL));
     gs.address = got_base;
     gs.is_defined = true;
     for (i, name) in plt_names.iter().enumerate() {
-        if let Some(gs) = global_symbols.get_mut(name) {
+        if let Some(gs) = global_symbols.get_mut(name.as_str()) {
             gs.plt_index = i;
         }
     }
@@ -1270,7 +1270,7 @@ pub(super) fn emit_shared_library_32(
             STB_GLOBAL
         };
         let e = global_symbols
-            .entry(sym.name.to_string())
+            .entry(SymStr::new(sym.name))
             .or_insert_with(|| new_sym(sym.value as u32, binding));
         if !e.is_defined {
             *e = new_sym(sym.value as u32, binding);
@@ -1284,7 +1284,7 @@ pub(super) fn emit_shared_library_32(
         }
     };
     super::link::evaluate_pending_defsyms(global_symbols, pending_defsyms, &place)?;
-    let global_symbols: &FxHashMap<String, LinkerSymbol> = global_symbols;
+    let global_symbols: &GlobalSymbols = global_symbols;
     let plt_addr = |name: &str| -> u32 {
         let i = global_symbols.get(name).map_or(0, |g| g.plt_index) as u32;
         plt_vaddr + plt_header_size + i * plt_entry_size
@@ -1377,7 +1377,9 @@ pub(super) fn emit_shared_library_32(
                     Plan::TlsLdo => Some(tls_off.wrapping_add(a as u32)),
                     Plan::Size32 => {
                         let size = match &t.key {
-                            SymKey::Global(n) => global_symbols.get(n).map_or(sym.size, |g| g.size),
+                            SymKey::Global(n) => {
+                                global_symbols.get(n.as_str()).map_or(sym.size, |g| g.size)
+                            }
                             SymKey::Local(..) => sym.size,
                         };
                         Some(size.wrapping_add(a as u32))
@@ -1431,7 +1433,9 @@ pub(super) fn emit_shared_library_32(
         let w = got_word[k];
         let slot = got_vaddr + w * 4;
         let s = match &k.0 {
-            SymKey::Global(n) if t.defined => global_symbols.get(n).map_or(0, |g| g.address),
+            SymKey::Global(n) if t.defined => {
+                global_symbols.get(n.as_str()).map_or(0, |g| g.address)
+            }
             _ => slot_value
                 .get(&(k.0.clone(), GotKind::Addr))
                 .copied()
@@ -1718,8 +1722,8 @@ pub(super) fn emit_shared_library_32(
     // ── .dynsym ──────────────────────────────────────────────────────────
     let mut dynsym_data: Vec<u8> = vec![0u8; 16];
     for name in &dynsym_names {
-        let (value, size, info, other, shndx) = match global_symbols.get(name) {
-            Some(gs) if gs.is_defined && !import_set.contains(name) => {
+        let (value, size, info, other, shndx) = match global_symbols.get(name.as_str()) {
+            Some(gs) if gs.is_defined && !import_set.contains(name.as_str()) => {
                 let hdr = || {
                     emitted_hdr(&out_sec_hdr, gs.output_section)
                         .unwrap_or_else(|| containing_hdr(name, gs.address))
@@ -2012,15 +2016,14 @@ pub(super) fn emit_shared_library_32(
 /// `sorted_indices`, where `sorted_indices[pos]` is the source index of the name
 /// that belongs at output position `pos`.
 ///
-/// The names are moved rather than cloned, and the source is walked exactly
-/// once in ascending order writing through the permutation's inverse.  Placing
-/// with `Iterator::nth` per position instead would be quadratic in the number of
-/// exports; an earlier revision of this path also cloned every export twice.
-/// An empty permutation means "no .gnu.hash section", which keeps the plain
-/// sorted order.
-fn append_in_bucket_order(out: &mut Vec<String>, names: Vec<String>, sorted_indices: &[usize]) {
+/// The source is a borrowed view of the symbol map; only the final ordered
+/// dynsym vector owns `SymStr` values. The source is walked exactly once in
+/// ascending order through the permutation's inverse. Placing with
+/// `Iterator::nth` per output position would be quadratic in the number of
+/// exports. An empty permutation keeps the plain sorted order.
+fn append_in_bucket_order(out: &mut Vec<SymStr>, names: Vec<&SymStr>, sorted_indices: &[usize]) {
     if sorted_indices.is_empty() {
-        out.extend(names);
+        out.extend(names.into_iter().cloned());
         return;
     }
     let base = out.len();
@@ -2035,9 +2038,9 @@ fn append_in_bucket_order(out: &mut Vec<String>, names: Vec<String>, sorted_indi
         debug_assert!(orig < n, "bucket permutation index out of range");
         inverse[orig] = pos;
     }
-    out.resize_with(base + n, String::new);
+    out.resize_with(base + n, SymStr::empty);
     for (orig, name) in names.into_iter().enumerate() {
-        out[base + inverse[orig]] = name;
+        out[base + inverse[orig]] = name.clone();
     }
 }
 
@@ -2056,23 +2059,34 @@ mod tests {
     }
 
     #[test]
-    fn bucket_permutation_places_names_without_cloning() {
-        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let mut out = vec!["import".to_string()];
+    fn bucket_permutation_places_borrowed_names_into_small_string_storage() {
+        let names = |v: &[&str]| v.iter().map(|s| SymStr::new(s)).collect::<Vec<_>>();
+        let borrowed = |v: &[&str]| v.iter().map(|s| SymStr::new(s)).collect::<Vec<_>>();
+        fn refs(v: &[SymStr]) -> Vec<&SymStr> {
+            v.iter().collect()
+        }
+        let mut out = vec![SymStr::new("import")];
 
         // No permutation: plain sorted order, appended after existing entries.
-        append_in_bucket_order(&mut out, names(&["a", "b", "c"]), &[]);
+        let source = borrowed(&["a", "b", "c"]);
+        append_in_bucket_order(&mut out, refs(&source), &[]);
         assert_eq!(out, names(&["import", "a", "b", "c"]));
+        assert!(out.iter().all(SymStr::is_inline));
 
         // Permutation [2, 0, 1]: output position 0 takes source 2, and so on.
-        let mut out = vec!["import".to_string()];
-        append_in_bucket_order(&mut out, names(&["a", "b", "c"]), &[2, 0, 1]);
+        let mut out = vec![SymStr::new("import")];
+        let source = borrowed(&["a", "b", "c"]);
+        append_in_bucket_order(&mut out, refs(&source), &[2, 0, 1]);
         assert_eq!(out, names(&["import", "c", "a", "b"]));
 
-        // Identity permutation is a no-op reordering.
+        // Identity permutation preserves long names as well as inline names.
         let mut out = Vec::new();
-        append_in_bucket_order(&mut out, names(&["a", "b"]), &[0, 1]);
-        assert_eq!(out, names(&["a", "b"]));
+        let long = "a_symbol_name_longer_than_the_inline_capacity";
+        let source = borrowed(&["a", long]);
+        append_in_bucket_order(&mut out, refs(&source), &[0, 1]);
+        assert_eq!(out, names(&["a", long]));
+        assert!(out[0].is_inline());
+        assert!(!out[1].is_inline());
 
         // Empty source with an empty permutation leaves the buffer untouched.
         let mut out = names(&["import"]);

@@ -20,16 +20,15 @@
 //! # Why not `SymbolId(u32)` interning?
 //!
 //! Interning is the theoretically better answer — it also removes the *hashing*
-//! and *comparison* of names in the hot maps, which SSO does not. It was
-//! rejected **for now** because it forces `FxHashMap<String, GlobalSymbol>` to
-//! change shape in four backends (x86, ARM, RISC-V, i686) plus every emitter, a
-//! change far too large to validate in one step against a linker whose
-//! correctness is established by differential testing. `SymStr` is the
-//! low-risk 80 % of that win: it is a drop-in for `String` at every call site
-//! (`Deref<Target = str>`, `PartialEq<str>`, `Borrow<str>` so map lookups by
-//! `&str` still work), so it can be adopted incrementally and reverted
-//! trivially. See docs/linker/FOLLOWUP for the interning plan that builds on
-//! it.
+//! and *comparison* of names in the hot maps, which SSO does not. It remains
+//! deferred because making symbol IDs canonical requires coordinated changes
+//! across backend symbol maps and every name-consuming emitter, too broad to
+//! validate as one step against a linker whose correctness is established by
+//! differential testing. `SymStr` is the incremental alternative: it preserves
+//! the string-like API (`Deref<Target = str>`, `PartialEq<str>`, `Borrow<str>` so
+//! map lookups by `&str` still work), allowing each backend to adopt it one at
+//! a time and measure the change independently. See docs/linker/FOLLOWUP for
+//! the interning plan that builds on it.
 //!
 //! # Layout
 //!
@@ -264,6 +263,13 @@ impl AsRef<str> for SymStr {
     }
 }
 
+impl AsRef<[u8]> for SymStr {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_str().as_bytes()
+    }
+}
+
 /// Lets `FxHashMap<SymStr, _>` be probed with a plain `&str`, which keeps every
 /// existing `map.get(name_str)` call site working unchanged.
 impl Borrow<str> for SymStr {
@@ -397,6 +403,11 @@ mod tests {
             let s: String = (0..n).map(|i| (b'a' + (i % 26) as u8) as char).collect();
             let sym = SymStr::new(&s);
             assert_eq!(sym.as_str(), s, "len {n}");
+            assert_eq!(
+                <SymStr as AsRef<[u8]>>::as_ref(&sym),
+                s.as_bytes(),
+                "byte view for len {n}"
+            );
             assert_eq!(sym.len(), n, "len {n}");
             assert_eq!(sym.is_empty(), n == 0, "len {n}");
             assert_eq!(sym.is_inline(), n <= INLINE_CAP, "len {n} storage class");
