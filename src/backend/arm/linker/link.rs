@@ -50,6 +50,12 @@ pub fn link_builtin(
     let all_lib_paths: Vec<String> = lib_paths.iter().map(|s| s.to_string()).collect();
 
     let parsed_common = linker_common::parse_linker_args(user_args);
+    if parsed_common.is_pie {
+        return Err(
+            "-pie is unsupported for AArch64 executables: this linker emits fixed-address ET_EXEC output"
+                .to_owned(),
+        );
+    }
     objects.set_allow_multiple_definition(parsed_common.allow_multiple_definition());
     parsed_common.validate_common_options()?;
     parsed_common.warn_unimplemented_keyword_options(super::types::PAGE_SIZE)?;
@@ -859,5 +865,20 @@ fn resolve_dynamic_symbols_for_shared(
         if provides_any {
             needed_sonames.push(soname);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_builtin;
+
+    #[test]
+    fn pie_is_rejected_instead_of_emitting_fixed_address_exec() {
+        let args = ["-pie".to_owned()];
+        let error = link_builtin(&[], &[], "unused-output", &args, &[], &[], &[], &[], false)
+            .expect_err("AArch64 PIE output is not implemented");
+        assert!(error.contains("-pie"));
+        assert!(error.contains("AArch64"));
+        assert!(error.contains("fixed-address ET_EXEC"));
     }
 }

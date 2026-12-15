@@ -317,20 +317,20 @@ pub(super) fn create_plt_got(
     Vec<PieRelative>,
     LocalSlots,
 ) {
-    // Ordered vectors preserve deterministic layout; the shadow HashSets make
-    // membership tests O(1). With tens of thousands of GOT symbols (e.g. a
-    // kernel-sized link) the previous Vec::contains scans were O(n^2) and
-    // dominated total link time.
+    // Ordered vectors preserve deterministic layout; borrowed shadow HashSets
+    // make membership O(1) without retaining a second owned name per symbol.
+    // With tens of thousands of GOT symbols (e.g. a kernel-sized link), the
+    // former Vec::contains scans were O(n^2) and dominated total link time.
     use crate::common::fx_hash::FxHashSet;
     let mut plt_names: Vec<String> = Vec::new();
-    let mut plt_set: FxHashSet<String> = FxHashSet::default();
+    let mut plt_set: FxHashSet<&str> = FxHashSet::default();
     let mut got_only_names: Vec<String> = Vec::new();
-    let mut got_only_set: FxHashSet<String> = FxHashSet::default();
+    let mut got_only_set: FxHashSet<&str> = FxHashSet::default();
     let mut copy_reloc_names: Vec<String> = Vec::new();
-    let mut copy_reloc_set: FxHashSet<String> = FxHashSet::default();
+    let mut copy_reloc_set: FxHashSet<&str> = FxHashSet::default();
     let mut abs_dyn_relocs: Vec<AbsDynReloc> = Vec::new();
     let mut pie_relative: Vec<PieRelative> = Vec::new();
-    let mut canonical_plt_set: FxHashSet<String> = FxHashSet::default();
+    let mut canonical_plt_set: FxHashSet<&str> = FxHashSet::default();
     // GOT slots of LOCAL symbols (section symbols included): a GOT-indirect
     // reference to one that cannot be rewritten -- a `call *` behind a REX
     // prefix, an addend other than -4, a plain GOTPCREL, a large-model
@@ -410,7 +410,7 @@ pub(super) fn create_plt_got(
                         let lib_in_exec = gsym_info.map(|g| g.2).unwrap_or(false);
                         if copy_data_type(sym_type, lib_in_exec) {
                             // Dynamic data symbol - needs copy relocation
-                            if copy_reloc_set.insert(sym.name.to_string()) {
+                            if copy_reloc_set.insert(sym.name.as_str()) {
                                 copy_reloc_names.push(sym.name.to_string());
                             }
                         } else {
@@ -419,7 +419,7 @@ pub(super) fn create_plt_got(
                             // takes the function's address (`lea f(%rip)`, or a
                             // `.long f - .` in data), and that address is the
                             // PLT entry -- so it has to be made canonical.
-                            if plt_set.insert(sym.name.to_string()) {
+                            if plt_set.insert(sym.name.as_str()) {
                                 plt_names.push(sym.name.to_string());
                             }
                             if !is_branch_rel32(
@@ -427,7 +427,7 @@ pub(super) fn create_plt_got(
                                 obj.section_data[sec_idx].as_slice(),
                                 rela.offset,
                             ) {
-                                canonical_plt_set.insert(sym.name.to_string());
+                                canonical_plt_set.insert(sym.name.as_str());
                             }
                         }
                     }
@@ -465,7 +465,7 @@ pub(super) fn create_plt_got(
                         // for address-of. For symbols with PLT, the GOT entry is
                         // statically filled with the PLT address (no GLOB_DAT);
                         // for other dynamic symbols, GLOB_DAT is used.
-                        if !relaxed && got_only_set.insert(sym.name.to_string()) {
+                        if !relaxed && got_only_set.insert(sym.name.as_str()) {
                             got_only_names.push(sym.name.to_string());
                         }
                     }
@@ -474,7 +474,7 @@ pub(super) fn create_plt_got(
                     // library function needs its PLT entry (a call target,
                     // never an address-of, so not canonical).
                     t if is_got64_family(t) => {
-                        if got_only_set.insert(sym.name.to_string()) {
+                        if got_only_set.insert(sym.name.as_str()) {
                             got_only_names.push(sym.name.to_string());
                         }
                     }
@@ -492,10 +492,10 @@ pub(super) fn create_plt_got(
                         // Untyped data copies like OBJECT; untyped code keeps
                         // its PLT (its link-time address is the stub).
                         if copy_data_type(sym_type, lib_in_exec) {
-                            if copy_reloc_set.insert(sym.name.to_string()) {
+                            if copy_reloc_set.insert(sym.name.as_str()) {
                                 copy_reloc_names.push(sym.name.to_string());
                             }
-                        } else if plt_set.insert(sym.name.to_string()) {
+                        } else if plt_set.insert(sym.name.as_str()) {
                             plt_names.push(sym.name.to_string());
                         }
                     }
@@ -513,7 +513,7 @@ pub(super) fn create_plt_got(
                         .is_some();
                         if !relaxed
                             && !plt_set.contains(sym.name.as_str())
-                            && got_only_set.insert(sym.name.to_string())
+                            && got_only_set.insert(sym.name.as_str())
                         {
                             got_only_names.push(sym.name.to_string());
                         }
@@ -526,7 +526,7 @@ pub(super) fn create_plt_got(
                         if (gsym_info.map(|g| g.0).unwrap_or(false)
                             || preemptible_tls.contains(sym.name.as_str()))
                             && !plt_set.contains(sym.name.as_str())
-                            && got_only_set.insert(sym.name.to_string())
+                            && got_only_set.insert(sym.name.as_str())
                         {
                             got_only_names.push(sym.name.to_string());
                         }
@@ -541,10 +541,10 @@ pub(super) fn create_plt_got(
                                 // not otherwise touch (a non-PIE, or read-only
                                 // data): the address we store is our PLT entry,
                                 // which is then the function's canonical address.
-                                if plt_set.insert(sym.name.to_string()) {
+                                if plt_set.insert(sym.name.as_str()) {
                                     plt_names.push(sym.name.to_string());
                                 }
-                                canonical_plt_set.insert(sym.name.to_string());
+                                canonical_plt_set.insert(sym.name.as_str());
                             } else if !is_data {
                                 // PIE, writable storage: let ld.so store the
                                 // real address (see `abs64_defers_to_loader`).
@@ -566,7 +566,7 @@ pub(super) fn create_plt_got(
                                 // Like a PC32 reference, it takes the address
                                 // of the variable's copy-relocated home,
                                 // which is a link-time constant.
-                                if copy_reloc_set.insert(sym.name.to_string()) {
+                                if copy_reloc_set.insert(sym.name.as_str()) {
                                     copy_reloc_names.push(sym.name.to_string());
                                 }
                             } else {
@@ -613,17 +613,17 @@ pub(super) fn create_plt_got(
                             // symbol a slot nothing read and resolved the field
                             // itself to 0.)
                             if is_data {
-                                if copy_reloc_set.insert(sym.name.to_string()) {
+                                if copy_reloc_set.insert(sym.name.as_str()) {
                                     copy_reloc_names.push(sym.name.to_string());
                                 }
                             } else {
-                                if plt_set.insert(sym.name.to_string()) {
+                                if plt_set.insert(sym.name.as_str()) {
                                     plt_names.push(sym.name.to_string());
                                 }
-                                canonical_plt_set.insert(sym.name.to_string());
+                                canonical_plt_set.insert(sym.name.as_str());
                             }
                         } else if !plt_set.contains(sym.name.as_str())
-                            && got_only_set.insert(sym.name.to_string())
+                            && got_only_set.insert(sym.name.as_str())
                         {
                             got_only_names.push(sym.name.to_string());
                         }
@@ -638,16 +638,16 @@ pub(super) fn create_plt_got(
     // When a symbol like `environ` (WEAK) needs a COPY relocation, we must also
     // mark aliases like `__environ` (GLOBAL) at the same shared library address.
     // This ensures the dynamic linker redirects all references to our BSS copy.
-    let mut copy_reloc_lib_addrs: Vec<(String, u64)> = Vec::new(); // (from_lib, lib_sym_value)
+    let mut copy_reloc_lib_addrs: FxHashMap<String, FxHashSet<u64>> = FxHashMap::default();
     for name in &copy_reloc_names {
         if let Some(gsym) = globals.get_mut(name) {
             gsym.copy_reloc = true;
             if let Some(ref lib) = gsym.from_lib {
                 if copy_data_type(gsym.info & 0xf, gsym.lib_in_exec) && gsym.lib_sym_value != 0 {
-                    let key = (lib.clone(), gsym.lib_sym_value);
-                    if !copy_reloc_lib_addrs.contains(&key) {
-                        copy_reloc_lib_addrs.push(key);
-                    }
+                    copy_reloc_lib_addrs
+                        .entry(lib.clone())
+                        .or_default()
+                        .insert(gsym.lib_sym_value);
                 }
             }
         }
@@ -660,11 +660,13 @@ pub(super) fn create_plt_got(
                 g.is_dynamic
                     && !g.copy_reloc
                     && copy_data_type(g.info & 0xf, g.lib_in_exec)
-                    && !copy_reloc_set.contains(*name)
-                    && g.from_lib.is_some()
+                    && !copy_reloc_set.contains(name.as_str())
                     && g.lib_sym_value != 0
-                    && copy_reloc_lib_addrs
-                        .contains(&(g.from_lib.as_ref().unwrap().clone(), g.lib_sym_value))
+                    && g.from_lib.as_deref().is_some_and(|lib| {
+                        copy_reloc_lib_addrs
+                            .get(lib)
+                            .is_some_and(|values| values.contains(&g.lib_sym_value))
+                    })
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -686,7 +688,7 @@ pub(super) fn create_plt_got(
         if let Some(gsym) = globals.get_mut(name) {
             gsym.plt_idx = Some(plt_idx);
             gsym.got_idx = Some(got_idx);
-            gsym.canonical_plt = canonical_plt_set.contains(name);
+            gsym.canonical_plt = canonical_plt_set.contains(name.as_str());
         }
     }
 
@@ -724,6 +726,9 @@ pub(super) fn create_plt_got(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::linker_common::{
+        Elf64Object, Elf64Rela, Elf64Section, Elf64Symbol, SectionData, SymStr,
+    };
 
     fn dso_sym(stt: u8) -> GlobalSymbol {
         GlobalSymbol {
@@ -743,6 +748,41 @@ mod tests {
             lib_in_exec: false,
             version: None,
             absolute: false,
+        }
+    }
+
+    fn dso_sym_at(stt: u8, lib: &str, address: u64) -> GlobalSymbol {
+        let mut symbol = dso_sym(stt);
+        symbol.from_lib = Some(lib.to_owned());
+        symbol.lib_sym_value = address;
+        symbol
+    }
+
+    fn undefined_symbol(name: &str, sym_type: u8) -> Elf64Symbol {
+        Elf64Symbol {
+            name_idx: 0,
+            name: SymStr::new(name),
+            info: (STB_GLOBAL << 4) | sym_type,
+            other: 0,
+            shndx: SHN_UNDEF,
+            value: 0,
+            size: 0,
+        }
+    }
+
+    fn code_section() -> Elf64Section {
+        Elf64Section {
+            name_idx: 0,
+            name: ".text".to_owned(),
+            sh_type: SHT_PROGBITS,
+            flags: SHF_ALLOC | SHF_EXECINSTR,
+            addr: 0,
+            offset: 0,
+            size: 0,
+            link: 0,
+            info: 0,
+            addralign: 1,
+            entsize: 0,
         }
     }
 
@@ -795,6 +835,103 @@ mod tests {
         assert!(!copy_data_type(STT_FUNC, true));
         assert!(!copy_data_type(STT_GNU_IFUNC, false));
         assert!(!copy_data_type(STT_TLS, false));
+    }
+
+    #[test]
+    fn copy_reloc_aliases_match_library_and_address_only() {
+        let data_info = STT_OBJECT;
+        let object = Elf64Object {
+            sections: vec![code_section()],
+            symbols: vec![
+                undefined_symbol("", 0),
+                undefined_symbol("copied", data_info),
+                undefined_symbol("copied_alias", data_info),
+            ],
+            section_data: vec![SectionData::empty()],
+            relocations: vec![vec![
+                Elf64Rela {
+                    offset: 0,
+                    sym_idx: 1,
+                    rela_type: R_X86_64_PC32,
+                    addend: 0,
+                },
+                Elf64Rela {
+                    offset: 4,
+                    sym_idx: 2,
+                    rela_type: R_X86_64_PC32,
+                    addend: 0,
+                },
+            ]],
+            source_name: "copy-aliases.o".to_owned(),
+            e_flags: 0,
+        };
+        let mut globals = FxHashMap::default();
+        globals.insert(
+            "copied".to_owned(),
+            dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000),
+        );
+        globals.insert(
+            "copied_alias".to_owned(),
+            dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000),
+        );
+        globals.insert(
+            "implicit_alias".to_owned(),
+            dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000),
+        );
+        globals.insert(
+            "untyped_data_alias".to_owned(),
+            dso_sym_at(STT_NOTYPE, "libfixture.so", 0x1000),
+        );
+        globals.insert(
+            "other_library".to_owned(),
+            dso_sym_at(STT_OBJECT, "other.so", 0x1000),
+        );
+        globals.insert(
+            "other_address".to_owned(),
+            dso_sym_at(STT_OBJECT, "libfixture.so", 0x1008),
+        );
+        globals.insert(
+            "function_at_address".to_owned(),
+            dso_sym_at(STT_FUNC, "libfixture.so", 0x1000),
+        );
+        globals.insert(
+            "zero_address".to_owned(),
+            dso_sym_at(STT_OBJECT, "libfixture.so", 0),
+        );
+        let mut untyped_code = dso_sym_at(STT_NOTYPE, "libfixture.so", 0x1000);
+        untyped_code.lib_in_exec = true;
+        globals.insert("untyped_code_alias".to_owned(), untyped_code);
+        let mut non_dynamic = dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000);
+        non_dynamic.is_dynamic = false;
+        globals.insert("non_dynamic".to_owned(), non_dynamic);
+        let preemptible_tls = crate::common::fx_hash::FxHashSet::default();
+
+        let (plt_names, got_entries, _, _, _) =
+            create_plt_got(&[object], &mut globals, false, &preemptible_tls);
+
+        assert!(plt_names.is_empty());
+        assert_eq!(got_entries.len(), 3);
+        for copied in [
+            "copied",
+            "copied_alias",
+            "implicit_alias",
+            "untyped_data_alias",
+        ] {
+            assert!(globals[copied].copy_reloc, "{copied} should join the copy");
+        }
+        for not_copied in [
+            "other_library",
+            "other_address",
+            "function_at_address",
+            "zero_address",
+            "untyped_code_alias",
+            "non_dynamic",
+        ] {
+            assert!(
+                !globals[not_copied].copy_reloc,
+                "{not_copied} must not join the copy"
+            );
+        }
     }
 
     #[test]
