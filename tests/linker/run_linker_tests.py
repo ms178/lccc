@@ -3161,6 +3161,40 @@ pie_target:
                 except (AssertionError, struct.error, ValueError) as error:
                     return Result(name, "FAIL", f"AArch64 -pie ELF validation failed: {error}")
                 cross_note += " and AArch64 PIE"
+
+                # An absolute 64-bit address in executable bytes cannot be
+                # repaired by a data RELATIVE relocation. Reject this PIE
+                # rather than leave a stale link-time address in RX text.
+                aarch64_text_src = os.path.join(td, "aarch64-text-abs.s")
+                aarch64_text_obj = os.path.join(td, "aarch64-text-abs.o")
+                with open(aarch64_text_src, "w") as f:
+                    f.write(""".text
+.globl _start
+.type _start,%function
+_start:
+    .xword pie_target
+    ret
+.data
+pie_target:
+    .xword 7
+""")
+                text_assembled = sh([clang, "--target=aarch64-linux-gnu", "-c", "-fPIC",
+                                     "-o", aarch64_text_obj, aarch64_text_src], cwd=td)
+                if text_assembled.returncode:
+                    return Result(name, "FAIL",
+                                  "could not assemble AArch64 text-relocation fixture: "
+                                  f"{text_assembled.stderr.decode(errors='replace')[-300:]}")
+                text_linked = sh([lccc_ld, "-m", "aarch64linux", "-pie", "-e", "_start",
+                                  "-o", os.path.join(td, "aarch64-text-abs.lccc"),
+                                  aarch64_text_obj], cwd=td)
+                text_error = (text_linked.stdout + text_linked.stderr).decode(errors="replace")
+                if text_linked.returncode == 0 or "cannot be used when making a PIE" not in text_error:
+                    return Result(name, "FAIL",
+                                  "AArch64 PIE accepted an absolute relocation in executable text"
+                                  if text_linked.returncode == 0 else
+                                  "AArch64 text-relocation rejection was not diagnosed: "
+                                  f"{text_error[-350:]}")
+
                 rv_dep_src = os.path.join(td, "riscv-dep.s")
                 rv_dep_obj = os.path.join(td, "riscv-dep.o")
                 rv_dep_so = os.path.join(td, "libriscv-dep.so")
@@ -3258,6 +3292,37 @@ pie_target:
                     except (AssertionError, struct.error, ValueError) as error:
                         return Result(name, "FAIL", f"RISC-V -pie ELF validation failed: {error}")
                     cross_note += " and RISC-V PIE"
+
+                    rv_text_src = os.path.join(td, "riscv-text-abs.s")
+                    rv_text_obj = os.path.join(td, "riscv-text-abs.o")
+                    with open(rv_text_src, "w") as f:
+                        f.write(""".text
+.globl _start
+.type _start,@function
+_start:
+    .dword pie_target
+    ret
+.data
+pie_target:
+    .dword 7
+""")
+                    rv_text_asm = sh([clang, "--target=riscv64-linux-gnu", "-c", "-fPIC",
+                                      "-o", rv_text_obj, rv_text_src], cwd=td)
+                    if rv_text_asm.returncode:
+                        return Result(name, "FAIL",
+                                      "could not assemble RISC-V text-relocation fixture: "
+                                      f"{rv_text_asm.stderr.decode(errors='replace')[-300:]}")
+                    rv_text_link = sh([lccc_ld, "-m", "elf64lriscv", "-pie", "-e", "_start",
+                                       "-o", os.path.join(td, "riscv-text-abs.lccc"), rv_text_obj],
+                                      cwd=td)
+                    rv_text_error = (rv_text_link.stdout + rv_text_link.stderr).decode(errors="replace")
+                    if (rv_text_link.returncode == 0
+                            or "cannot be used when making a PIE" not in rv_text_error):
+                        return Result(name, "FAIL",
+                                      "RISC-V PIE accepted an absolute relocation in executable text"
+                                      if rv_text_link.returncode == 0 else
+                                      "RISC-V text-relocation rejection was not diagnosed: "
+                                      f"{rv_text_error[-350:]}")
                 else:
                     cross_note += " (RISC-V smoke skipped: Clang target unavailable)"
             else:

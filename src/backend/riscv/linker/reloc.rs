@@ -488,6 +488,33 @@ fn reject_pie_absolute_reloc(
     Ok(())
 }
 
+/// A 64-bit absolute pointer inside executable instructions would require a
+/// text relocation that conflicts with PT_LOAD's execute/read-only policy.
+/// Keep this guard out of the relocation dispatcher so the RISC-V howto match
+/// remains below the repository's function-size audit threshold.
+fn reject_pie_text_abs64(
+    sym: &Symbol,
+    sym_idx: usize,
+    obj: &ElfObject,
+    sec_idx: usize,
+    ctx: &RelocContext,
+) -> Result<(), String> {
+    let Some(section) = obj.sections.get(sec_idx) else {
+        return Ok(());
+    };
+    if ctx.executable
+        && ctx.collect_relatives
+        && section.flags & (SHF_ALLOC | SHF_EXECINSTR) == (SHF_ALLOC | SHF_EXECINSTR)
+        && executable_address_kind(sym, sym_idx, ctx) != SharedAddressKind::Absolute
+    {
+        return Err(format!(
+            "R_RISCV_64 in executable section '{}' cannot be used when making a PIE; use position-independent code",
+            section.name
+        ));
+    }
+    Ok(())
+}
+
 /// Classify after cross-object binding/visibility resolution. ABS definitions
 /// are still preemptible when default-visible; hidden undefined weak is zero.
 fn shared_address_kind(sym: &Symbol, sym_idx: usize, ctx: &RelocContext) -> SharedAddressKind {
@@ -656,17 +683,7 @@ fn apply_one_reloc(
         R_RISCV_RELAX | R_RISCV_ALIGN => { /* hints, skip */ }
 
         R_RISCV_64 => {
-            if ctx.executable
-                && ctx.collect_relatives
-                && is_allocated
-                && section_flags & SHF_EXECINSTR != 0
-                && executable_address_kind(sym, sym_idx, ctx) != SharedAddressKind::Absolute
-            {
-                return Err(format!(
-                    "R_RISCV_64 in executable section '{}' cannot be used when making a PIE; use position-independent code",
-                    obj.sections[sec_idx].name
-                ));
-            }
+            reject_pie_text_abs64(sym, sym_idx, obj, sec_idx, ctx)?;
             let field = off
                 .checked_add(8)
                 .and_then(|end| data.get_mut(off..end))
@@ -896,27 +913,13 @@ fn apply_one_reloc(
         }
 
         R_RISCV_SET6 | R_RISCV_SET8 | R_RISCV_SET16 | R_RISCV_SET32 => {
-            if ctx.executable
-                && ctx.collect_relatives
-                && obj
-                    .sections
-                    .get(sec_idx)
-                    .is_some_and(|section| section.flags & SHF_ALLOC != 0)
-            {
-                reject_pie_absolute_reloc(
-                    match rela_type {
-                        R_RISCV_SET6 => "R_RISCV_SET6",
-                        R_RISCV_SET8 => "R_RISCV_SET8",
-                        R_RISCV_SET16 => "R_RISCV_SET16",
-                        _ => "R_RISCV_SET32",
-                    },
-                    sym,
-                    sym_idx,
-                    obj_name,
-                    ctx,
-                    is_allocated,
-                )?;
-            }
+            let kind = match rela_type {
+                R_RISCV_SET6 => "R_RISCV_SET6",
+                R_RISCV_SET8 => "R_RISCV_SET8",
+                R_RISCV_SET16 => "R_RISCV_SET16",
+                _ => "R_RISCV_SET32",
+            };
+            reject_pie_absolute_reloc(kind, sym, sym_idx, obj_name, ctx, is_allocated)?;
             apply_data_reloc(rela_type, data, off, s.wrapping_add(a as u64), p);
         }
         R_RISCV_ADD8 | R_RISCV_ADD16 | R_RISCV_ADD32 | R_RISCV_ADD64 | R_RISCV_SUB8
