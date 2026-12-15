@@ -2189,6 +2189,126 @@ pub(crate) fn collect_i686_scratch_denials(func: &IrFunction) -> FxHashSet<u32> 
     out
 }
 
+/// Compute per-block loop depth from the IR's CFG.
+///
+/// Returns a `Vec<u32>` indexed by block order: depth 0 = not in a loop,
+/// depth ≥ 1 = inside at least one natural loop (nested loops accumulate).
+/// Uses the standard back-edge + predecessor-walk algorithm: for each back
+/// edge (tail → header), every block reachable from `tail` via predecessors
+/// (without crossing `header`) is inside that loop.
+fn compute_block_loop_depth(func: &IrFunction) -> Vec<u32> {
+    let num_blocks = func.blocks.len();
+    if num_blocks == 0 {
+        return Vec::new();
+    }
+    // Build successor lists from terminators.
+    let mut successors: Vec<Vec<u32>> = vec![Vec::new(); num_blocks];
+    for (bi, block) in func.blocks.iter().enumerate() {
+        match &block.terminator {
+            Terminator::Branch(target) => {
+                successors[bi].push(target.0);
+            }
+            Terminator::CondBranch { true_label, false_label, .. } => {
+                successors[bi].push(true_label.0);
+                successors[bi].push(false_label.0);
+            }
+            Terminator::Switch { cases, default, .. } => {
+                for &(_, target) in cases {
+                    successors[bi].push(target.0);
+                }
+                successors[bi].push(default.0);
+            }
+            Terminator::IndirectBranch { possible_targets, .. } => {
+                for &target in possible_targets {
+                    successors[bi].push(target.0);
+                }
+            }
+            Terminator::Return(_) => {}
+        }
+    }
+    // Invert to get predecessors.
+    let mut predecessors: Vec<Vec<u32>> = vec![Vec::new(); num_blocks];
+    for (src, succs) in successors.iter().enumerate() {
+        for &dst in succs {
+            if (dst as usize) < num_blocks {
+                predecessors[dst as usize].push(src as u32);
+            }
+        }
+    }
+    // Find back edges via DFS (postorder-based, same as liveness analysis).
+    let mut state: Vec<u8> = vec![0; num_blocks]; // 0=unvisited, 1=visiting, 2=done
+    let mut back_edges: Vec<(u32, u32)> = Vec::new();
+    for start in 0..num_blocks {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(u32, u32)> = vec![(start as u32, 0)];
+        state[start] = 1;
+        while let Some((node, next_idx)) = stack.pop() {
+            let succs = &successors[node as usize];
+            if next_idx < succs.len() as u32 {
+                stack.push((node, next_idx + 1));
+                let succ = succs[next_idx as usize];
+                if succ as usize >= num_blocks {
+                    continue;
+                }
+                match state[succ as usize] {
+                    0 => {
+                        state[succ as usize] = 1;
+                        stack.push((succ, 0));
+                    }
+                    1 => {
+                        // Back edge: succ is currently on the DFS stack.
+                        back_edges.push((node, succ));
+                    }
+                    2 => {}
+                }
+            }
+        }
+        // Mark all visited nodes as done (simple approach: re-walk from start).
+        let mut worklist: Vec<u32> = vec![start as u32];
+        while let Some(b) = worklist.pop() {
+            state[b as usize] = 2;
+            for &s in &successors[b as usize] {
+                if (s as usize) < num_blocks && state[s as usize] == 1 {
+                    worklist.push(s);
+                }
+            }
+        }
+    }
+    // Compute loop depth: for each back-edge target (header), walk
+    // predecessors from the tail without crossing the header.
+    let mut depth: Vec<u32> = vec![0; num_blocks];
+    let mut tails_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for &(tail, header) in &back_edges {
+        tails_of.entry(header).or_default().push(tail);
+    }
+    for (&header, tails) in &tails_of {
+        let mut visited: Vec<bool> = vec![false; num_blocks];
+        visited[header as usize] = true;
+        depth[header as usize] = depth[header as usize].saturating_add(1);
+        let mut worklist: Vec<u32> = Vec::new();
+        for &tail in tails {
+            if tail == header || visited[tail as usize] {
+                continue;
+            }
+            visited[tail as usize] = true;
+            depth[tail as usize] = depth[tail as usize].saturating_add(1);
+            worklist.push(tail);
+        }
+        while let Some(b) = worklist.pop() {
+            for &pred in &predecessors[b as usize] {
+                if (pred as usize) < num_blocks && !visited[pred as usize] {
+                    visited[pred as usize] = true;
+                    depth[pred as usize] = depth[pred as usize].saturating_add(1);
+                    worklist.push(pred);
+                }
+            }
+        }
+    }
+    depth
+}
+
 /// Union of the per-kind folded-GEP consumption links (index + base) for
 /// backends that fold BOTH forms. Each backend must pass exactly the links
 /// for the forms its emitter actually consumes at the access position;
@@ -2208,28 +2328,40 @@ pub(crate) fn collect_folded_gep_links_all(
     let use_counts = count_value_uses(func);
     let stab = analyze_base_stability(func);
     let m = build_indexed_gep_map(func, &use_counts, &stab, seg_indexed);
-    // A Phi dest used as a folded SIB index is a loop-carried value that
-    // is redefined every iteration by the loop back-edge. Extending its
-    // live range to the Load/Store consumer (through `folded_index_uses`
-    // as a hidden read) makes the value occupy a register across the loop,
-    // displacing loop-carried values that need the register more — and since
-    // a Phi is redefined every iteration, homing it buys no amortisation.
-    // Copy dests are NOT filtered here: filtering them broke the benchmark
-    // output gate (shard b), so only Phi dests are excluded. The SIB fold
-    // itself still fires at the emitter (the emitter checks
-    // `can_indexed_addr_fold` independently), so filtering Phi-derived
-    // indices here corrects the RA input without disabling the fold.
-    let mut def_phi_dests: FxHashSet<u32> = FxHashSet::default();
-    for block in &func.blocks {
+    // A Copy or Phi dest used as a folded SIB index is a loop-carried value
+    // when its defining block is inside a loop. Extending its live range to
+    // the Load/Store consumer (through `folded_index_uses` as a hidden read)
+    // makes the value occupy a register across the loop, displacing other
+    // loop-carried values that need the register more. A Phi is redefined
+    // every iteration by the loop back-edge, so homing it buys no
+    // amortisation; a loop-carried Copy is likewise redefined each iteration.
+    // Only loop-carried Copy/Phi dests are filtered: filtering non-loop Copy
+    // dests broke the benchmark output gate (shard b) because the RA killed
+    // the value too early — a correctness problem for values not redefined
+    // by a back-edge. The SIB fold itself still fires at the emitter (the
+    // emitter checks `can_indexed_addr_fold` independently), so filtering
+    // these indices here corrects the RA input without disabling the fold.
+    let loop_depth = compute_block_loop_depth(func);
+    let mut def_loop_carried: FxHashSet<u32> = FxHashSet::default();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if loop_depth.get(bi).copied().unwrap_or(0) == 0 {
+            continue;
+        }
         for inst in &block.instructions {
-            if let Instruction::Phi { dest, .. } = inst {
-                def_phi_dests.insert(dest.0);
+            match inst {
+                Instruction::Copy { dest, .. } => {
+                    def_loop_carried.insert(dest.0);
+                }
+                Instruction::Phi { dest, .. } => {
+                    def_loop_carried.insert(dest.0);
+                }
+                _ => {}
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        if !def_phi_dests.contains(&info.index.0) {
+        if !def_loop_carried.contains(&info.index.0) {
             out.entry(info.index.0).or_default().push(*dest);
         }
     }
