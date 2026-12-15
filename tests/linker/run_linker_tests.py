@@ -9435,21 +9435,26 @@ def _positional_shared_operands_test(args, oracles):
                 linked = sh([*linker, *exec_mode, *inputs, "-o", out], cwd=td)
                 if linked.returncode:
                     stderr = linked.stderr.decode(errors="replace").strip()
-                    return ("link failed", linked.returncode, stderr[:300])
+                    return ("link failed",), (linked.returncode, stderr[:300])
                 ran = sh([*runner, os.path.join(td, out)], cwd=td, env=env)
                 dynamic = sh(["readelf", "-d", out], cwd=td).stdout.decode(errors="replace")
                 # The recorded string, not just the library: GNU ld records
                 # a soname-less library by the name it was given.
                 needed = sorted(entry for entry in re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic)
                                 if os.path.basename(entry) in fixtures)
-                return (ran.returncode, ran.stdout.decode(errors="replace").strip(), needed)
+                return (ran.returncode, ran.stdout.decode(errors="replace").strip(), needed), None
 
             for mode, label, inputs in todo:
-                want = outcome([*oracle, *abi, f"-Wl,{mode}"], inputs, "bfd.out")
-                got = outcome([cc, *abi, shim, f"-Wl,{mode}"], inputs, "lccc.out")
+                want, want_error = outcome([*oracle, *abi, f"-Wl,{mode}"], inputs, "bfd.out")
+                got, got_error = outcome([cc, *abi, shim, f"-Wl,{mode}"], inputs, "lccc.out")
                 case = f"{tag}:{mode[2:]}:{label}"
                 if got != want:
-                    return Result(name, "FAIL", f"{case}: bfd {want}, lccc-ld {got}")
+                    def describe(result, error):
+                        if error is None:
+                            return repr(result)
+                        return f"{result!r} (link rc={error[0]}, stderr={error[1]!r})"
+                    return Result(name, "FAIL", f"{case}: bfd {describe(want, want_error)}, "
+                                  f"lccc-ld {describe(got, got_error)}")
                 checked.append(case)
     note = f" (no fixtures for {', '.join(skipped)})" if skipped else ""
     targets_run = sorted({case.split(":")[0] for case in checked})
