@@ -49,7 +49,7 @@ pub(super) fn collect_local_ifuncs(
 }
 
 pub(super) fn collect_ifunc_symbols(
-    globals: &FxHashMap<String, GlobalSymbol>,
+    globals: &super::types::GlobalSymbols,
     _is_static: bool,
 ) -> Vec<String> {
     // IFUNCs need IRELATIVE handling in BOTH static and dynamic executables.
@@ -60,7 +60,7 @@ pub(super) fn collect_ifunc_symbols(
     let mut ifunc_symbols: Vec<String> = globals
         .iter()
         .filter(|(_, g)| g.defined_in.is_some() && (g.info & 0xf) == STT_GNU_IFUNC)
-        .map(|(n, _)| n.clone())
+        .map(|(n, _)| n.to_string())
         .collect();
     ifunc_symbols.sort();
     ifunc_symbols
@@ -194,7 +194,7 @@ pub(super) fn abs64_value_is_local(g: &GlobalSymbol, sh_flags: u64, is_pie: bool
 /// faults on first use under ASLR.
 pub(super) fn pie_needs_relative(
     sym: &crate::backend::linker_common::Elf64Symbol,
-    globals: &FxHashMap<String, GlobalSymbol>,
+    globals: &super::types::GlobalSymbols,
     sh_flags: u64,
 ) -> bool {
     if !sym.name.is_empty() && !sym.is_local() {
@@ -307,7 +307,7 @@ pub(super) fn is_branch_rel32(sh_flags: u64, data: &[u8], offset: u64) -> bool {
 
 pub(super) fn create_plt_got(
     objects: &[ElfObject],
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     is_pie: bool,
     preemptible_tls: &crate::common::fx_hash::FxHashSet<String>,
 ) -> (
@@ -640,7 +640,7 @@ pub(super) fn create_plt_got(
     // This ensures the dynamic linker redirects all references to our BSS copy.
     let mut copy_reloc_lib_addrs: FxHashMap<String, FxHashSet<u64>> = FxHashMap::default();
     for name in &copy_reloc_names {
-        if let Some(gsym) = globals.get_mut(name) {
+        if let Some(gsym) = globals.get_mut(name.as_str()) {
             gsym.copy_reloc = true;
             if let Some(ref lib) = gsym.from_lib {
                 if copy_data_type(gsym.info & 0xf, gsym.lib_in_exec) && gsym.lib_sym_value != 0 {
@@ -668,10 +668,10 @@ pub(super) fn create_plt_got(
                             .is_some_and(|values| values.contains(&g.lib_sym_value))
                     })
             })
-            .map(|(n, _)| n.clone())
+            .map(|(n, _)| n.to_string())
             .collect();
         for name in alias_names {
-            if let Some(gsym) = globals.get_mut(&name) {
+            if let Some(gsym) = globals.get_mut(name.as_str()) {
                 gsym.copy_reloc = true;
             }
         }
@@ -685,7 +685,7 @@ pub(super) fn create_plt_got(
     for (plt_idx, name) in plt_names.iter().enumerate() {
         let got_idx = got_entries.len();
         got_entries.push((name.clone(), true));
-        if let Some(gsym) = globals.get_mut(name) {
+        if let Some(gsym) = globals.get_mut(name.as_str()) {
             gsym.plt_idx = Some(plt_idx);
             gsym.got_idx = Some(got_idx);
             gsym.canonical_plt = canonical_plt_set.contains(name.as_str());
@@ -695,7 +695,7 @@ pub(super) fn create_plt_got(
     for name in &got_only_names {
         let got_idx = got_entries.len();
         got_entries.push((name.clone(), false));
-        if let Some(gsym) = globals.get_mut(name) {
+        if let Some(gsym) = globals.get_mut(name.as_str()) {
             gsym.got_idx = Some(got_idx);
         }
     }
@@ -867,43 +867,49 @@ mod tests {
         };
         let mut globals = FxHashMap::default();
         globals.insert(
-            "copied".to_owned(),
+            crate::backend::linker_common::SymStr::new("copied"),
             dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000),
         );
         globals.insert(
-            "copied_alias".to_owned(),
+            crate::backend::linker_common::SymStr::new("copied_alias"),
             dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000),
         );
         globals.insert(
-            "implicit_alias".to_owned(),
+            crate::backend::linker_common::SymStr::new("implicit_alias"),
             dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000),
         );
         globals.insert(
-            "untyped_data_alias".to_owned(),
+            crate::backend::linker_common::SymStr::new("untyped_data_alias"),
             dso_sym_at(STT_NOTYPE, "libfixture.so", 0x1000),
         );
         globals.insert(
-            "other_library".to_owned(),
+            crate::backend::linker_common::SymStr::new("other_library"),
             dso_sym_at(STT_OBJECT, "other.so", 0x1000),
         );
         globals.insert(
-            "other_address".to_owned(),
+            crate::backend::linker_common::SymStr::new("other_address"),
             dso_sym_at(STT_OBJECT, "libfixture.so", 0x1008),
         );
         globals.insert(
-            "function_at_address".to_owned(),
+            crate::backend::linker_common::SymStr::new("function_at_address"),
             dso_sym_at(STT_FUNC, "libfixture.so", 0x1000),
         );
         globals.insert(
-            "zero_address".to_owned(),
+            crate::backend::linker_common::SymStr::new("zero_address"),
             dso_sym_at(STT_OBJECT, "libfixture.so", 0),
         );
         let mut untyped_code = dso_sym_at(STT_NOTYPE, "libfixture.so", 0x1000);
         untyped_code.lib_in_exec = true;
-        globals.insert("untyped_code_alias".to_owned(), untyped_code);
+        globals.insert(
+            crate::backend::linker_common::SymStr::new("untyped_code_alias"),
+            untyped_code,
+        );
         let mut non_dynamic = dso_sym_at(STT_OBJECT, "libfixture.so", 0x1000);
         non_dynamic.is_dynamic = false;
-        globals.insert("non_dynamic".to_owned(), non_dynamic);
+        globals.insert(
+            crate::backend::linker_common::SymStr::new("non_dynamic"),
+            non_dynamic,
+        );
         let preemptible_tls = crate::common::fx_hash::FxHashSet::default();
 
         let (plt_names, got_entries, _, _, _) =

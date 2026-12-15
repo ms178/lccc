@@ -134,8 +134,8 @@ pub use mapfile::{LinkMap, MapArchiveMember, MapSectionContribution, build_link_
 
 // symbols.rs
 pub use symbols::{
-    GlobalSymbolOps, InputSection, OutputSection, image_init_fini, import_strong_refs,
-    is_dynamic_visibility, is_exported_dynamic_symbol, is_layout_anchor_symbol,
+    GlobalSymbolOps, InputSection, LinkerSymbolKey, OutputSection, image_init_fini,
+    import_strong_refs, is_dynamic_visibility, is_exported_dynamic_symbol, is_layout_anchor_symbol,
     is_linker_defined_symbol, is_valid_c_identifier_for_section, merge_object_visibility,
     most_constraining_visibility, resolve_start_stop_symbols, shared_def_overrides_common,
 };

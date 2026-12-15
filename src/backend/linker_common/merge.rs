@@ -323,15 +323,15 @@ pub fn is_debug_section_name(name: &str) -> bool {
 }
 
 /// Allocate SHN_COMMON symbols into the .bss output section.
-pub fn allocate_common_symbols_elf64<G: GlobalSymbolOps>(
-    globals: &mut FxHashMap<String, G>,
+pub fn allocate_common_symbols_elf64<K: super::symbols::LinkerSymbolKey, G: GlobalSymbolOps>(
+    globals: &mut FxHashMap<K, G>,
     output_sections: &mut Vec<OutputSection>,
     sort_common: CommonSortOrder,
 ) -> Result<(), String> {
     let mut common_syms: Vec<(String, u64, u64)> = globals
         .iter()
         .filter(|(_, sym)| sym.section_idx() == SHN_COMMON && sym.is_defined())
-        .map(|(name, sym)| (name.clone(), sym.value().max(1), sym.size()))
+        .map(|(name, sym)| (name.as_str().to_owned(), sym.value().max(1), sym.size()))
         .collect();
     if common_syms.is_empty() {
         return Ok(());
@@ -372,7 +372,7 @@ pub fn allocate_common_symbols_elf64<G: GlobalSymbolOps>(
         bss_off = bss_off
             .checked_next_multiple_of(*alignment)
             .ok_or_else(|| format!("COMMON alignment overflows .bss for '{name}'"))?;
-        if let Some(sym) = globals.get_mut(name) {
+        if let Some(sym) = globals.get_mut(name.as_str()) {
             sym.set_common_bss(bss_off);
         }
         if *alignment > output_sections[bss_idx].alignment {

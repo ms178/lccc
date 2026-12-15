@@ -1,10 +1,12 @@
 # LCCC Engineering Backlog — "Maybach" edition
 
-Rewritten 2026-11-20 against `dbdadc9` (`main`). Every status in this file was
-re-checked on that tree: §2 lists the probes that were run, and an item whose
-text says "measured" carries its own date. Closed work is deleted, not struck
-through — `git log -- backlog.md` is the history, and per-session narratives live
-in [`engineering/journal/`](engineering/journal/README.md).
+Rewritten 2026-11-20 against `dbdadc9` (`main`); LB-40 was revalidated on
+2026-12-11 against `b536368` plus the PR's SymStr/benchmark changes. Section 2 is
+a dated historical baseline, not a current-tree status inventory. Later
+measurements are tagged with their own date, binary, and workload; items not
+revalidated remain open and must be reprobed before work starts. Closed work is
+deleted, not struck through — `git log -- backlog.md` is the history, and
+per-session narratives live in [`engineering/journal/`](engineering/journal/README.md).
 
 Method doctrine: [`engineering/agent/RULES.md`](engineering/agent/RULES.md).
 Do-not-retry grounds: [`engineering/DECISIONS.md`](engineering/DECISIONS.md).
@@ -694,34 +696,64 @@ file as its own item.
 **Gates.** Runs in `ci_local.sh --fast` only for the small subset; full set in
 the slow job. **Effort** S · **ROI** 3.0.
 
-### LB-40 · P1 · M — lccc-ld is 4.05× mold and 2.06× lld: the symbol map is the workload
+### LB-40 · P1 · M — x86-64 linker symbol-map and emission costs
 
-**Measured** (2026-12-10, `docs/LINK-PERF-2026-12-10.md`, 102 objects /
-100,203 symbols / 100,003 distinct global names, `-pie --no-gc-sections`):
-lccc-ld ~201 ms CPU, lld 97.8 ms, mold 49.8 ms, bfd 813.6 ms. Instruction
-counts (deterministic, what the fixes are gated on): base `6e9cc69`
-1,183.5 M → `f885e27` (section-merge class interner) 1,160.9 M → `379fba2`
-(`.symver` alias-pass skip) 1,139.0 M, both **byte-identical output**.
+**Historical profile (2026-12-10, before the current SymStr adoption).** The
+102-object CorpusScaling workload has 100,203 symbols / 100,003 distinct global
+names. On that earlier build, 10.5% of Callgrind instructions were in
+`HashMap<String, GlobalSymbol>` insert/get, alongside 6.0% in memcpy and 5.3%
+in malloc/free. The 1.139-billion-instruction profile also identified
+`register_symbols_elf64`, symtab sorting/key-array creation, object parsing, and
+`.eh_frame` packing as remaining costs. Those inclusive percentages are a
+historical profile, not a post-change attribution; see
+[`docs/LINK-PERF-2026-12-10.md`](docs/LINK-PERF-2026-12-10.md).
 
-**Where the rest goes.** ~10.5 % of the link is `hashbrown` insert/get on
-`HashMap<String, GlobalSymbol>` (three monomorphisations), plus a large
-share of `__memcpy_avx_unaligned_erms` 6.0 % and malloc/free 5.3 % — the
-`String` key copies and frees 100,003 names that `SymStr` (24 B, inline
-≤ 23 B, `Borrow<str>`, `Hash`) already holds allocation-free in the parsed
-inputs. Then the symtab `sort_unstable_by` closure #59 17.2 % (u128 prefix
-already optimal; an index sort was measured worse, see MB-20 note), symtab
-key-array construction 2.0 M Ir, `parse_elf64_object_backed` 15.2 %,
-`pack_eh_frame_sections` 7.5 %, `reserve_rehash` 0.40 %.
+**Landed and revalidated (2026-12-11, x86 linker path).** `GlobalSymbols` now
+uses the existing 24-byte `SymStr` key (inline through 23 bytes). Shared linker
+helpers are generic over `String` and `SymStr`, so ARM/RISC-V retain their
+existing key type. The x86 executable/shared emitters also use `SymStr` for
+ordered dynsym names, borrow `&str` membership keys, and avoid allocating
+version-stripped symbol names; `.dynstr` deduplicates through `SymStr` keys.
+The x86 `lccc-ld` fastbuild passed `cargo check --all-targets` with
+`RUSTFLAGS=-D warnings`, 11,141 library tests, and the x86 linker suite (332
+pass, 0 fail, 0 warn, 28 environment skips).
 
-**Plan, in measured order.** (1) Key `globals` on `SymStr` (or an interned
-`u32` arena) — ~54 signatures, its own PR, byte-identical output gate.
-(2) One `globals.reserve` computed from the inputs' `.symtab` sizes before
-the first object, instead of per-object. (3) Build the symtab key array
-once outside the emission loop. (4) Bump arena for the parse phase.
-**Gates.** Byte-identical output on the corpus + `hello` + asm-diff set,
-Callgrind instruction count with 3 % tolerance, `taskset`-pinned child-CPU
-A/B (wall clock on this 2-vCPU host drifts ±10 %; do not gate on it).
+**A/B evidence.** All comparisons used byte-identical outputs and CPU-0-pinned
+fastbuild binaries: baseline SHA-256
+`931d904650682ea19fec8c54885610ecbc7c827a3beba814b9eedd52190e0e0d`, candidate
+SHA-256 `35690d0f5b7f1928d417973c2e8a1aebf7525204711caae8a09564d3050afe98`.
+The 100k-symbol test used 21 rounds of the corrected, rotating-order
+`scripts/ld_bench.py`; paired intervals use 20,000 bootstrap resamples. The
+PLT/GOT case used `scripts/ld_plt_got_bench.py` (21 paired rounds, built-in
+10,000-resample intervals). The shared-export case used `scripts/ld_bench.py`
+with `--args '-shared -o {out}'` for 21 rotating rounds over one assembly object
+with 50,000 short exported functions.
 
+| Workload | Median child CPU (before → after) | Median wall (before → after) | Paired improvement, CPU / wall (95% CI) | Identical output SHA-256 |
+|---|---:|---:|---:|---|
+| CorpusScaling: 102 objects, 100,203 symbols, `-pie --no-gc-sections` | 276.1 → 245.7 ms | 277.5 → 246.7 ms | 8.87% (7.13–12.05%) / 8.86% (7.09–11.83%) | `5167dd5abaf8e4c473d056e36cac8dae671dd577db1b6af9095a80b2d03f306c` |
+| x86-64 dynamic executable: 10,000 unique imported functions / PLT references | 45.336 → 40.249 ms | 46.711 → 41.545 ms | 15.60% (8.66–20.51%) / 15.18% (7.74–20.52%) | `3981fd275b69d9766c1e3d3972aab27f8328f1bbaf17e459f4ee71d3bf239823` |
+| x86-64 shared object: 50,000 short exported functions | 144.4 → 91.2 ms | 145.7 → 92.4 ms | 36.95% (34.57–37.85%) / 36.83% (34.42–37.76%) | `8ad55fa3a6632dc8cc99ca9e93f9cefab925b449e7ea990f28ed1e72b04bedb6` |
+
+The unique-import case shows a clear win; the repeated-import/small controls
+have no consistent CPU gain. The large-export shared-object case benefits most.
+The representative 100k-symbol link improves by about 9%, **not 10×**; no
+across-the-board 10× claim is supported. `valgrind`/Callgrind was unavailable
+for the current build, so the historical instruction profile has not been
+replaced with a post-change profile.
+
+**Remaining plan.** (1) Re-profile the new build when Callgrind is available;
+do not treat old instruction shares as current. (2) Consider symtab key-array
+reuse only if it can be reused across phases—the measured direct-collection
+and shared-sort prototypes regressed or failed to reduce instructions. (3)
+Keep the existing per-object `globals.reserve`: an exact-corpus one-time
+reserve was faster but is an optimistic bound that ignores preflight cost,
+duplicate-heavy inputs, and iterative archive extraction. (4) Revisit a parse
+arena only after a current profile shows allocator cost remains material.
+**Gates for further changes.** Strict all-target build, linker differential
+suite, byte-identical corpus/fixture outputs, and CPU-pinned A/B with rotating
+order. Callgrind instruction counts are required when available; this host
+provided no Callgrind executable.
 ### LB-41 · P1 · M — `-static-pie`: ungate only after the dynamic-section builder learns to compose
 
 The refusal at `src/bin/lccc_ld.rs:1299` and `src/driver/cli.rs:4503` cites

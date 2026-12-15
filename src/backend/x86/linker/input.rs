@@ -15,7 +15,7 @@ use crate::backend::linker_common;
 pub(super) fn load_file(
     path: &str,
     objects: &mut linker_common::ObjectSet,
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     needed_sonames: &mut Vec<String>,
     lib_paths: &[String],
     whole_archive: bool,
@@ -38,7 +38,7 @@ pub(super) fn load_file(
 pub(super) fn load_file_as_needed(
     path: &str,
     objects: &mut linker_common::ObjectSet,
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     needed_sonames: &mut Vec<String>,
     lib_paths: &[String],
     whole_archive: bool,
@@ -62,7 +62,7 @@ pub(super) fn load_file_as_needed(
 pub(super) fn load_library_as_needed(
     path: &str,
     objects: &mut linker_common::ObjectSet,
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     needed_sonames: &mut Vec<String>,
     lib_paths: &[String],
     whole_archive: bool,
@@ -113,7 +113,7 @@ fn resolve_script_input(
 fn load_file_depth(
     path: &str,
     objects: &mut linker_common::ObjectSet,
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     needed_sonames: &mut Vec<String>,
     lib_paths: &[String],
     whole_archive: bool,

@@ -6,6 +6,41 @@
 
 use super::types::{DynSymbol, Elf64Object, Elf64Symbol};
 
+/// Key type for a backend's global symbol table.
+///
+/// The shared linker algorithms only need string lookup and insertion by a
+/// symbol name. Keeping that contract generic lets the x86 backend store
+/// parsed names as `SymStr` (inline for the common short ELF names), while
+/// other backends may continue to use `String` until their own migrations are
+/// measured and validated.
+pub trait LinkerSymbolKey: std::borrow::Borrow<str> + Eq + std::hash::Hash {
+    /// Construct a key from a symbol name.
+    fn from_name(name: &str) -> Self;
+
+    /// Borrow the key's name without allocating.
+    fn as_str(&self) -> &str;
+}
+
+impl LinkerSymbolKey for String {
+    fn from_name(name: &str) -> Self {
+        name.to_owned()
+    }
+
+    fn as_str(&self) -> &str {
+        String::as_str(self)
+    }
+}
+
+impl LinkerSymbolKey for super::symstr::SymStr {
+    fn from_name(name: &str) -> Self {
+        Self::new(name)
+    }
+
+    fn as_str(&self) -> &str {
+        super::symstr::SymStr::as_str(self)
+    }
+}
+
 /// Reference to one input section placed within an output section.
 pub struct InputSection {
     pub object_idx: usize,
@@ -103,9 +138,9 @@ pub fn most_constraining_visibility(a: u8, b: u8) -> u8 {
 /// Running after resolution also makes the result independent of the order
 /// in which definitions replaced references.  Shared-library symbols never
 /// contribute: those are resolved against, not linked in.
-pub fn merge_object_visibility<G: GlobalSymbolOps>(
+pub fn merge_object_visibility<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     objects: &[super::types::Elf64Object],
-    globals: &mut crate::common::fx_hash::FxHashMap<String, G>,
+    globals: &mut crate::common::fx_hash::FxHashMap<K, G>,
 ) {
     for obj in objects {
         for sym in &obj.symbols {
@@ -369,8 +404,8 @@ pub fn is_dynamic_visibility(vis: u8) -> bool {
 /// Decided from definedness alone, so it can size `.dynamic` before layout:
 /// symbol VALUES are not final until after it, and a value-dependent test
 /// would reserve fewer entries than emission writes.
-pub fn image_init_fini<G: GlobalSymbolOps>(
-    globals: &crate::common::fx_hash::FxHashMap<String, G>,
+pub fn image_init_fini<K: LinkerSymbolKey, G: GlobalSymbolOps>(
+    globals: &crate::common::fx_hash::FxHashMap<K, G>,
 ) -> (bool, bool) {
     let defined = |name: &str| {
         globals

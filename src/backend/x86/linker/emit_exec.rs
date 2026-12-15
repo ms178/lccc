@@ -13,7 +13,7 @@ use super::reloc_field::{self, w8_checked, w16_checked, w32_checked};
 use super::types::{BASE_ADDR, GlobalSymbol, LocalSlots, PAGE_SIZE};
 use crate::backend::elf::{STV_DEFAULT, STV_PROTECTED, elf64_sym_entry, push_strtab_name};
 use crate::backend::linker_common::shdr::{HDR_NOT_EMITTED, emitted_hdr};
-use crate::backend::linker_common::{self, DynStrTab, OutputSection};
+use crate::backend::linker_common::{self, DynStrTab, OutputSection, SymStr};
 
 /// The dynsym NAME for a dynamic symbol reference. Versioned references are
 /// keyed in the global table by their full object-file name ("memcpy@GLIBC_2.2.5"),
@@ -52,7 +52,7 @@ fn dynsym_emit_name(name: &str) -> &str {
 /// gate this supersedes: refusing is strictly worse than linking
 /// correctly.)
 pub(super) fn preemptible_tls_names(
-    globals: &FxHashMap<String, GlobalSymbol>,
+    globals: &super::types::GlobalSymbols,
     is_pie: bool,
     is_static: bool,
     export_dynamic: bool,
@@ -81,7 +81,7 @@ pub(super) fn preemptible_tls_names(
                     && g.visibility == STV_DEFAULT
                     && exports.exports(name, g)
             })
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.to_string())
             .collect()
     })
     .unwrap_or_default()
@@ -137,7 +137,7 @@ impl<'a> ExecExports<'a> {
 pub(super) fn emit_executable(
     objects: &[ElfObject],
     interp: Option<&[u8]>,
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     output_sections: &mut [OutputSection],
     section_map: &FxHashMap<(usize, usize), (usize, u64)>,
     // Sections dropped by `--gc-sections`, COMDAT dedup, ICF folding or dead-FDE
@@ -268,7 +268,7 @@ pub(super) fn emit_executable(
     // 1. Non-hashed symbols (PLT imports, GLOB_DAT imports) - these are undefined
     // 2. Hashed symbols (copy-reloc symbols) - these are defined and must be
     //    findable through .gnu.hash so the dynamic linker can redirect references
-    let mut dyn_sym_names: Vec<String> = Vec::new();
+    let mut dyn_sym_names: Vec<SymStr> = Vec::new();
     // Membership is temporary; borrow the names from the input lists and
     // copy them only into the ordered dynsym vector, not a second owned set.
     let mut dyn_sym_seen: crate::common::fx_hash::FxHashSet<&str> =
@@ -280,7 +280,7 @@ pub(super) fn emit_executable(
     let is_canonical_plt = |name: &str| globals.get(name).is_some_and(|g| g.canonical_plt);
     for name in plt_names {
         if !is_canonical_plt(name) && dyn_sym_seen.insert(name.as_str()) {
-            dyn_sym_names.push(name.clone());
+            dyn_sym_names.push(SymStr::new(name));
         }
     }
     for (name, is_plt) in got_entries {
@@ -289,10 +289,10 @@ pub(super) fn emit_executable(
             && !is_canonical_plt(name)
             && !dyn_sym_seen.contains(name.as_str())
         {
-            if let Some(gsym) = globals.get(name) {
+            if let Some(gsym) = globals.get(name.as_str()) {
                 if gsym.is_dynamic && !gsym.copy_reloc {
                     dyn_sym_seen.insert(name.as_str());
-                    dyn_sym_names.push(name.clone());
+                    dyn_sym_names.push(SymStr::new(name));
                 }
             }
         }
@@ -302,7 +302,7 @@ pub(super) fn emit_executable(
 
     // Collect copy relocation symbols - these go AFTER non-hashed symbols
     // and are included in the .gnu.hash table
-    let copy_reloc_syms: Vec<(String, u64)> = globals
+    let copy_reloc_syms: Vec<(SymStr, u64)> = globals
         .iter()
         .filter(|(_, g)| g.copy_reloc)
         .map(|(n, g)| (n.clone(), g.size))
@@ -314,7 +314,7 @@ pub(super) fn emit_executable(
     }
     for name in plt_names {
         if is_canonical_plt(name) && dyn_sym_seen.insert(name.as_str()) {
-            dyn_sym_names.push(name.clone());
+            dyn_sym_names.push(SymStr::new(name));
         }
     }
 
@@ -324,7 +324,7 @@ pub(super) fn emit_executable(
     // addend alone -- reproducing the very bug this fixes.
     for r in abs_dyn_relocs {
         if dyn_sym_seen.insert(r.name.as_str()) {
-            dyn_sym_names.push(r.name.clone());
+            dyn_sym_names.push(SymStr::new(&r.name));
         }
     }
 
@@ -336,7 +336,7 @@ pub(super) fn emit_executable(
         layout_opts.dynamic_list.as_ref(),
         export_dynamic_symbols,
     ) {
-        let mut exported: Vec<&String> = globals
+        let mut exported: Vec<&crate::backend::linker_common::SymStr> = globals
             .iter()
             .filter(|(name, g)| exports.exports(name, g))
             .map(|(name, _)| name)
@@ -357,8 +357,8 @@ pub(super) fn emit_executable(
     //
     // Version requirements of the imports, one `Verneed` per NEEDED provider
     // (`linker_common::symver`, shared by every lccc-ld dynamic output).
-    let import_version = |name: &String| {
-        let gs = globals.get(name)?;
+    let import_version = |name: &SymStr| {
+        let gs = globals.get(name.as_str())?;
         if !gs.is_dynamic {
             return None;
         }
@@ -400,7 +400,7 @@ pub(super) fn emit_executable(
             !n.is_empty()
                 && !*p
                 && (globals
-                    .get(n)
+                    .get(n.as_str())
                     .map(|g| g.is_dynamic && !g.copy_reloc)
                     .unwrap_or(false)
                     || preemptible_tls.contains(n))
@@ -607,7 +607,7 @@ pub(super) fn emit_executable(
     // Entry 0: VER_NDX_LOCAL for the null symbol
     versym_data.extend_from_slice(&0u16.to_le_bytes());
     for name in &dyn_sym_names {
-        if let Some(gs) = globals.get(name) {
+        if let Some(gs) = globals.get(name.as_str()) {
             if gs.is_dynamic {
                 let idx = match gs.from_lib.as_deref() {
                     Some(lib) => verneed_plan.index_of(lib, gs.version.as_deref()),
@@ -1356,7 +1356,7 @@ pub(super) fn emit_executable(
     // Allocate BSS space for copy-relocated symbols.
     // Symbols that are aliases (same from_lib + lib_sym_value) share the same BSS slot.
     let copy_group_max = copy_group_max_sizes(copy_reloc_syms.iter().filter_map(|(name, size)| {
-        globals.get(name).and_then(|g| {
+        globals.get(name.as_str()).and_then(|g| {
             g.from_lib
                 .as_ref()
                 .map(|lib| ((lib.clone(), g.lib_sym_value), *size))
@@ -1364,7 +1364,7 @@ pub(super) fn emit_executable(
     }));
     let mut copy_reloc_addr_map: FxHashMap<(String, u64), u64> = FxHashMap::default(); // (lib, lib_value) -> bss_addr
     for (name, size) in &copy_reloc_syms {
-        let gsym = globals.get(name).cloned();
+        let gsym = globals.get(name.as_str()).cloned();
         let key = gsym.as_ref().and_then(|g| {
             g.from_lib
                 .as_ref()
@@ -1388,7 +1388,7 @@ pub(super) fn emit_executable(
             bss_size = aligned - bss_addr + size;
             aligned
         };
-        if let Some(gsym) = globals.get_mut(name) {
+        if let Some(gsym) = globals.get_mut(name.as_str()) {
             gsym.value = addr;
             gsym.defined_in = Some(usize::MAX); // sentinel: defined via copy reloc
         }
@@ -1479,24 +1479,26 @@ pub(super) fn emit_executable(
         rela_iplt_size,
     };
     for sym in &get_standard_linker_symbols(&linker_addrs) {
-        let entry = globals.entry(sym.name.to_string()).or_insert(GlobalSymbol {
-            value: 0,
-            size: 0,
-            info: (sym.binding << 4),
-            defined_in: None,
-            from_lib: None,
-            plt_idx: None,
-            got_idx: None,
-            section_idx: SHN_ABS,
-            is_dynamic: false,
-            copy_reloc: false,
-            canonical_plt: false,
-            visibility: 0,
-            lib_sym_value: 0,
-            lib_in_exec: false,
-            version: None,
-            absolute: false,
-        });
+        let entry = globals
+            .entry(crate::backend::linker_common::SymStr::new(&sym.name))
+            .or_insert(GlobalSymbol {
+                value: 0,
+                size: 0,
+                info: (sym.binding << 4),
+                defined_in: None,
+                from_lib: None,
+                plt_idx: None,
+                got_idx: None,
+                section_idx: SHN_ABS,
+                is_dynamic: false,
+                copy_reloc: false,
+                canonical_plt: false,
+                visibility: 0,
+                lib_sym_value: 0,
+                lib_in_exec: false,
+                version: None,
+                absolute: false,
+            });
         if entry.defined_in.is_none() && !entry.is_dynamic {
             entry.value = sym.value;
             entry.defined_in = Some(usize::MAX); // sentinel: linker-defined
@@ -1510,7 +1512,7 @@ pub(super) fn emit_executable(
     // These are created for output sections whose names are valid C identifiers,
     // when there are undefined references to those symbols.
     for (name, addr) in linker_common::resolve_start_stop_symbols(output_sections) {
-        if let Some(entry) = globals.get_mut(&name) {
+        if let Some(entry) = globals.get_mut(name.as_str()) {
             if entry.defined_in.is_none() && !entry.is_dynamic {
                 entry.value = addr;
                 entry.defined_in = Some(usize::MAX);
@@ -1531,7 +1533,7 @@ pub(super) fn emit_executable(
     // Save the original (resolver) addresses for IFUNC GOT initialization.
     let mut ifunc_resolver_addrs: Vec<u64> = Vec::new();
     for (i, name) in ifunc_symbols.iter().enumerate() {
-        if let Some(gsym) = globals.get_mut(name) {
+        if let Some(gsym) = globals.get_mut(name.as_str()) {
             ifunc_resolver_addrs.push(gsym.value);
             gsym.value = iplt_addr + (i as u64) * iplt_entry_size;
         }
@@ -1937,7 +1939,7 @@ pub(super) fn emit_executable(
         ));
     }
 
-    let sym_names: Vec<(&String, &GlobalSymbol)> = globals
+    let sym_names: Vec<(&crate::backend::linker_common::SymStr, &GlobalSymbol)> = globals
         .iter()
         .filter(|(_, g)| {
             emit_symtab
@@ -1991,7 +1993,7 @@ pub(super) fn emit_executable(
     // indirection on every comparison cost more than the wider swap saved:
     // 57.8M instructions vs 53.7M for this version on the 20k-symbol profile.
     // Keeping the tuple sort.
-    let mut keyed: Vec<(u128, &String, &GlobalSymbol)> = sym_names
+    let mut keyed: Vec<(u128, &crate::backend::linker_common::SymStr, &GlobalSymbol)> = sym_names
         .iter()
         .map(|(n, g)| {
             let b = n.as_bytes();
@@ -2005,7 +2007,7 @@ pub(super) fn emit_executable(
         a.0.cmp(&b.0)
             .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
     });
-    let sym_names: Vec<(&String, &GlobalSymbol)> =
+    let sym_names: Vec<(&crate::backend::linker_common::SymStr, &GlobalSymbol)> =
         keyed.into_iter().map(|(_, n, g)| (n, g)).collect();
     let bss_header = output_sections
         .iter()
@@ -2460,7 +2462,7 @@ pub(super) fn emit_executable(
         for name in &dyn_sym_names {
             let no = dynstr.get_offset(dynsym_emit_name(name)) as u32;
             w32(&mut out, ds, no);
-            if let Some(gsym) = globals.get(name) {
+            if let Some(gsym) = globals.get(name.as_str()) {
                 if gsym.copy_reloc {
                     if ds + 5 < out.len() {
                         // Preserve the library's type: GNU ld publishes a
@@ -2564,7 +2566,7 @@ pub(super) fn emit_executable(
             if name.is_empty() || *is_plt {
                 continue;
             }
-            let gsym_info = globals.get(name);
+            let gsym_info = globals.get(name.as_str());
             let is_dynamic = gsym_info
                 .map(|g| g.is_dynamic && !g.copy_reloc)
                 .unwrap_or(false)
@@ -2582,7 +2584,7 @@ pub(super) fn emit_executable(
                 // TLS symbols get R_X86_64_TPOFF64 (ld.so stores the TP offset);
                 // everything else gets GLOB_DAT.
                 let is_tls = globals
-                    .get(name)
+                    .get(name.as_str())
                     .map(|g| (g.info & 0xf) == STT_TLS)
                     .unwrap_or(false);
                 let rtype = if is_tls {
@@ -2626,7 +2628,7 @@ pub(super) fn emit_executable(
 
         // R_X86_64_COPY relocations for copy-relocated symbols
         for (name, _) in &copy_reloc_syms {
-            if let Some(gsym) = globals.get(name) {
+            if let Some(gsym) = globals.get(name.as_str()) {
                 let si = dyn_sym_index.get(name.as_str()).copied().unwrap_or(0);
                 let copy_addr = gsym.value;
                 w64(&mut out, rd, copy_addr);
@@ -2838,7 +2840,7 @@ pub(super) fn emit_executable(
             if name.is_empty() || *is_plt {
                 continue;
             }
-            if let Some(gsym) = globals.get(name) {
+            if let Some(gsym) = globals.get(name.as_str()) {
                 if gsym.defined_in.is_some() && !gsym.is_dynamic {
                     let sym_val = gsym.value;
                     if has_tls && (gsym.info & 0xf) == STT_TLS {
@@ -2962,7 +2964,7 @@ pub(super) fn emit_executable(
     // suffices. The old `.clone()` deep-copied the entire map — 40k String
     // keys + values — on EVERY link (several ms and a peak-RSS spike on
     // symbol-heavy inputs) for no semantic benefit.
-    let globals_snap: &FxHashMap<String, GlobalSymbol> = globals;
+    let globals_snap: &super::types::GlobalSymbols = globals;
 
     // Precomputed ordinal of each non-PLT GOT entry (index into the .got
     // section). Replaces per-relocation prefix scans that were O(GOT^2).
@@ -4506,7 +4508,7 @@ fn containing_section_hdr(
 pub(super) fn resolve_sym(
     obj_idx: usize,
     sym: &Symbol,
-    globals: &FxHashMap<String, GlobalSymbol>,
+    globals: &super::types::GlobalSymbols,
     section_map: &FxHashMap<(usize, usize), (usize, u64)>,
     output_sections: &[OutputSection],
     plt_addr: u64,
