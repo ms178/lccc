@@ -1050,7 +1050,8 @@ pub fn emit_executable(
                 got_symbol_entries.push((slot_addr, key.to_string(), 0));
                 0
             } else {
-                if is_pie && kind == GotKind::Addr && gs.defined && !gs.absolute && !gs.placeholder {
+                if is_pie && kind == GotKind::Addr && gs.defined && !gs.absolute && !gs.placeholder
+                {
                     relative_entries.push((slot_addr, gs.value));
                 }
                 gs.value
