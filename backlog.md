@@ -2878,6 +2878,13 @@ silently reinterpret historical measurements as results for this head.
 
 ### Current snapshot and interpretation
 
+The compiler's general runtime objective is to beat the best available compiler on
+representative real workloads, not to manufacture a universal 10× claim. A 10×
+result is meaningful only when tied to a named workload, target CPU, reference
+compiler, correctness checksum, paired timing distribution and reproducible
+command. Static instruction-count improvements are screening evidence, never
+proof of wall-clock speedup.
+
 - The inspected tree has 12,456 Git tree entries (including directories),
   833 Rust source files under `src/`, and 6,128 entries under `tests/`.
 - The [main CI run for `9455a3b`](https://github.com/ms178/lccc/actions/runs/49528527550)
@@ -2890,7 +2897,7 @@ silently reinterpret historical measurements as results for this head.
   was published on 2026-11-27. **Do not pin the main toolchain to a point
   release merely to name it**; keep the rolling stable policy and adopt new
   stable APIs when they improve safety, correctness or measured performance.
-- The checked-in `scripts/audit_census_baseline.json` contains
+- The checked-in `scripts/audit_census_baseline.json` (the committed ratchet baseline, not a new scan of this head) contains
   `knob_literals = 579` and `knobs_undocumented = 244`, while AU-10's prose
   says 576 environment knobs and 248 undocumented. That JSON is a ratchet
   baseline, not a fresh census of this commit. Re-run
@@ -2898,86 +2905,40 @@ silently reinterpret historical measurements as results for this head.
   `--list-undocumented-knobs` before updating either count; do not copy the
   baseline into the prose as though it were a new measurement.
 
-### CLI-01 · P1 · S — non-Unicode argv is converted into an internal compiler error
+### CLI-01 · P1 · S — non-Unicode filesystem paths remain unsupported end to end
 
-**Why.** `src/lib.rs:158` collects `std::env::args()` into `Vec<String>`.
-Rust documents that this iterator panics during iteration if any process
-argument is not valid Unicode and recommends `args_os()` when that is not
-acceptable ([`args` contract](https://doc.rust-lang.org/std/env/fn.args.html)).
-On Unix, path components are byte sequences and need not be UTF-8. A perfectly
-valid source pathname or `-o` pathname containing a non-UTF-8 byte therefore
-panics in the worker thread; the join handler reports the generic
-`ccc: internal error (thread panicked)` instead of compiling the file or
-issuing a path-specific diagnostic.
+**Mitigation in this PR.** `compiler_main` now reads `std::env::args_os()`
+and converts arguments fallibly. A non-Unicode argument produces a normal
+command-line diagnostic with the argument index and escaped value; it no
+longer panics inside `std::env::args()` and is no longer misreported as an
+internal compiler error. A unit regression covers both valid UTF-8 arguments
+and a Unix argument containing an invalid UTF-8 byte.
 
-This is not fixed by changing only the entry point to `args_os()` and then
-calling `to_string_lossy()`. The CLI boundary is string-based throughout:
-`Driver::parse_cli_args` accepts `&[String]`
-(`src/driver/cli.rs:1969`), and `Driver` stores input and output paths as
-`Vec<String>` and `String` (`src/driver/pipeline.rs:60`). That representation
-cannot preserve arbitrary platform path values. The source reader's ability
-to tolerate non-UTF-8 *file contents* does not solve non-UTF-8 *pathnames*.
+**Remaining defect.** This is a crash fix, not full path support. The driver
+still stores input/output/include/dependency paths as `String`, and the
+preprocessor/source manager use textual path representations. Converting
+invalid bytes with `to_string_lossy()` would compile a different path and is
+not an acceptable workaround.
 
 **Plan.**
-1. Change argv ingestion to `std::env::args_os()`. Classify option spellings
-   using their textual grammar, but retain path operands as `OsString` /
-   `PathBuf`; do not lossy-convert path values.
-2. Migrate path-bearing driver state and interfaces (at minimum input files,
-   `-o`, include/forced-include operands, dependency-file paths and paths
-   passed to child processes) to `PathBuf` / `OsString`. Keep textual
-   compiler options and diagnostics as `String`.
-3. Derive default output names with `Path` / `OsStr` operations, and make
-   diagnostics render non-Unicode paths deterministically without changing
-   the path passed to the filesystem or subprocess.
-4. Add an end-to-end Unix regression that creates a C source file and output
-   file whose names contain a non-UTF-8 byte, invokes LCCC with those byte
-   arguments, and verifies the object is produced. Cover a non-UTF-8 include
-   directory and dependency-output path as well. Keep the existing UTF-8
-   CLI contract tests unchanged.
+1. Migrate path operands and path-bearing state from `String` to
+   `OsString`/`PathBuf` across argv expansion, `Driver`, include search,
+   preprocessing, source management, dependency generation, assembler/linker
+   invocations and diagnostics.
+2. Keep option grammar and C source text as UTF-8, but keep filesystem path
+   bytes lossless through every open/stat/rename and child-process boundary.
+3. Derive default output and dependency names with `Path`/`OsStr`
+   operations; add escaped, deterministic diagnostics without altering the
+   pathname.
+4. Add end-to-end Unix fixtures with non-UTF-8 source, output, include and
+   dependency paths; exercise response-file and subprocess paths as well.
+   Mutation-test each gate by restoring the String/lossy conversion.
 
-**Accept.** No panic/ICE for a valid non-UTF-8 pathname; input, output,
-include and dependency paths reach the OS byte-for-byte; ordinary UTF-8
-option parsing and GCC-compatible diagnostics remain unchanged. Mutation-test
-the regression by restoring the `String`/lossy path.
+**Accept.** Non-UTF-8 pathnames compile and link byte-for-byte correctly on
+Unix; include resolution and dependency paths preserve their original bytes;
+no panic/ICE; all existing UTF-8 CLI compatibility fixtures remain unchanged.
 
 **Effort** L · **ROI** 3.8.
-
-### TOOLCHAIN-01 · P1 · S — a PR-triggered Rust 1.99.1 build lane conflicts with the no-MSRV policy
-
-**Why.** The default project policy is explicit: `Cargo.toml` has no
-`rust-version` floor and explains that the old MSRV promise was retired in
-favour of current stable. The canonical toolchain installer pins Rust 1.100.1,
-and the main CI uses `stable`. However,
-`.github/workflows/debian-oracle.yml` is triggered by every pull request to
-`main`, sets `RUSTUP_TOOLCHAIN: 1.99.1`, installs
-`dtolnay/rust-toolchain@1.99.1`, and builds the current checkout. The
-scheduled/manual kernel workflow also builds with 1.99.1. This may be a useful
-backward-compatibility experiment, but it is an undeclared source-compatibility
-constraint and will reject use of stable APIs or language features introduced
-after 1.99.1, even though the primary toolchain is 1.100.1.
-
-**Plan.**
-1. Decide and document the intended contract: latest stable only, or an
-   explicitly supported older compiler floor.
-2. For a latest-stable-only project, change the PR-triggered Debian lane to
-   use the repository's `rust-toolchain.toml` channel (or make the older
-   compiler run informational/non-blocking). Keep the exact Debian GCC
-   version check independent of the Rust compiler version.
-3. If Rust 1.99.1 compatibility is intentional, declare the actual floor in
-   `Cargo.toml`, retain a dedicated compatibility lane, and document why the
-   project deliberately avoids post-1.99.1 stable APIs. Audit the other
-   hard-coded workflow pins and the compiler-research workflow's stale
-   `1.99.1` cache description at the same time.
-4. Add a workflow-policy check that compares compiler-build jobs against the
-   declared toolchain policy, so a hidden version floor cannot return.
-
-**Accept.** Every PR build lane has an explicit, internally consistent Rust
-version contract. Under the latest-stable policy, source changes using stable
-Rust 1.100.1 APIs pass all PR-triggered build lanes. Under an MSRV policy, the
-floor is declared and the old-version job is labelled as the compatibility
-gate rather than being an accidental second default.
-
-**Effort** S–M · **ROI** 3.5.
 
 ### PERF-01 · P1 · R (historical head; revalidation required) — recheck the Compiler Explorer stack regression
 
@@ -3007,31 +2968,3 @@ root-caused defect with a mutation-verified local gate. Never update the
 baseline merely to silence a regression.
 
 **Effort** S to revalidate; M if reproduced · **ROI** 3.7.
-
-### CISEC-01 · P2 · S — external GitHub Actions are selected by mutable tags
-
-**Why.** The inspected workflows reference external actions through mutable
-tags such as `actions/checkout@v7`, `actions/cache@v6`,
-`actions/upload-artifact@v7`, `actions/download-artifact@v8`, and
-`dtolnay/rust-toolchain@stable` / version tags. No full commit-SHA pinning
-was present in the inspected workflow set. These are build and benchmark
-workflows for a compiler, so action-tag retargeting is a supply-chain input
-to code that is compiled and executed in CI. The current workflow permission
-model is comparatively constrained (the main CI declares `contents: read`;
-write scopes appear in isolated publishing/diagnostic jobs), but tag-based
-action selection still weakens reproducibility and provenance. This is a
-hardening gap, not evidence of a current compromise.
-
-**Plan.**
-1. Pin every external action to a reviewed, full 40-character commit SHA;
-   retain the human-readable upstream version in a comment.
-2. Enable/configure Dependabot for `github-actions` so SHA updates arrive as
-   reviewable changes, and verify release notes and permissions during each
-   update.
-3. Add a workflow lint that rejects unpinned external `uses:` references;
-   allow local reusable workflows such as `./.github/workflows/...`.
-
-**Accept.** Every external action in active workflows is SHA-pinned, updates
-are reviewable, and the lint fails on a newly introduced mutable tag.
-
-**Effort** S–M · **ROI** 2.7.
