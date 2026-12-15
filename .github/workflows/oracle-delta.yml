@@ -23,7 +23,7 @@ jobs:
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -31,7 +31,7 @@ jobs:
         run: bash scripts/ci_enable_swap.sh
       - name: Install GCC header provider
         run: bash scripts/ci_install_gcc16.sh --base
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -43,7 +43,7 @@ jobs:
       - name: Execute three-vendor delta gate
         timeout-minutes: 25
         run: python3 scripts/oracle_delta_gate.py --strict --report results/oracle-delta/report.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: oracle-delta-${{ github.sha }}
