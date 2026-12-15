@@ -148,6 +148,30 @@ pub(crate) mod pgo;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+/// Convert process arguments to the compiler's textual option representation.
+///
+/// Rust's `std::env::args()` panics while iterating if any argument is not
+/// valid Unicode. Unix pathnames are arbitrary byte sequences, so malformed
+/// argv must be reported as a user input error, never as an internal compiler
+/// panic. The driver still has a String-based path model; until that is
+/// migrated end-to-end, reject non-Unicode arguments explicitly rather than
+/// lossy-converting them into a different pathname.
+fn collect_cli_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<Vec<String>, String> {
+    args.into_iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            arg.into_string().map_err(|arg| {
+                format!(
+                    "command-line argument {index} is not valid UTF-8 ({arg:?}); \
+                     non-UTF-8 path arguments are not supported yet"
+                )
+            })
+        })
+        .collect()
+}
+
 /// Shared entry point for all compiler binaries. Spawns the real work on a
 /// thread with a large stack so deeply recursive C files don't overflow.
 pub fn compiler_main() {
@@ -155,7 +179,7 @@ pub fn compiler_main() {
     let builder = std::thread::Builder::new().stack_size(STACK_SIZE);
     let handler = builder
         .spawn(|| {
-            let args: Vec<String> = std::env::args().collect();
+            let args = collect_cli_args(std::env::args_os())?;
             let mut driver = driver::Driver::new();
             if driver.parse_cli_args(&args)? {
                 return Ok(());
@@ -194,4 +218,41 @@ pub fn compiler_main() {
 /// `CCC_ISEL_STATS=1`). Exposed for the driver binary.
 pub fn isel_stats_report() {
     crate::backend::x86::codegen::isel::stats::report();
+}
+
+
+#[cfg(test)]
+mod cli_argument_tests {
+    use super::collect_cli_args;
+
+    #[test]
+    fn utf8_arguments_are_preserved() {
+        let args = vec![
+            std::ffi::OsString::from("lccc"),
+            std::ffi::OsString::from("-O2"),
+            std::ffi::OsString::from("source.c"),
+        ];
+        assert_eq!(
+            collect_cli_args(args).unwrap(),
+            vec!["lccc".to_string(), "-O2".to_string(), "source.c".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_arguments_are_reported_without_panicking() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let args = vec![
+            std::ffi::OsString::from("lccc"),
+            std::ffi::OsString::from_vec(b"source-\\xff.c".to_vec()),
+        ];
+        let error = collect_cli_args(args).unwrap_err();
+        assert!(error.contains("argument 1"), "{error}");
+        assert!(error.contains("not valid UTF-8"), "{error}");
+        assert!(
+            error.contains("non-UTF-8 path arguments are not supported yet"),
+            "{error}"
+        );
+    }
 }
