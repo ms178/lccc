@@ -69,10 +69,9 @@ fn load_inputs_into(
     undefined: &[String],
     lib_paths: &[String],
 ) -> Result<(), String> {
-    let mut globals: crate::common::fx_hash::FxHashMap<String, types::GlobalSymbol> =
-        crate::common::fx_hash::FxHashMap::default();
+    let mut globals: types::GlobalSymbols = crate::common::fx_hash::FxHashMap::default();
     for sym_name in undefined {
-        if globals.contains_key(sym_name) {
+        if globals.contains_key(sym_name.as_str()) {
             continue;
         }
         let fake = crate::backend::linker_common::Elf64Symbol {
@@ -85,7 +84,7 @@ fn load_inputs_into(
             size: 0,
         };
         globals.insert(
-            sym_name.clone(),
+            crate::backend::linker_common::SymStr::new(sym_name),
             <types::GlobalSymbol as crate::backend::linker_common::GlobalSymbolOps>::new_undefined(
                 &fake,
             ),

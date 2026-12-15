@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::dynamic::register_symbols_elf64;
 use super::parse_object::{parse_elf64_object, parse_elf64_object_at};
-use super::symbols::GlobalSymbolOps;
+use super::symbols::{GlobalSymbolOps, LinkerSymbolKey};
 use super::types::Elf64Object;
 use crate::backend::elf::{
     ELF_MAGIC, SHN_UNDEF, STB_WEAK, STT_FILE, STT_SECTION, parse_archive_members,
@@ -16,9 +16,9 @@ use crate::backend::elf::{
 };
 
 /// Check if an archive member defines any currently-undefined, non-dynamic symbol.
-fn member_resolves_undefined_generic<G: GlobalSymbolOps>(
+fn member_resolves_undefined_generic<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     obj: &Elf64Object,
-    globals: &FxHashMap<String, G>,
+    globals: &FxHashMap<K, G>,
 ) -> bool {
     for sym in &obj.symbols {
         if sym.is_undefined() || sym.is_local() {
@@ -57,10 +57,10 @@ fn member_resolves_undefined_generic<G: GlobalSymbolOps>(
 ///
 /// Given a list of parsed archive member objects, pull in members that define
 /// any currently-undefined global symbol. Repeat until no more progress.
-fn resolve_archive_members<G: GlobalSymbolOps>(
+fn resolve_archive_members<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     member_objects: &mut Vec<Elf64Object>,
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     should_replace_extra: fn(&G) -> bool,
 ) -> Result<(), String> {
     let mut changed = true;
@@ -87,11 +87,11 @@ fn resolve_archive_members<G: GlobalSymbolOps>(
 /// When `whole_archive` is true, all members are unconditionally included
 /// (equivalent to GNU ld's `--whole-archive` flag). This is essential for
 /// shared library creation from convenience archives (e.g., libtool).
-pub fn load_archive_elf64<G: GlobalSymbolOps>(
+pub fn load_archive_elf64<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     data: &[u8],
     archive_path: &str,
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     expected_machine: u16,
     should_replace_extra: fn(&G) -> bool,
     whole_archive: bool,
@@ -114,11 +114,11 @@ pub fn load_archive_elf64<G: GlobalSymbolOps>(
 ///
 /// Every member is a window into the one archive allocation, so member
 /// sections alias it directly instead of being copied out (see `secdata.rs`).
-pub fn load_archive_elf64_shared<G: GlobalSymbolOps>(
+pub fn load_archive_elf64_shared<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     buf: &std::sync::Arc<[u8]>,
     archive_path: &str,
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     expected_machine: u16,
     should_replace_extra: fn(&G) -> bool,
     whole_archive: bool,
@@ -139,11 +139,11 @@ pub fn load_archive_elf64_shared<G: GlobalSymbolOps>(
 /// Members are windows into the single mapping, so nothing is copied: not the
 /// archive, not the members, not their sections. For an archive the linker
 /// only partially consumes, the untouched members are never even faulted in.
-pub fn load_archive_elf64_backed<G: GlobalSymbolOps>(
+pub fn load_archive_elf64_backed<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     buf: &crate::backend::linker_common::filemap::FileBacking,
     archive_path: &str,
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     expected_machine: u16,
     should_replace_extra: fn(&G) -> bool,
     whole_archive: bool,
@@ -189,11 +189,11 @@ pub fn load_archive_elf64_backed<G: GlobalSymbolOps>(
 /// relative to the archive's directory.
 ///
 /// When `whole_archive` is true, all members are unconditionally included.
-pub fn load_thin_archive_elf64<G: GlobalSymbolOps>(
+pub fn load_thin_archive_elf64<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     data: &[u8],
     archive_path: &str,
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     expected_machine: u16,
     should_replace_extra: fn(&G) -> bool,
     whole_archive: bool,

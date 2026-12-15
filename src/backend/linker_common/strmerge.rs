@@ -298,9 +298,12 @@ pub fn plan_string_merge(
 /// All-or-nothing: if ANY relocation cannot be safely rewritten the plan is
 /// abandoned and the link proceeds without dedup (correctness > size).
 /// Returns true if the plan was applied.
-pub fn apply_string_merge<G: super::symbols::GlobalSymbolOps>(
+pub fn apply_string_merge<
+    K: super::symbols::LinkerSymbolKey,
+    G: super::symbols::GlobalSymbolOps,
+>(
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     dead_sections: &mut crate::common::fx_hash::FxHashSet<(usize, usize)>,
     plan: &StringMergePlan,
 ) -> bool {
@@ -425,7 +428,10 @@ pub fn apply_string_merge<G: super::symbols::GlobalSymbolOps>(
             value: 0,
             size: pool.data.len() as u64,
         };
-        globals.insert(pool_sym_name(i), G::new_defined(synth_idx, &sym));
+        globals.insert(
+            K::from_name(&pool_sym_name(i)),
+            G::new_defined(synth_idx, &sym),
+        );
         symbols.push(sym);
     }
     let n_secs = sections.len();

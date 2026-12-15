@@ -9,9 +9,9 @@ contract has to hold without a linker, a corpus or a POSIX host:
 * a corpus with no objects must be an error, not an empty 0 ms result,
 * ``summarize`` must report the minimum and the median of the samples, and
   the timing must come from the *child*, not from the parent's own CPU,
-* the round-robin loop must give every linker the same number of slots, and
-  a linker that fails must abort the run (exit 1) instead of leaving a
-  half-table that reads like a comparison.
+* the round-robin loop must rotate timing positions and give every linker
+  the same number of slots, and a linker that fails must abort the run (exit
+  1) instead of leaving a half-table that reads like a comparison.
 
 The module is loaded straight off disk so these tests exercise the shipped
 script, not a copy of it.
@@ -50,6 +50,20 @@ class CorpusSelectionTests(unittest.TestCase):
 
 
 class TimingTests(unittest.TestCase):
+    def test_round_robin_rotates_every_linker_through_each_position(self):
+        linkers = [("a", "/a"), ("b", "/b"), ("c", "/c")]
+        orders = [ld_bench.round_robin_order(linkers, i) for i in range(4)]
+        self.assertEqual(
+            orders,
+            [
+                [("a", "/a"), ("b", "/b"), ("c", "/c")],
+                [("b", "/b"), ("c", "/c"), ("a", "/a")],
+                [("c", "/c"), ("a", "/a"), ("b", "/b")],
+                [("a", "/a"), ("b", "/b"), ("c", "/c")],
+            ],
+        )
+        self.assertEqual(ld_bench.round_robin_order([], 0), [])
+
     def test_summarize_reports_min_and_median(self):
         lo, med = ld_bench.summarize([0.5, 0.1, 0.3])
         self.assertEqual(lo, 0.1)
@@ -119,18 +133,24 @@ class CommandLineTests(unittest.TestCase):
         # the first slot, the bad one once, and no further slots were used.
         self.assertEqual(calls, ["/good", "/bad"])
 
-    def test_success_reports_identical_images(self):
+    def test_success_reports_identical_images_and_rotates_order(self):
+        calls = []
+
+        def fake_run_once(path, objs, out, link_args):
+            calls.append(path)
+            return (0.01, 0.02), 0
+
         with mock.patch.object(ld_bench, "corpus_objects", return_value=["/c/u0.o"]), \
                 mock.patch.object(ld_bench.os.path, "exists", return_value=True), \
                 mock.patch.object(ld_bench.os, "makedirs"), \
-                mock.patch.object(ld_bench, "run_once",
-                                  return_value=((0.01, 0.02), 0)), \
+                mock.patch.object(ld_bench, "run_once", side_effect=fake_run_once), \
                 mock.patch.object(ld_bench, "hash_file", return_value="cafe"), \
                 mock.patch("builtins.print"):
             code = ld_bench.cmd_run(
-                ["/c", "--linker", "a=/x", "--linker", "b=/y", "--reps", "2"]
+                ["/c", "--linker", "a=/x", "--linker", "b=/y", "--reps", "3"]
             )
         self.assertEqual(code, 0)
+        self.assertEqual(calls, ["/x", "/y", "/y", "/x", "/x", "/y"])
 
 
 if __name__ == "__main__":

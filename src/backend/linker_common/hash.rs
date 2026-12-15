@@ -235,16 +235,17 @@ pub fn gnu_hash_bucket_order(hashes: &[u32], nbuckets: u32) -> Vec<usize> {
 /// while it is still being read: a forward in-place scatter can write slot
 /// `old_i` before iteration `old_i` reads it whenever two symbols in one
 /// bucket have a run overlapping their source positions.  Both inputs are
-/// therefore snapshotted first.  `mem::take` moves each `String` out and leaves
-/// `String::new()` in its place -- a null pointer with no allocation -- so the
-/// snapshot is one header-sized vector and moves the existing name buffers
-/// rather than copying their bytes; `hashes` is copied at 4 bytes per symbol,
-/// which is cheaper than recovering the source order from permutation cycles.
+/// therefore snapshotted first. `mem::take` moves each value out and leaves
+/// its `Default` placeholder in place, so the snapshot moves names rather than
+/// copying their bytes; `hashes` is copied at 4 bytes per symbol, which is
+/// cheaper than recovering the source order from permutation cycles. The
+/// generic value type lets owned `String` and inline `SymStr` names use the
+/// same allocation-free reorder.
 ///
 /// Panics only if `names.len() != hashes.len()` or `nbuckets == 0`, both of
 /// which are caller bugs; the scatter itself is bounds-safe by construction
 /// because a cursor can never leave its own bucket's run.
-pub fn sort_gnu_hash_buckets(names: &mut [String], hashes: &mut [u32], nbuckets: u32) {
+pub fn sort_gnu_hash_buckets<T: Default>(names: &mut [T], hashes: &mut [u32], nbuckets: u32) {
     assert_eq!(names.len(), hashes.len(), "parallel slices must agree");
     assert!(nbuckets > 0, "a bucket table needs at least one bucket");
     let nb = nbuckets as usize;
@@ -265,9 +266,9 @@ pub fn sort_gnu_hash_buckets(names: &mut [String], hashes: &mut [u32], nbuckets:
     // not hypothetical: with `nbuckets = n / 4` the runs are dense and short,
     // so a forward in-place scatter collides routinely.
     //
-    //   * `mem::take` per name moves the `String` out and leaves
-    //     `String::new()` (a null pointer, no allocation) behind, so the
-    //     snapshot moves header-sized values and never copies name bytes.
+    //   * `mem::take` per name moves the value out and leaves its
+    //     `Default` placeholder behind, so the snapshot never copies name
+    //     bytes (including for inline `SymStr`).
     //   * `hashes` is copied at 4 bytes per symbol.  Cheaper than recovering
     //     the source order from permutation cycles, and cheaper than the
     //     8-byte-per-symbol `order` vector that a two-pass split would need.
@@ -277,7 +278,7 @@ pub fn sort_gnu_hash_buckets(names: &mut [String], hashes: &mut [u32], nbuckets:
     // comes from reading the input in order, not from a separate order array.
     // `names_before` is read with `mem::take` at `old_i`, so it must stay
     // mutable; `hashes_before` is only read and is returned to its caller.
-    let mut names_before: Vec<String> = names.iter_mut().map(std::mem::take).collect();
+    let mut names_before: Vec<T> = names.iter_mut().map(std::mem::take).collect();
     let hashes_before = hashes.to_vec();
     debug_assert_eq!(len, hashes_before.len());
     for old_i in 0..len {

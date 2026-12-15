@@ -14,15 +14,14 @@ use super::reloc_field::{self, w8_checked, w16_checked, w32_checked};
 use super::types::{GlobalSymbol, LocalSlots, PAGE_SIZE};
 use crate::backend::linker_common::VersionScript;
 use crate::backend::linker_common::shdr::{HDR_NOT_EMITTED, emitted_hdr, output_headers};
-use crate::backend::linker_common::{self, DynStrTab, OutputSection};
+use crate::backend::linker_common::{self, DynStrTab, OutputSection, SymStr};
 
 /// Strip the .symver version suffix from a linker symbol name:
 /// "foo@@GLIBC_2.34" / "foo@GLIBC_2.2.5" -> "foo".
-fn sym_base(name: &str) -> String {
-    if let Some(pos) = name.find('@') {
-        name[..pos].to_string()
-    } else {
-        name.to_string()
+fn sym_base(name: &str) -> &str {
+    match name.find('@') {
+        Some(pos) => &name[..pos],
+        None => name,
     }
 }
 
@@ -179,7 +178,7 @@ fn elf_hash_name(name: &str) -> u32 {
 
 pub(super) fn emit_shared_library(
     objects: &[ElfObject],
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     output_sections: &mut [OutputSection],
     hash_style: crate::backend::linker_common::HashStyle,
     section_map: &FxHashMap<(usize, usize), (usize, u64)>,
@@ -319,7 +318,7 @@ pub(super) fn emit_shared_library(
                 g.defined_in
                     .is_some_and(|oi| excluded_objs.get(oi).copied().unwrap_or(false))
             })
-            .map(|(n, _)| n.clone())
+            .map(|(n, _)| n.to_string())
             .collect()
     };
 
@@ -346,7 +345,7 @@ pub(super) fn emit_shared_library(
     let is_version_local = |name: &str| {
         version_script
             .as_ref()
-            .is_some_and(|vs| vs.any_local_star() && !vs.matches_global(&sym_base(name)))
+            .is_some_and(|vs| vs.any_local_star() && !vs.matches_global(sym_base(name)))
     };
     let exports_def = |name: &str, g: &GlobalSymbol| -> bool {
         g.defined_in.is_some()
@@ -378,7 +377,7 @@ pub(super) fn emit_shared_library(
             )
             .filter(|n| {
                 globals
-                    .get(n)
+                    .get(n.as_str())
                     .is_none_or(|g| g.defined_in.is_none() && !g.is_dynamic)
             })
             .collect();
@@ -389,7 +388,7 @@ pub(super) fn emit_shared_library(
                 || layout_opts
                     .dynamic_list
                     .as_ref()
-                    .is_some_and(|dl| dl.matches(&sym_base(name))))
+                    .is_some_and(|dl| dl.matches(sym_base(name))))
             && !linker_provided.contains(name)
     };
     // An undefined, non-DSO symbol is imported through `.dynsym` unless its
@@ -477,9 +476,9 @@ pub(super) fn emit_shared_library(
     // when libc is not explicitly linked). Create global entries for them so they
     // appear in dynsym and can be resolved by the dynamic linker at runtime.
     for name in &plt_names {
-        if !globals.contains_key(name) {
+        if !globals.contains_key(name.as_str()) {
             globals.insert(
-                name.clone(),
+                linker_common::SymStr::new(name.as_str()),
                 GlobalSymbol {
                     value: 0,
                     size: 0,
@@ -504,7 +503,7 @@ pub(super) fn emit_shared_library(
 
     // Assign PLT indices to global symbols
     for (plt_idx, name) in plt_names.iter().enumerate() {
-        if let Some(gsym) = globals.get_mut(name) {
+        if let Some(gsym) = globals.get_mut(name.as_str()) {
             gsym.plt_idx = Some(plt_idx);
         }
     }
@@ -720,7 +719,7 @@ pub(super) fn emit_shared_library(
         .chain(tlsgd_names.iter())
         .chain(tlsdesc_names.iter())
     {
-        if !globals.contains_key(name) {
+        if !globals.contains_key(name.as_str()) {
             // Use STT_TLS for TLS symbols so the dynamic symbol table has the
             // correct type, allowing the dynamic linker to resolve them properly.
             let stype = if tls_got_names.contains(name)
@@ -732,7 +731,7 @@ pub(super) fn emit_shared_library(
                 STT_FUNC
             };
             globals.insert(
-                name.clone(),
+                linker_common::SymStr::new(name.as_str()),
                 GlobalSymbol {
                     value: 0,
                     size: 0,
@@ -760,7 +759,7 @@ pub(super) fn emit_shared_library(
     // resolve them (supporting symbol interposition at runtime).
     // A PC32/PC64 in writable storage against such a symbol becomes a
     // dynamic PC-relative relocation that names it just the same.
-    let mut abs64_sym_names: BTreeSet<String> = BTreeSet::new();
+    let mut abs64_sym_names: BTreeSet<&str> = BTreeSet::new();
     for obj in objects.iter() {
         for (sec_idx, sec_relas) in obj.relocations.iter().enumerate() {
             let writable =
@@ -775,7 +774,7 @@ pub(super) fn emit_shared_library(
                     }
                     let sym = &obj.symbols[si];
                     if !sym.name.is_empty() && !sym.is_local() && sym.sym_type() != STT_SECTION {
-                        abs64_sym_names.insert(sym.name.to_string());
+                        abs64_sym_names.insert(sym.name.as_str());
                     }
                 }
             }
@@ -783,9 +782,10 @@ pub(super) fn emit_shared_library(
     }
 
     // Collect all defined global symbols for export
-    let mut dyn_sym_names: Vec<String> = Vec::new();
-    let mut dyn_sym_seen: FxHashSet<String> = FxHashSet::default();
-    let mut exported: Vec<String> = globals
+    let mut dyn_sym_names: Vec<SymStr> = Vec::new();
+    // Membership only: keep borrowed keys while the global/object names live.
+    let mut dyn_sym_seen: FxHashSet<&str> = FxHashSet::default();
+    let mut exported: Vec<&SymStr> = globals
         .iter()
         // `exports_def` above.  Two of its clauses deserve their history:
         // * version scripts: `.symver`-derived globals are keyed
@@ -798,12 +798,12 @@ pub(super) fn emit_shared_library(
         //   a helper archive (OpenSSL's libcrypto.a inside a plugin .so)
         //   without leaking it into its ABI.
         .filter(|(name, g)| exports_def(name, g))
-        .map(|(n, _)| n.clone())
+        .map(|(n, _)| n)
         .collect();
-    exported.sort();
+    exported.sort_unstable();
     for name in exported {
-        if dyn_sym_seen.insert(name.clone()) {
-            dyn_sym_names.push(name);
+        if dyn_sym_seen.insert(name.as_str()) {
+            dyn_sym_names.push(name.clone());
         }
     }
 
@@ -814,9 +814,9 @@ pub(super) fn emit_shared_library(
                 && gsym.section_idx == SHN_UNDEF
                 && imports_undef(gsym)
                 && !is_hidden_linkage_symbol(name)))
-            && !dyn_sym_seen.contains(name)
+            && !dyn_sym_seen.contains(name.as_str())
         {
-            dyn_sym_seen.insert(name.clone());
+            dyn_sym_seen.insert(name.as_str());
             dyn_sym_names.push(name.clone());
         }
     }
@@ -824,7 +824,7 @@ pub(super) fn emit_shared_library(
     // Ensure externally-versioned symbols referenced by R_X86_64_64 data
     // relocations are in dynsym.  Version-script-local definitions are resolved
     // with RELATIVE relocations below and must not be re-exported here.
-    for name in &abs64_sym_names {
+    for &name in &abs64_sym_names {
         // A local definition is published only if `exports_def` says so (a
         // hidden or version-local one is bound with R_X86_64_RELATIVE); an
         // undefined one only if it is really imported.
@@ -833,37 +833,37 @@ pub(super) fn emit_shared_library(
             Some(g) => imports_undef(g),
             None => true,
         } && !is_hidden_linkage_symbol(name);
-        if publish && dyn_sym_seen.insert(name.clone()) {
-            dyn_sym_names.push(name.clone());
+        if publish && dyn_sym_seen.insert(name) {
+            dyn_sym_names.push(SymStr::new(name));
         }
     }
+    // The ordered dynsym list owns compact SymStr copies; no borrowed name
+    // from the temporary membership set is needed after collection.
+    drop(dyn_sym_seen);
 
     // Split .symver-derived names ("foo@@GLIBC_2.34", "foo@GLIBC_2.2.5")
     // into (base name, version, is_default). The .dynstr holds base names;
     // versions become verdef nodes. Without this, ld cannot bind unversioned
     // references (e.g. __libc_start_main) against the DSO.
-    let mut sym_versions: Vec<(String, Option<String>, bool)> = Vec::new();
     let mut version_set: Vec<String> = Vec::new();
-    for name in &dyn_sym_names {
+    for dyn_name in &dyn_sym_names {
+        let name = dyn_name.as_str();
         if let Some(pos) = name.find("@@") {
-            let base = name[..pos].to_string();
-            let ver = name[pos + 2..].to_string();
-            if !version_set.contains(&ver) {
-                version_set.push(ver.clone());
+            let base = &name[..pos];
+            let ver = &name[pos + 2..];
+            if !version_set.iter().any(|existing| existing == ver) {
+                version_set.push(ver.to_owned());
             }
-            dynstr.add(&base);
-            sym_versions.push((base, Some(ver), true));
+            dynstr.add(base);
         } else if let Some(pos) = name.find('@') {
-            let base = name[..pos].to_string();
-            let ver = name[pos + 1..].to_string();
-            if !version_set.contains(&ver) {
-                version_set.push(ver.clone());
+            let base = &name[..pos];
+            let ver = &name[pos + 1..];
+            if !version_set.iter().any(|existing| existing == ver) {
+                version_set.push(ver.to_owned());
             }
-            dynstr.add(&base);
-            sym_versions.push((base, Some(ver), false));
+            dynstr.add(base);
         } else {
             dynstr.add(name);
-            sym_versions.push((name.clone(), None, false));
         }
     }
     // GNU ld emits a Verdef node for EVERY named node of the version script,
@@ -928,11 +928,11 @@ pub(super) fn emit_shared_library(
     // is drained into the two halves, then the halves are put back.  Cloning
     // into the halves and *then* cloning again to rebuild `dyn_sym_names` cost
     // two extra heap allocations per exported symbol on every `-shared` link.
-    let mut undef_syms: Vec<String> = Vec::with_capacity(dyn_sym_names.len());
-    let mut defined_syms: Vec<String> = Vec::with_capacity(dyn_sym_names.len());
+    let mut undef_syms: Vec<SymStr> = Vec::with_capacity(dyn_sym_names.len());
+    let mut defined_syms: Vec<SymStr> = Vec::with_capacity(dyn_sym_names.len());
     for name in dyn_sym_names.drain(..) {
         let is_defined = globals
-            .get(&name)
+            .get(name.as_str())
             .is_some_and(|g| g.defined_in.is_some() && g.section_idx != SHN_UNDEF);
         if is_defined {
             defined_syms.push(name);
@@ -1014,7 +1014,7 @@ pub(super) fn emit_shared_library(
     // library names and version names are sorted before serialization.
     let mut needed_versions: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
     for name in &dyn_sym_names {
-        if let Some(g) = globals.get(name) {
+        if let Some(g) = globals.get(name.as_str()) {
             if g.is_dynamic {
                 if let (Some(lib), Some(version)) = (&g.from_lib, &g.version) {
                     needed_versions
@@ -1082,13 +1082,12 @@ pub(super) fn emit_shared_library(
         // The base node (1) carries the SONAME.
         let mut versym = Vec::with_capacity(dynsym_count as usize * 2);
         versym.extend_from_slice(&0u16.to_le_bytes()); // dynsym[0]
-        // Emit versym in dyn_sym_names' FINAL order. sym_versions was built
-        // before the undef-first reorder and the .gnu.hash bucket sort;
-        // iterating it here assigned version indices to the WRONG symbols
-        // once any reordering happened (glibc libc.so: every .symver export
-        // landed on versym 1 "*global*", so versioned references like
-        // fdopen@GLIBC_2.2.5 failed at load time). Re-derive each entry's
-        // version from its (still composed) name.
+        // Emit versym in dyn_sym_names' FINAL order. Re-derive each entry's
+        // version from its still-composed name after the undef-first reorder
+        // and .gnu.hash bucket sort; using a parallel pre-sort version array
+        // assigned indices to the WRONG symbols once either reorder happened
+        // (glibc libc.so: every .symver export landed on versym 1 "*global*",
+        // so references like fdopen@GLIBC_2.2.5 failed at load time).
         for name in &dyn_sym_names {
             let (ver, hidden): (Option<&str>, bool) = if let Some(pos) = name.find("@@") {
                 (Some(&name[pos + 2..]), false)
@@ -1097,8 +1096,8 @@ pub(super) fn emit_shared_library(
             } else {
                 (None, false)
             };
-            let dynamic_import = globals.get(name).is_some_and(|g| g.is_dynamic);
-            let import_idx = globals.get(name).and_then(|g| {
+            let dynamic_import = globals.get(name.as_str()).is_some_and(|g| g.is_dynamic);
+            let import_idx = globals.get(name.as_str()).and_then(|g| {
                 let lib = g.from_lib.as_ref()?;
                 let version = g.version.as_ref()?;
                 version_need_indices
@@ -1123,7 +1122,7 @@ pub(super) fn emit_shared_library(
                         idx
                     } else {
                         let defined = globals
-                            .get(name)
+                            .get(name.as_str())
                             .is_some_and(|g| g.defined_in.is_some() && g.section_idx != SHN_UNDEF);
                         let from_script = if defined {
                             version_script.as_ref().and_then(|vs| {
@@ -1178,9 +1177,9 @@ pub(super) fn emit_shared_library(
         versym.extend_from_slice(&0u16.to_le_bytes());
         for name in &dyn_sym_names {
             let defined = globals
-                .get(name)
+                .get(name.as_str())
                 .is_some_and(|g| g.defined_in.is_some() && g.section_idx != SHN_UNDEF);
-            let import_idx = globals.get(name).and_then(|g| {
+            let import_idx = globals.get(name.as_str()).and_then(|g| {
                 let lib = g.from_lib.as_ref()?;
                 let version = g.version.as_ref()?;
                 version_need_indices
@@ -1225,7 +1224,7 @@ pub(super) fn emit_shared_library(
         let mut versym = Vec::with_capacity(dynsym_count as usize * 2);
         versym.extend_from_slice(&0u16.to_le_bytes());
         for name in &dyn_sym_names {
-            let idx: u16 = if let Some(g) = globals.get(name) {
+            let idx: u16 = if let Some(g) = globals.get(name.as_str()) {
                 if g.defined_in.is_some() && g.section_idx != SHN_UNDEF {
                     2
                 } else {
@@ -1250,7 +1249,7 @@ pub(super) fn emit_shared_library(
         versym.extend_from_slice(&0u16.to_le_bytes());
         for name in &dyn_sym_names {
             let idx = globals
-                .get(name)
+                .get(name.as_str())
                 .and_then(|g| {
                     let lib = g.from_lib.as_ref()?;
                     let version = g.version.as_ref()?;
@@ -1297,8 +1296,7 @@ pub(super) fn emit_shared_library(
     // see the order the symbols are actually written in.  Same `sym_base`
     // spelling the dynsym/GNU-hash paths use, so the two tables agree on names.
     let sysv_hash: Option<crate::backend::linker_common::SysvHash> = if want_sysv_hash {
-        let owned: Vec<String> = dyn_sym_names.iter().map(|n| sym_base(n)).collect();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_str()).collect();
+        let names: Vec<&str> = dyn_sym_names.iter().map(|n| sym_base(n)).collect();
         Some(crate::backend::linker_common::build_sysv_hash(&names))
     } else {
         None
@@ -1985,24 +1983,26 @@ pub(super) fn emit_shared_library(
         rela_iplt_size: 0,
     };
     for sym in &get_standard_linker_symbols(&linker_addrs) {
-        let entry = globals.entry(sym.name.to_string()).or_insert(GlobalSymbol {
-            value: 0,
-            size: 0,
-            info: (sym.binding << 4),
-            defined_in: None,
-            from_lib: None,
-            plt_idx: None,
-            got_idx: None,
-            section_idx: SHN_ABS,
-            is_dynamic: false,
-            copy_reloc: false,
-            canonical_plt: false,
-            visibility: 0,
-            lib_sym_value: 0,
-            lib_in_exec: false,
-            version: None,
-            absolute: false,
-        });
+        let entry = globals
+            .entry(crate::backend::linker_common::SymStr::new(&sym.name))
+            .or_insert(GlobalSymbol {
+                value: 0,
+                size: 0,
+                info: (sym.binding << 4),
+                defined_in: None,
+                from_lib: None,
+                plt_idx: None,
+                got_idx: None,
+                section_idx: SHN_ABS,
+                is_dynamic: false,
+                copy_reloc: false,
+                canonical_plt: false,
+                visibility: 0,
+                lib_sym_value: 0,
+                lib_in_exec: false,
+                version: None,
+                absolute: false,
+            });
         if entry.defined_in.is_none() && !entry.is_dynamic {
             entry.value = sym.value;
             entry.defined_in = Some(usize::MAX);
@@ -2014,7 +2014,7 @@ pub(super) fn emit_shared_library(
 
     // Auto-generate __start_<section> / __stop_<section> symbols (GNU ld feature)
     for (name, addr) in linker_common::resolve_start_stop_symbols(output_sections) {
-        if let Some(entry) = globals.get_mut(&name) {
+        if let Some(entry) = globals.get_mut(name.as_str()) {
             if entry.defined_in.is_none() && !entry.is_dynamic {
                 entry.value = addr;
                 entry.defined_in = Some(usize::MAX);
@@ -2351,7 +2351,7 @@ pub(super) fn emit_shared_library(
     let mut iplt_resolvers: Vec<u64> = Vec::with_capacity(n_iplt);
     for (j, name) in iplt_globals.iter().enumerate() {
         let g = globals
-            .get_mut(name)
+            .get_mut(name.as_str())
             .ok_or_else(|| format!("internal error: IFUNC '{name}' vanished"))?;
         iplt_resolvers.push(g.value);
         g.value = iplt_entry(j);
@@ -2373,9 +2373,9 @@ pub(super) fn emit_shared_library(
     // .dynsym
     let mut ds = dynsym_offset as usize + 24; // skip null entry
     for name in &dyn_sym_names {
-        let no = dynstr.get_offset(&sym_base(name)) as u32;
+        let no = dynstr.get_offset(sym_base(name)) as u32;
         w32(&mut out, ds, no);
-        if let Some(gsym) = globals.get(name) {
+        if let Some(gsym) = globals.get(name.as_str()) {
             if gsym.defined_in.is_some() && !gsym.is_dynamic && gsym.section_idx != SHN_UNDEF {
                 // Exported defined symbol: preserve original st_info (type
                 // + binding); st_other carries PROTECTED (the only
@@ -2564,7 +2564,7 @@ pub(super) fn emit_shared_library(
     }
 
     // Apply relocations and collect dynamic relocation entries
-    let globals_snap: FxHashMap<String, GlobalSymbol> = globals.clone();
+    let globals_snap: super::types::GlobalSymbols = globals.clone();
     let mut rela_dyn_entries: Vec<(u64, u64)> = Vec::new(); // (offset, value) for RELATIVE relocs
     let mut glob_dat_entries: Vec<(u64, String)> = Vec::new(); // (offset, sym_name) for GLOB_DAT relocs
     // (offset, sym_name or "" for symbol 0, addend) for R_X86_64_TPOFF64:
@@ -2693,7 +2693,7 @@ pub(super) fn emit_shared_library(
         let gea = got_addr + i as u64 * 8;
         let slot_off = (got_offset + i as u64 * 8) as usize;
         let is_tls = tls_got_names.contains(name);
-        let g = globals_snap.get(name);
+        let g = globals_snap.get(name.as_str());
         let local_def =
             g.filter(|g| g.defined_in.is_some() && !g.is_dynamic && g.section_idx != SHN_UNDEF);
         if is_tls {
@@ -3773,7 +3773,7 @@ pub(super) fn emit_shared_library(
     {
         let mut ds = dynsym_offset as usize + 24;
         for name in &dyn_sym_names {
-            if let Some(g) = globals.get(name)
+            if let Some(g) = globals.get(name.as_str())
                 && g.defined_in.is_some()
                 && !g.is_dynamic
                 && g.section_idx != SHN_UNDEF
@@ -3836,7 +3836,7 @@ pub(super) fn emit_shared_library(
         entry[16..24].copy_from_slice(&sym.size.to_le_bytes());
         symtab_entries.push(entry);
     }
-    let mut global_names: Vec<(&String, &GlobalSymbol)> = globals
+    let mut global_names: Vec<(&crate::backend::linker_common::SymStr, &GlobalSymbol)> = globals
         .iter()
         .filter(|(_, sym)| {
             sym.defined_in.is_some()

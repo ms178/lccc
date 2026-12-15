@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::parse_shared::{parse_shared_library_symbols, parse_soname};
 use super::resolve_lib::resolve_lib;
-use super::symbols::{GlobalSymbolOps, is_linker_defined_symbol};
+use super::symbols::{GlobalSymbolOps, LinkerSymbolKey, is_linker_defined_symbol};
 use super::types::{DynSymbol, Elf64Object, Elf64Symbol};
 use crate::backend::elf::{
     ELF_MAGIC, LinkerScriptEntry, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_WEAK, STT_FILE, STT_OBJECT,
@@ -27,10 +27,10 @@ use crate::backend::elf::{
 /// work correctly (e.g., `environ` is WEAK, `__environ` is GLOBAL in libc).
 ///
 /// Returns `true` if at least one symbol was matched (i.e., this library is needed).
-pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
+pub fn match_shared_library_dynsyms<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     dyn_syms: &[DynSymbol],
     soname: &str,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
 ) -> bool {
     let mut lib_needed = false;
     let mut matched_weak_objects: Vec<(u64, u64)> = Vec::new();
@@ -45,8 +45,9 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
     // single-'@' names are considered here.
     let mut versioned_refs: Vec<(String, String, String)> = globals
         .iter()
-        .filter(|(name, s)| !s.is_defined() && !s.is_dynamic() && name.contains('@'))
+        .filter(|(name, s)| !s.is_defined() && !s.is_dynamic() && name.as_str().contains('@'))
         .filter_map(|(name, _)| {
+            let name = name.as_str();
             let at = name.find('@')?;
             if name[at + 1..].contains('@') {
                 return None; // "@@": definition form, not a reference
@@ -56,7 +57,7 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
             if base.is_empty() || ver.is_empty() {
                 return None;
             }
-            Some((base.to_string(), ver.to_string(), name.clone()))
+            Some((base.to_string(), ver.to_string(), name.to_owned()))
         })
         .collect();
     // A shared library can carry thousands of dynamic symbols and an input
@@ -70,7 +71,7 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
 
     // First pass: match undefined symbols against library exports
     for dsym in dyn_syms {
-        if let Some(existing) = globals.get(&dsym.name) {
+        if let Some(existing) = globals.get(dsym.name.as_str()) {
             // A regular COMMON yields to a strong data definition (see
             // `shared_def_overrides_common`); it becomes an import.
             let binds_common = existing.section_idx() == SHN_COMMON
@@ -86,7 +87,7 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
                     let vis = existing.visibility();
                     let mut bound = G::new_dynamic(dsym, soname);
                     bound.set_visibility(vis);
-                    globals.insert(dsym.name.clone(), bound);
+                    globals.insert(K::from_name(dsym.name.as_str()), bound);
                     // Track WEAK STT_OBJECT for alias detection
                     let bind = dsym.info >> 4;
                     let stype = dsym.info & 0xf;
@@ -108,15 +109,15 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
                 versioned_refs.partition_point(|(base, _, _)| base.as_str() < dsym.name.as_str());
             for (_, requested_version, full) in versioned_refs[first..]
                 .iter()
-                .take_while(|(base, _, _)| base.as_str() == dsym.name)
+                .take_while(|(base, _, _)| base.as_str() == dsym.name.as_str())
             {
                 if requested_version != version {
                     continue;
                 }
-                if let Some(existing) = globals.get(full) {
+                if let Some(existing) = globals.get(full.as_str()) {
                     if !existing.is_defined() && !existing.is_dynamic() {
                         lib_needed = true;
-                        globals.insert(full.clone(), G::new_dynamic(dsym, soname));
+                        globals.insert(K::from_name(full.as_str()), G::new_dynamic(dsym, soname));
                     }
                 }
             }
@@ -129,10 +130,13 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
             let stype = dsym.info & 0xf;
             if stype == STT_OBJECT
                 && matched_weak_objects.contains(&(dsym.value, dsym.size))
-                && !globals.contains_key(&dsym.name)
+                && !globals.contains_key(dsym.name.as_str())
             {
                 lib_needed = true;
-                globals.insert(dsym.name.clone(), G::new_dynamic(dsym, soname));
+                globals.insert(
+                    K::from_name(dsym.name.as_str()),
+                    G::new_dynamic(dsym, soname),
+                );
             }
         }
     }
@@ -150,10 +154,10 @@ pub fn match_shared_library_dynsyms<G: GlobalSymbolOps>(
 /// pessimisation to be optimised away: linking a library purely for the side
 /// effects of its ELF constructors is a real and common pattern, and dropping
 /// the entry silently changes program behaviour.
-pub fn load_shared_library_elf64_as_needed<G: GlobalSymbolOps>(
+pub fn load_shared_library_elf64_as_needed<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     path: &str,
     objects: &mut super::ObjectSet,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     needed_sonames: &mut Vec<String>,
     lib_paths: &[String],
     as_needed: bool,
@@ -249,9 +253,9 @@ pub fn load_shared_library_elf64_as_needed<G: GlobalSymbolOps>(
 /// common yields to.  Only a non-weak reference counts (bfd's
 /// `ref_regular_nonweak`): a weak one binds to a library in the link but
 /// never brings one in.
-fn shared_library_needed<G: GlobalSymbolOps>(
+fn shared_library_needed<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     dyn_syms: &[DynSymbol],
-    globals: &FxHashMap<String, G>,
+    globals: &FxHashMap<K, G>,
 ) -> bool {
     let strong_ref = |g: &G| !g.is_defined() && !g.is_dynamic() && g.info() >> 4 != STB_WEAK;
     let takes = |dsym: &DynSymbol, g: &G| {
@@ -264,7 +268,11 @@ fn shared_library_needed<G: GlobalSymbolOps>(
     if dyn_syms
         .iter()
         .filter(|dsym| dsym.is_default_ver)
-        .any(|dsym| globals.get(&dsym.name).is_some_and(|g| takes(dsym, g)))
+        .any(|dsym| {
+            globals
+                .get(dsym.name.as_str())
+                .is_some_and(|g| takes(dsym, g))
+        })
     {
         return true;
     }
@@ -273,7 +281,7 @@ fn shared_library_needed<G: GlobalSymbolOps>(
         .iter()
         .filter(|(_, g)| strong_ref(g))
         .filter_map(|(name, _)| {
-            let (base, ver) = name.split_once('@')?;
+            let (base, ver) = name.as_str().split_once('@')?;
             (!base.is_empty() && !ver.is_empty() && !ver.contains('@')).then_some((base, ver))
         })
         .collect();
@@ -310,15 +318,15 @@ pub fn unsonamed_needed_name(path: &str, by_search: bool) -> String {
 ///
 /// `lib_search_paths` provides directories to search for the default libs.
 /// `default_lib_names` lists the .so filenames to try (e.g., ["libc.so.6"]).
-pub fn resolve_dynamic_symbols_elf64<G: GlobalSymbolOps>(
-    globals: &mut FxHashMap<String, G>,
+pub fn resolve_dynamic_symbols_elf64<K: LinkerSymbolKey, G: GlobalSymbolOps>(
+    globals: &mut FxHashMap<K, G>,
     needed_sonames: &mut Vec<String>,
     lib_search_paths: &[String],
     default_lib_names: &[&str],
 ) -> Result<(), String> {
     // Check if there are any truly undefined symbols worth resolving
     let has_undefined = globals.iter().any(|(name, sym)| {
-        !sym.is_defined() && !sym.is_dynamic() && !is_linker_defined_symbol(name)
+        !sym.is_defined() && !sym.is_dynamic() && !is_linker_defined_symbol(name.as_str())
     });
     if !has_undefined {
         return Ok(());
@@ -368,22 +376,28 @@ fn replace_keeping_visibility<G: GlobalSymbolOps>(e: &mut G, new: G) {
 /// [`match_shared_library_dynsyms`] binds a reference: a WEAK object brings
 /// its same-address aliases (`environ` and `__environ`) along, so that a copy
 /// relocation moves them together.
-fn import_shared_data<G: GlobalSymbolOps>(
-    globals: &mut FxHashMap<String, G>,
+fn import_shared_data<K: LinkerSymbolKey, G: GlobalSymbolOps>(
+    globals: &mut FxHashMap<K, G>,
     soname: &str,
     dsym: &DynSymbol,
     exports: &[DynSymbol],
 ) {
-    globals.insert(dsym.name.clone(), G::new_dynamic(dsym, soname));
+    globals.insert(
+        K::from_name(dsym.name.as_str()),
+        G::new_dynamic(dsym, soname),
+    );
     if dsym.info >> 4 != STB_WEAK || dsym.info & 0xf != STT_OBJECT {
         return;
     }
     for alias in exports {
         if alias.info & 0xf == STT_OBJECT
             && (alias.value, alias.size) == (dsym.value, dsym.size)
-            && !globals.contains_key(&alias.name)
+            && !globals.contains_key(alias.name.as_str())
         {
-            globals.insert(alias.name.clone(), G::new_dynamic(alias, soname));
+            globals.insert(
+                K::from_name(alias.name.as_str()),
+                G::new_dynamic(alias, soname),
+            );
         }
     }
 }
@@ -443,10 +457,10 @@ fn default_version_separator(name: &[u8]) -> Option<usize> {
     name.windows(2).position(|pair| pair == b"@@")
 }
 
-pub fn register_symbols_elf64<G: GlobalSymbolOps>(
+pub fn register_symbols_elf64<K: LinkerSymbolKey, G: GlobalSymbolOps>(
     prior: &super::ObjectSet,
     obj: &Elf64Object,
-    globals: &mut FxHashMap<String, G>,
+    globals: &mut FxHashMap<K, G>,
     should_replace_extra: fn(existing: &G) -> bool,
 ) -> Result<(), String> {
     // PERF: pre-size the map for this object's symbols. Growth rehashes the
@@ -506,7 +520,10 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
         if is_defined {
             match globals.get_mut(sym.name.as_str()) {
                 None => {
-                    globals.insert(sym.name.to_string(), G::new_defined(obj_idx, sym));
+                    globals.insert(
+                        K::from_name(sym.name.as_str()),
+                        G::new_defined(obj_idx, sym),
+                    );
                 }
                 Some(e) => {
                     let e_weak = e.info() >> 4 == STB_WEAK;
@@ -553,7 +570,7 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
             match globals.get_mut(sym.name.as_str()) {
                 None if earlier_dso.is_some() => import = earlier_dso,
                 None => {
-                    globals.insert(sym.name.to_string(), G::new_common(obj_idx, sym));
+                    globals.insert(K::from_name(sym.name.as_str()), G::new_common(obj_idx, sym));
                 }
                 Some(e) => {
                     // A strong shared-library data definition bound earlier
@@ -602,10 +619,13 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
                         import_shared_data(globals, soname, dsym, exports);
                     }
                     Some((soname, dsym, _)) => {
-                        globals.insert(sym.name.to_string(), G::new_dynamic(dsym, soname));
+                        globals.insert(
+                            K::from_name(sym.name.as_str()),
+                            G::new_dynamic(dsym, soname),
+                        );
                     }
                     None => {
-                        globals.insert(sym.name.to_string(), G::new_undefined(sym));
+                        globals.insert(K::from_name(sym.name.as_str()), G::new_undefined(sym));
                     }
                 },
                 Some(e)
@@ -668,7 +688,7 @@ pub fn register_symbols_elf64<G: GlobalSymbolOps>(
         let alias = G::new_defined(obj_idx, sym);
         match globals.get_mut(base) {
             None => {
-                globals.insert(base.to_string(), alias);
+                globals.insert(K::from_name(base), alias);
             }
             Some(existing)
                 if !existing.is_defined()

@@ -55,7 +55,7 @@ pub(crate) struct PendingDefsyms {
 /// after layout ([`evaluate_pending_defsyms`]); constants need no layout
 /// but go through the same path, so there is exactly one.
 fn apply_defsyms(
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     defs: &[(String, String)],
 ) -> Result<PendingDefsyms, String> {
     // "Defined" means what it means to `resolve_sym` and to the undefined-
@@ -89,12 +89,12 @@ fn apply_defsyms(
                 .cloned()
         });
         if let Some(sym) = copied {
-            globals.insert(st.name.clone(), sym);
+            globals.insert(SymStr::new(&st.name), sym);
             continue;
         }
         computed.push((st.name.clone(), st.index - 1));
         globals.insert(
-            st.name.clone(),
+            SymStr::new(&st.name),
             GlobalSymbol {
                 // Overwritten by `evaluate_pending_defsyms` before any
                 // consumer (relocation applier, dynsym, symtab) reads it.
@@ -169,7 +169,7 @@ pub(crate) const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
 /// [`tls_module_base_value`].  Without TLS input there is nothing to anchor
 /// and the reference stays undefined (and is reported as such).
 pub(crate) fn define_tls_module_base(
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     objects: &[ElfObject],
 ) {
     let Some(g) = globals.get_mut(TLS_MODULE_BASE) else {
@@ -198,7 +198,7 @@ pub(crate) fn define_tls_module_base(
 /// anchor sits at the END of the block -- the thread pointer -- making its
 /// tpoff 0, as GNU ld and lld do.
 pub(crate) fn tls_module_base_value(
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     tls_addr: u64,
     tls_mem_size: u64,
     executable: bool,
@@ -230,7 +230,7 @@ pub(crate) fn tls_module_base_value(
 /// unsigned 64-bit (a linker address expression means the two's-complement
 /// difference, never a complaint).
 pub(crate) fn evaluate_pending_defsyms(
-    globals: &mut FxHashMap<String, GlobalSymbol>,
+    globals: &mut super::types::GlobalSymbols,
     pending: &PendingDefsyms,
     place: &dyn Fn(&GlobalSymbol) -> u64,
 ) -> Result<(), String> {
@@ -248,7 +248,7 @@ pub(crate) fn evaluate_pending_defsyms(
         })?;
     for (name, pos) in &pending.computed {
         let entry = globals
-            .get_mut(name)
+            .get_mut(name.as_str())
             .ok_or_else(|| format!("--defsym {name}: symbol vanished before evaluation"))?;
         entry.value = values[*pos]
             .ok_or_else(|| format!("internal error: --defsym {name} was not evaluated"))?;
@@ -302,7 +302,7 @@ pub fn link_builtin(
         };
     }
     let mut objects = linker_common::ObjectSet::new();
-    let mut globals: FxHashMap<String, GlobalSymbol> = FxHashMap::default();
+    let mut globals: super::types::GlobalSymbols = FxHashMap::default();
     let mut needed_sonames: Vec<String> = Vec::new();
     let lib_path_strings: Vec<String> = lib_paths.iter().map(|s| s.to_string()).collect();
 
@@ -448,7 +448,7 @@ pub fn link_builtin(
     // undefined so the archive group-resolution loop below pulls in defining
     // members, exactly like GNU ld/mold.
     for sym_name in &undefined_symbols {
-        if !globals.contains_key(sym_name) {
+        if !globals.contains_key(sym_name.as_str()) {
             let fake = linker_common::Elf64Symbol {
                 name_idx: 0,
                 name: SymStr::new(&sym_name),
@@ -459,7 +459,7 @@ pub fn link_builtin(
                 size: 0,
             };
             globals.insert(
-                sym_name.clone(),
+                SymStr::new(sym_name),
                 <GlobalSymbol as linker_common::GlobalSymbolOps>::new_undefined(&fake),
             );
         }
@@ -686,13 +686,13 @@ pub fn link_builtin(
         }
         // Drop stale undefined entries created before the rewrite.
         for w in &wrap_symbols {
-            globals.remove(&format!("__real_{}", w));
+            globals.remove(format!("__real_{}", w).as_str());
             if globals
-                .get(w)
+                .get(w.as_str())
                 .map(|g| g.defined_in.is_none() && !g.is_dynamic)
                 .unwrap_or(false)
             {
-                globals.remove(w);
+                globals.remove(w.as_str());
             }
         }
         // The wrapper may be undefined if the user forgot to provide it.
@@ -747,7 +747,7 @@ pub fn link_builtin(
                 globals
                     .iter()
                     .filter(|(name, g)| exports.exports(name, g))
-                    .map(|(name, _)| name.clone()),
+                    .map(|(name, _)| name.to_string()),
             );
         }
         linker_common::gc_collect_sections_elf64_full(
@@ -794,7 +794,7 @@ pub fn link_builtin(
             sym.defined_in.is_some()
                 || sym.is_dynamic
                 || (sym.info >> 4) == STB_WEAK
-                || referenced_from_live.contains(name)
+                || referenced_from_live.contains(name.as_str())
         });
     }
 
@@ -1069,7 +1069,7 @@ pub fn link_shared(
     needed_libs: &[&str],
 ) -> Result<(), String> {
     let mut objects = linker_common::ObjectSet::new();
-    let mut globals: FxHashMap<String, GlobalSymbol> = FxHashMap::default();
+    let mut globals: super::types::GlobalSymbols = FxHashMap::default();
     let mut needed_sonames: Vec<String> = Vec::new();
     let lib_path_strings: Vec<String> = lib_paths.iter().map(|s| s.to_string()).collect();
 

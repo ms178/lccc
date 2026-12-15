@@ -5,7 +5,7 @@
 
 use crate::common::fx_hash::FxHashMap;
 
-use super::symbols::{GlobalSymbolOps, is_linker_defined_symbol};
+use super::symbols::{GlobalSymbolOps, LinkerSymbolKey, is_linker_defined_symbol};
 use crate::backend::elf::STB_WEAK;
 
 /// Check for undefined symbols in the global symbol table and return an error
@@ -14,8 +14,8 @@ use crate::backend::elf::STB_WEAK;
 /// Filters out dynamic symbols, weak symbols, and linker-defined symbols
 /// using the `GlobalSymbolOps` trait methods. `max_report` limits how many
 /// symbols are shown in the error message (typically 20).
-pub fn check_undefined_symbols_elf64<G: GlobalSymbolOps>(
-    globals: &FxHashMap<String, G>,
+pub fn check_undefined_symbols_elf64<K: LinkerSymbolKey, G: GlobalSymbolOps>(
+    globals: &FxHashMap<K, G>,
     max_report: usize,
 ) -> Result<(), String> {
     check_undefined_symbols_elf64_verbose(globals, max_report, &[])
@@ -29,20 +29,20 @@ pub fn check_undefined_symbols_elf64<G: GlobalSymbolOps>(
 /// undefined reference to `frob'
 ///   referenced from main.o (in function `do_work')
 /// ```
-pub fn check_undefined_symbols_elf64_verbose<G: GlobalSymbolOps>(
-    globals: &FxHashMap<String, G>,
+pub fn check_undefined_symbols_elf64_verbose<K: LinkerSymbolKey, G: GlobalSymbolOps>(
+    globals: &FxHashMap<K, G>,
     max_report: usize,
     objects: &[super::types::Elf64Object],
 ) -> Result<(), String> {
-    let mut truly_undefined: Vec<&String> = globals
+    let mut truly_undefined: Vec<&str> = globals
         .iter()
         .filter(|(name, sym)| {
             !sym.is_defined()
                 && !sym.is_dynamic()
                 && (sym.info() >> 4) != STB_WEAK
-                && !is_linker_defined_symbol(name)
+                && !is_linker_defined_symbol(name.as_str())
         })
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.as_str())
         .collect();
     if truly_undefined.is_empty() {
         return Ok(());
@@ -55,7 +55,7 @@ pub fn check_undefined_symbols_elf64_verbose<G: GlobalSymbolOps>(
             "undefined symbols: {}",
             truly_undefined
                 .iter()
-                .map(|s| s.as_str())
+                .copied()
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -75,7 +75,7 @@ pub fn check_undefined_symbols_elf64_verbose<G: GlobalSymbolOps>(
                     if si >= obj.symbols.len() {
                         continue;
                     }
-                    if obj.symbols[si].name != ***name {
+                    if obj.symbols[si].name.as_str() != *name {
                         continue;
                     }
                     if obj.symbols[si].shndx != SHN_UNDEF {

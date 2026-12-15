@@ -19,10 +19,11 @@ What it does, per link configuration:
     multi-threaded or I/O-bound linker (mold spends most of its wall time in
     the kernel/page cache and reports a tiny CPU figure).  Both are printed
     so neither number can be quoted alone by accident,
-  * interleaves the linkers round-robin so slow drift (thermal, page-cache,
-    co-tenant load) lands on every linker instead of penalising whichever
-    ran first, and reports the *minimum* (the cleanest sample) next to the
-    median,
+  * rotates linker order each round so every linker occupies each timing
+    position when there are enough repetitions; slow drift (thermal,
+    page-cache, co-tenant load) therefore cannot consistently favour the
+    linker listed first. It reports the *minimum* (cleanest sample) next to
+    the median,
   * hashes every output and reports which linkers produced byte-identical
     images, so a speed difference can never be bought with a different
     artefact without the table saying so.
@@ -129,6 +130,14 @@ def run_once(linker_path, objs, out, link_args):
     return timed(argv)
 
 
+def round_robin_order(linkers, round_index):
+    """Rotate the linker order so every build gets each timing position."""
+    if not linkers:
+        return []
+    first = round_index % len(linkers)
+    return linkers[first:] + linkers[:first]
+
+
 def hash_file(path):
     import hashlib
 
@@ -177,10 +186,11 @@ def cmd_run(argv):
     samples = {name: ([], []) for name, _ in linkers}  # (cpu, wall)
     outputs = {}
     failures = {}
-    # Round-robin: every linker sees the same sequence of "cold/warm" slots,
-    # so a host that slows down mid-run does not favour the first one.
-    for _ in range(args.reps):
-        for name, path in linkers:
+    # Rotate the order each round so host drift does not consistently favour
+    # whichever linker was listed first or last. Each linker samples every
+    # timing position when the run has at least len(linkers) rounds.
+    for round_index in range(args.reps):
+        for name, path in round_robin_order(linkers, round_index):
             out = os.path.join(tmpdir, "out." + name)
             (cpu, wall), code = run_once(path, objs, out, link_args)
             if code != 0:

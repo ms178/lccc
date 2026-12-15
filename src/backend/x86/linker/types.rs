@@ -4,7 +4,13 @@
 //! architecture-specific constants (base address, page size, interpreter path).
 
 use super::elf::{SHN_ABS, SHN_COMMON, SHN_UNDEF};
-use crate::backend::linker_common::{self, Elf64Symbol, GlobalSymbolOps};
+use crate::backend::linker_common::{self, Elf64Symbol, GlobalSymbolOps, SymStr};
+use crate::common::fx_hash::FxHashMap;
+
+/// x86 global symbols use the parsed symbol's small-string representation as
+/// their owning map key. This avoids a heap allocation per common short ELF
+/// name while retaining borrowed `&str` lookups across the shared helpers.
+pub(super) type GlobalSymbols = FxHashMap<SymStr, GlobalSymbol>;
 
 /// Base virtual address for the executable (standard non-PIE x86-64 address)
 pub const BASE_ADDR: u64 = 0x400000;
