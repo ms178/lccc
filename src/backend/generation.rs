@@ -2223,7 +2223,7 @@ fn compute_block_loop_depth(func: &IrFunction) -> Vec<u32> {
                     successors[bi].push(target.0);
                 }
             }
-            Terminator::Return(_) => {}
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
         }
     }
     // Invert to get predecessors.
