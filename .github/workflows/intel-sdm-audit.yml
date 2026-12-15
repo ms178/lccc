@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install the PDF text and outline reader
         run: python3 -m pip install PyMuPDF==1.26.7
       - name: Check page selection boundaries
@@ -21,7 +21,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/audit_intel_sdm.py --output "$RUNNER_TEMP/intel-sdm" --sha256 a4a62e6a7ba11a76c7753a195b825087306812aac39b930973f9168ee599f321 --publish-check
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: intel-sdm-093-section-source
           path: |
