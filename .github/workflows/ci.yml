@@ -4572,6 +4572,7 @@ jobs:
         # into one is valid YAML that dies with exit 127 on the runner
         # and silently skips every gate sequenced after it.
         python3 scripts/check_ci_workflow_shell.py
+        python3 scripts/check_github_actions_pins.py
         # Redundant zero extensions: the XMM->GPR->self-zext bit-cast pair
         # must fold to one `movd` (both spellings), and a 32-bit implicit
         # div/mul write must establish the zero-upper fact.  Shape and
