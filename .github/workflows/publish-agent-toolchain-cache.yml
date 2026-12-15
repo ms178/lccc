@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Refresh Clang in release and GitHub-only caches
@@ -46,7 +46,7 @@ jobs:
             --tag '${{ inputs.tag }}' \
             --work "$RUNNER_TEMP/agent-toolchain-cache"
       - name: Upload reviewed cache lock inputs
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: agent-toolchain-cache-lock
           path: ${{ runner.temp }}/agent-toolchain-cache/artifact/
