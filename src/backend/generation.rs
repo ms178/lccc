@@ -2284,6 +2284,16 @@ pub(crate) fn collect_folded_gep_links_all(
     out
 }
 
+/// COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path in
+/// `build_indexed_gep_map` lets `t[i*4]` whose index arrived through a Copy
+/// (the loop-counter shape in expat_xml_scan's corpus-fill loop) fold to the
+/// SIB form when it did not before. This changes RA decisions and adds 2
+/// moves (expat_xml_scan moves 16→18, +12.5%, tolerance 5%). The SIB-fold win
+/// is already captured by the GEP-base priority boost in
+/// `bump_gep_base_priority` (gated on loop-invariant definitions). Do NOT
+/// re-enable without comprehensive codegen-quality validation.
+const COPY_INDEX_FOLD_ENABLED: bool = false;
+
 fn build_indexed_gep_map(
     func: &IrFunction,
     use_counts: &[u32],
@@ -2420,9 +2430,23 @@ fn build_indexed_gep_map(
                 // extending index live ranges there was measured unprofitable.
                 // Normalized byte-copy chains in setcc/cmov fusion must stay
                 // recognized as freeing these offset registers changes RA.
+                //
+                // COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path lets
+                // `t[i*4]` whose index arrived through a Copy (the loop-counter
+                // shape in expat_xml_scan's corpus-fill loop) fold to the SIB
+                // form when it did not before. This changes RA decisions and
+                // adds 2 moves (expat_xml_scan moves 16→18, +12.5%, tolerance
+                // 5%). The SIB-fold win is already captured by the GEP-base
+                // priority boost in bump_gep_base_priority (gated on
+                // loop-invariant definitions). Do NOT re-enable without
+                // comprehensive codegen-quality validation.
                 } if (val_ty.get(&v.0) == Some(&from_ty)
                     || (val_ty.get(&v.0).is_none()
-                        && (full_ty.get(&v.0) == Some(&from_ty)
+                        && (if COPY_INDEX_FOLD_ENABLED {
+                            full_ty.get(&v.0) == Some(&from_ty)
+                        } else {
+                            false
+                        }
                             || (from_ty.size() == 8
                                 && to_ty.size() == 8
                                 && !from_ty.is_float()
