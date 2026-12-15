@@ -4587,9 +4587,9 @@ fn bump_gep_base_priority(
         // loop by `ptr++` would slip past a start-point check. Scan every
         // instruction that defines this value and skip if any def falls
         // inside a loop extent.
-        let def_in_loop = func.blocks.iter().any(|block| {
-            let bs = liveness.block_starts[block.label.0 as usize];
-            let be = liveness.block_ends[block.label.0 as usize];
+        let def_in_loop = func.blocks.iter().enumerate().any(|(bi, block)| {
+            let bs = liveness.block_starts[bi];
+            let be = liveness.block_ends[bi];
             let in_loop = liveness
                 .loop_extents
                 .iter()
