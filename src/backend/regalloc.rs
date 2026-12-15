@@ -4558,7 +4558,23 @@ fn bump_gep_base_priority(
         }
         // `loop_depth` is the max of the def block and use-block depths; a
         // base folded across an inner loop is read every iteration there.
-        let weight = crate::backend::live_range::loop_depth_weight(r.loop_depth);
+        // A GEP base folded into addressing is read at EVERY folded access —
+        // the reads are invisible in the IR operand walk (the address is
+        // absorbed into the Load/Store), so the raw use count grossly
+        // under-counts its true traffic. Rank it by loop frequency AND the
+        // number of folded read points, with the same structural multiplier
+        // `bump_folded_index_priority` applies to a folded index: one home
+        // removes the whole address-materialisation chain at every access,
+        // so a hot-loop base must not lose its register to a transient
+        // temporary that the IR use count happens to rank higher.
+        let read_count = liveness
+            .folded_read_points
+            .get(&r.value_id)
+            .map(|pts| pts.len())
+            .unwrap_or(1);
+        let weight = crate::backend::live_range::loop_depth_weight(r.loop_depth)
+            .saturating_mul(read_count.max(1) as u64)
+            .saturating_mul(64);
         let boosted = r.priority.max(weight);
         if boosted > r.priority {
             // A GEP base folded into addressing is read at every folded
@@ -7753,11 +7769,12 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             for block in &func.blocks {
                 for inst in &block.instructions {
                     let staged = match inst {
-                        Instruction::Cmp { rhs, .. }
-                        | Instruction::BinOp { rhs, .. } => match rhs {
-                            Operand::Value(v) => Some(v.0),
-                            _ => None,
-                        },
+                        Instruction::Cmp { rhs, .. } | Instruction::BinOp { rhs, .. } => {
+                            match rhs {
+                                Operand::Value(v) => Some(v.0),
+                                _ => None,
+                            }
+                        }
                         Instruction::Store { ptr, .. } | Instruction::Load { ptr, .. } => {
                             Some(ptr.0)
                         }
@@ -7771,17 +7788,13 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 // CondBranch: the fused compare's RHS (the compare is
                 // re-emitted at the branch, staging through %ecx).
                 if let Terminator::CondBranch { .. } = &block.terminator {
-                    if let Some(cv) = block
-                        .instructions
-                        .iter()
-                        .find_map(|i| match i {
-                            Instruction::Cmp { rhs, .. } => match rhs {
-                                Operand::Value(v) => Some(v.0),
-                                _ => None,
-                            },
+                    if let Some(cv) = block.instructions.iter().find_map(|i| match i {
+                        Instruction::Cmp { rhs, .. } => match rhs {
+                            Operand::Value(v) => Some(v.0),
                             _ => None,
-                        })
-                    {
+                        },
+                        _ => None,
+                    }) {
                         m.insert(point, cv);
                     }
                 }
@@ -7932,18 +7945,17 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                     Some(&coalesce_groups),
                                     iv,
                                     eff_for(r),
-                                ) {
+                                )
+                            {
                                 return None;
                             }
                             let overlap: Vec<u32> = assignments
                                 .iter()
                                 .filter(|pair| {
                                     *pair.1 == r
-                                        && iv_map
-                                            .get(pair.0)
-                                            .is_some_and(|&h| {
-                                                intervals_overlap((iv.start, iv.end), h)
-                                            })
+                                        && iv_map.get(pair.0).is_some_and(|&h| {
+                                            intervals_overlap((iv.start, iv.end), h)
+                                        })
                                 })
                                 .map(|pair| *pair.0)
                                 .chain(
@@ -7957,12 +7969,9 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                 return Some((r, Vec::new()));
                             }
                             let all_shorter = overlap.iter().all(|&v| {
-                                iv_map
-                                    .get(&v)
-                                    .is_some_and(|&h| {
-                                        h.1.saturating_sub(h.0)
-                                            < iv.end.saturating_sub(iv.start)
-                                    })
+                                iv_map.get(&v).is_some_and(|&h| {
+                                    h.1.saturating_sub(h.0) < iv.end.saturating_sub(iv.start)
+                                })
                             });
                             all_shorter.then_some((r, overlap))
                         })
@@ -8036,14 +8045,13 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                 &assignments,
                                 &config.never_materialized,
                             );
-                            let (mut ecx_v, edx_v) =
-                                collect_i686_scratch_hazard_points_refined(
-                                    func,
-                                    &non_gpr_values,
-                                    &clp_v,
-                                    Some(&assignments),
-                                    &config.ra_config,
-                                );
+                            let (mut ecx_v, edx_v) = collect_i686_scratch_hazard_points_refined(
+                                func,
+                                &non_gpr_values,
+                                &clp_v,
+                                Some(&assignments),
+                                &config.ra_config,
+                            );
                             let addr_homed = address_base_homed_points(func, &assignments);
                             ecx_v.retain(|&p| {
                                 if addr_homed.contains(&p) {
@@ -8138,10 +8146,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                                 // so drop it from the batch — the
                                                 // rollback must not restore it.
                                                 tentative.retain(|&(b, _)| b != ov_v);
-                                            } else if !displaced
-                                                .iter()
-                                                .any(|&(dv, _)| dv == ov_v)
-                                            {
+                                            } else if !displaced.iter().any(|&(dv, _)| dv == ov_v) {
                                                 displaced.push((ov_v, rr));
                                             }
                                         }

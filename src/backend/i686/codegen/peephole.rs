@@ -7505,21 +7505,40 @@ fn propagate_reg_copies(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                 // dispatcher chain `cmpl $1,%eax` (alias of %edi) become
                 // `cmpl $1,%edi` so the staging move can die.
                 //
-                // NEVER substitute through an XCHG: its source operand is
-                // simultaneously a destination (the swap writes both).
-                // Rewriting `xchgl %eax,%ecx` to `xchgl %esi,%ecx` changes
-                // WHICH register receives the swapped value — %eax keeps
-                // the byte instead of the crc — and every later reader of
-                // the pair runs on the wrong operands (simd_crc_adler:
-                // crc32b staged (byte, byte) instead of (crc, byte) and the
-                // checksum collapsed to 0).
+                // NEVER substitute through a read-modify-write on the register
+                // operand: its source operand is simultaneously a destination.
+                // XCHG swaps both operands; XADD (with or without `lock`)
+                // returns the old value in the register operand. Rewriting
+                // `xchgl %eax,%ecx` → `xchgl %esi,%ecx` changes WHICH register
+                // receives the swapped value, and rewriting `lock xaddl
+                // %edx,(%eax)` → `lock xaddl %esi,(%eax)` clobbers the live
+                // addend staged in %esi (the xadd overwrites its register
+                // operand with the old memory value). Both corrupt every later
+                // reader of the pair (simd_crc_adler: crc32b staged (byte,
+                // byte) instead of (crc, byte) and the checksum collapsed to
+                // 0; atomic_operators: `ai += three` returned 20 instead of
+                // 13 because the addend was destroyed by the xadd). The
+                // `lock` prefix is stripped so the guard sees the real
+                // mnemonic.
                 let dst_name = reg32_name(dst_reg);
                 let src_name = reg32_name(src_reg);
                 let is_flag_only_cmp = infos[j].kind == LineKind::Cmp;
-                let is_xchg = line
+                let rmw_mnemonic = line
                     .split_ascii_whitespace()
                     .next()
-                    .is_some_and(|mn| mn.starts_with("xchg"));
+                    .map(|mn| {
+                        // Strip a leading prefix (`lock`, `rep`, …) so the
+                        // guard sees the real mnemonic.
+                        match mn {
+                            "lock" | "rep" | "repe" | "repz" | "repne" | "repnz" => {
+                                line.split_ascii_whitespace().nth(1).unwrap_or("")
+                            }
+                            _ => mn,
+                        }
+                    })
+                    .unwrap_or("");
+                let is_rmw_source =
+                    rmw_mnemonic.starts_with("xchg") || rmw_mnemonic.starts_with("xadd");
                 // Never break a self-clearing zero idiom (`xorl %eax, %eax` or
                 // `subl %eax, %eax`) into `xorl %src, %eax`: the self-xor has
                 // no true input dependency, keeps `movl %src, %eax` dead, and
@@ -7534,7 +7553,7 @@ fn propagate_reg_copies(store: &mut LineStore, infos: &mut [LineInfo]) -> bool {
                         false
                     }
                 };
-                let new_line = if is_xchg || is_self_zero {
+                let new_line = if is_rmw_source || is_self_zero {
                     None
                 } else if is_flag_only_cmp {
                     replace_att_operand_reg(store.get(j), dst_name, src_name, true)
