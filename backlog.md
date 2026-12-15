@@ -3007,7 +3007,7 @@ baseline merely to silence a regression.
 
 **Effort** S to revalidate; M if reproduced · **ROI** 3.7.
 
-### CI-SEC-01 · P2 · S — external GitHub Actions are selected by mutable tags
+### CISEC-01 · P2 · S — external GitHub Actions are selected by mutable tags
 
 **Why.** The inspected workflows reference external actions through mutable
 tags such as `actions/checkout@v7`, `actions/cache@v6`,
