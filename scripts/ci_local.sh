@@ -184,6 +184,8 @@ gate "archived-bulk-absent" fast \
 # Needs PyYAML (python3-yaml on Debian/Ubuntu); this is the first YAML parser.
 gate "ci-workflow-shell" fast \
     python3 scripts/check_ci_workflow_shell.py
+gate "github-actions-pinned" fast \
+    python3 scripts/check_github_actions_pins.py
 
 # Compiler-independent, and the cheapest gate in the suite relative to the
 # damage it prevents: extracting a Debian biarch payload onto `/` of a
