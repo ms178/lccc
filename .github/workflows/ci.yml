@@ -20,12 +20,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -33,7 +34,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -61,7 +62,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -72,7 +73,7 @@ jobs:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -87,12 +88,12 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -151,7 +152,7 @@ jobs:
         git rev-parse HEAD > target/ci-build.commit
         sha256sum "${bins[@]}" > target/ci-build.sha256
         tar -czf lccc-fast.tar.gz "${bins[@]}" target/ci-build.commit target/ci-build.sha256 target/lccc-rustflags
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: lccc-fast-${{ github.sha }}
         path: lccc-fast.tar.gz
@@ -176,12 +177,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -189,7 +191,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -199,7 +201,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -210,7 +212,7 @@ jobs:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -225,16 +227,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -268,12 +270,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -281,7 +284,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -293,7 +296,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -304,7 +307,7 @@ jobs:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -319,12 +322,12 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -368,7 +371,7 @@ jobs:
       id: upload_debug_regression_results
       if: always()
       continue-on-error: true
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: debug-regression-results
         path: |-
@@ -380,7 +383,7 @@ jobs:
       run: sleep 10
     - name: Retry regression results upload after transient artifact-service failure
       if: always() && steps.upload_debug_regression_results.outcome == 'failure'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: debug-regression-results
         overwrite: true
@@ -398,12 +401,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -411,7 +415,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -423,7 +427,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -434,7 +438,7 @@ jobs:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -449,16 +453,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -545,7 +549,7 @@ jobs:
       id: upload_normal_regression_results
       if: always()
       continue-on-error: true
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: normal-regression-results
         path: |-
@@ -558,7 +562,7 @@ jobs:
       run: sleep 10
     - name: Retry regression results upload after transient artifact-service failure
       if: always() && steps.upload_normal_regression_results.outcome == 'failure'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: normal-regression-results
         overwrite: true
@@ -579,12 +583,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -592,7 +597,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -604,7 +609,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -622,7 +627,7 @@ jobs:
     # end; the cache key is the installer itself, so a version bump or a
     # digest change refreshes the entry.
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -634,7 +639,7 @@ jobs:
     # prefix is unpacked into a private cache and only shadows gcc-16/g++-16,
     # so `gcc` keeps meaning the provisioned multilib driver.
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -649,16 +654,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -1027,12 +1032,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -1040,7 +1046,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -1052,7 +1058,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -1070,7 +1076,7 @@ jobs:
     # end; the cache key is the installer itself, so a version bump or a
     # digest change refreshes the entry.
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -1082,7 +1088,7 @@ jobs:
     # prefix is unpacked into a private cache and only shadows gcc-16/g++-16,
     # so `gcc` keeps meaning the provisioned multilib driver.
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -1097,16 +1103,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -1311,12 +1317,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -1324,7 +1331,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -1336,7 +1343,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -1354,7 +1361,7 @@ jobs:
     # end; the cache key is the installer itself, so a version bump or a
     # digest change refreshes the entry.
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -1366,7 +1373,7 @@ jobs:
     # prefix is unpacked into a private cache and only shadows gcc-16/g++-16,
     # so `gcc` keeps meaning the provisioned multilib driver.
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -1381,16 +1388,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -1648,12 +1655,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -1661,7 +1669,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -1673,7 +1681,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -1684,14 +1692,14 @@ jobs:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the pinned GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -1710,16 +1718,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -1925,12 +1933,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -1938,7 +1947,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -1950,7 +1959,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -1961,14 +1970,14 @@ jobs:
         LCCC_CI_APT_ARCHIVE_DIR: /home/runner/.cache/lccc-apt
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the pinned GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -1987,16 +1996,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -2178,12 +2187,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -2191,7 +2201,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -2203,7 +2213,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -2223,7 +2233,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -2253,21 +2263,21 @@ jobs:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
     - name: Cache GNU ld 2.47 for RISC-V relaxation
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/bfd-ld-2.47-riscv64-linux-gnu
         key: ${{ runner.os }}-bfd-ld-2.47-riscv64-${{ hashFiles('scripts/ensure_riscv_ld_247.sh', 'scripts/ensure_gas_247.sh') }}
     - name: Install GNU ld 2.47 for the RISC-V relaxation oracle
       run: bash scripts/ensure_riscv_ld_247.sh
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -2288,16 +2298,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -2322,7 +2332,7 @@ jobs:
     # not carry.  Wiring it would add a step that cannot run.
     #
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -2333,14 +2343,14 @@ jobs:
     - name: Install GNU as 2.47 for AArch64 differential
       run: bash scripts/ensure_gas_247.sh aarch64-linux-gnu
     - name: Cache Arm A64 ISA XML 2026-09 package
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/arm-isa-a64-2026-09
           ~/dl/ISA_A64_xml_A_profile-2026-09_md.tar.gz
         key: ${{ runner.os }}-arm-a64-xml-2026-09-${{ hashFiles('scripts/ensure_arm_a64_xml.sh') }}
     - name: Cache kernel relocs tool
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-kernel-tools
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
@@ -2348,7 +2358,7 @@ jobs:
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
     - name: Cache GNU ld.bfd 2.47 oracle
       if: ${{ github.job == 'backend-a' }}
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/binutils-2.47
         key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
@@ -2499,12 +2509,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -2512,7 +2523,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -2524,7 +2535,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -2544,7 +2555,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -2574,21 +2585,21 @@ jobs:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
     - name: Cache GNU ld 2.47 for RISC-V relaxation
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/bfd-ld-2.47-riscv64-linux-gnu
         key: ${{ runner.os }}-bfd-ld-2.47-riscv64-${{ hashFiles('scripts/ensure_riscv_ld_247.sh', 'scripts/ensure_gas_247.sh') }}
     - name: Install GNU ld 2.47 for the RISC-V relaxation oracle
       run: bash scripts/ensure_riscv_ld_247.sh
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -2609,16 +2620,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -2643,7 +2654,7 @@ jobs:
     # not carry.  Wiring it would add a step that cannot run.
     #
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -2654,14 +2665,14 @@ jobs:
     - name: Install GNU as 2.47 for AArch64 differential
       run: bash scripts/ensure_gas_247.sh aarch64-linux-gnu
     - name: Cache Arm A64 ISA XML 2026-09 package
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/arm-isa-a64-2026-09
           ~/dl/ISA_A64_xml_A_profile-2026-09_md.tar.gz
         key: ${{ runner.os }}-arm-a64-xml-2026-09-${{ hashFiles('scripts/ensure_arm_a64_xml.sh') }}
     - name: Cache kernel relocs tool
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-kernel-tools
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
@@ -2669,7 +2680,7 @@ jobs:
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
     - name: Cache GNU ld.bfd 2.47 oracle
       if: ${{ github.job == 'backend-a' }}
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/binutils-2.47
         key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
@@ -2805,12 +2816,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -2818,7 +2830,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -2830,7 +2842,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -2850,7 +2862,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -2880,21 +2892,21 @@ jobs:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
     - name: Cache GNU ld 2.47 for RISC-V relaxation
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/bfd-ld-2.47-riscv64-linux-gnu
         key: ${{ runner.os }}-bfd-ld-2.47-riscv64-${{ hashFiles('scripts/ensure_riscv_ld_247.sh', 'scripts/ensure_gas_247.sh') }}
     - name: Install GNU ld 2.47 for the RISC-V relaxation oracle
       run: bash scripts/ensure_riscv_ld_247.sh
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -2915,16 +2927,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -2949,7 +2961,7 @@ jobs:
     # not carry.  Wiring it would add a step that cannot run.
     #
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -2960,14 +2972,14 @@ jobs:
     - name: Install GNU as 2.47 for AArch64 differential
       run: bash scripts/ensure_gas_247.sh aarch64-linux-gnu
     - name: Cache Arm A64 ISA XML 2026-09 package
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/arm-isa-a64-2026-09
           ~/dl/ISA_A64_xml_A_profile-2026-09_md.tar.gz
         key: ${{ runner.os }}-arm-a64-xml-2026-09-${{ hashFiles('scripts/ensure_arm_a64_xml.sh') }}
     - name: Cache kernel relocs tool
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-kernel-tools
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
@@ -2975,7 +2987,7 @@ jobs:
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
     - name: Cache GNU ld.bfd 2.47 oracle
       if: ${{ github.job == 'backend-a' }}
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/binutils-2.47
         key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
@@ -3077,7 +3089,7 @@ jobs:
           --seed "$FUZZ_SEED"
     - name: Upload linker results and i386 scratch on failure
       if: failure()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: linker-test-failures
         path: |
@@ -3096,12 +3108,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -3109,7 +3122,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -3121,7 +3134,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -3141,7 +3154,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -3171,21 +3184,21 @@ jobs:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
     - name: Cache GNU ld 2.47 for RISC-V relaxation
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/bfd-ld-2.47-riscv64-linux-gnu
         key: ${{ runner.os }}-bfd-ld-2.47-riscv64-${{ hashFiles('scripts/ensure_riscv_ld_247.sh', 'scripts/ensure_gas_247.sh') }}
     - name: Install GNU ld 2.47 for the RISC-V relaxation oracle
       run: bash scripts/ensure_riscv_ld_247.sh
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -3206,16 +3219,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -3240,7 +3253,7 @@ jobs:
     # not carry.  Wiring it would add a step that cannot run.
     #
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -3251,14 +3264,14 @@ jobs:
     - name: Install GNU as 2.47 for AArch64 differential
       run: bash scripts/ensure_gas_247.sh aarch64-linux-gnu
     - name: Cache Arm A64 ISA XML 2026-09 package
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/arm-isa-a64-2026-09
           ~/dl/ISA_A64_xml_A_profile-2026-09_md.tar.gz
         key: ${{ runner.os }}-arm-a64-xml-2026-09-${{ hashFiles('scripts/ensure_arm_a64_xml.sh') }}
     - name: Cache kernel relocs tool
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-kernel-tools
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
@@ -3266,7 +3279,7 @@ jobs:
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
     - name: Cache GNU ld.bfd 2.47 oracle
       if: ${{ github.job == 'backend-a' }}
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/binutils-2.47
         key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
@@ -3432,12 +3445,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -3445,7 +3459,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -3457,7 +3471,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -3477,7 +3491,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -3507,21 +3521,21 @@ jobs:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
     - name: Cache GNU ld 2.47 for RISC-V relaxation
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/bfd-ld-2.47-riscv64-linux-gnu
         key: ${{ runner.os }}-bfd-ld-2.47-riscv64-${{ hashFiles('scripts/ensure_riscv_ld_247.sh', 'scripts/ensure_gas_247.sh') }}
     - name: Install GNU ld 2.47 for the RISC-V relaxation oracle
       run: bash scripts/ensure_riscv_ld_247.sh
     - name: Cache Clang 23 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
     - name: Install Clang 23.1.7 oracle for SIMD encodings
       run: bash scripts/ci_install_clang_oracle.sh
     - name: Cache the pinned GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -3542,16 +3556,16 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache cargo registry
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/registry
         key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
     - name: Cache cargo index
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cargo/git
         key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -3576,7 +3590,7 @@ jobs:
     # not carry.  Wiring it would add a step that cannot run.
     #
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -3587,14 +3601,14 @@ jobs:
     - name: Install GNU as 2.47 for AArch64 differential
       run: bash scripts/ensure_gas_247.sh aarch64-linux-gnu
     - name: Cache Arm A64 ISA XML 2026-09 package
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |
           ~/.cache/arm-isa-a64-2026-09
           ~/dl/ISA_A64_xml_A_profile-2026-09_md.tar.gz
         key: ${{ runner.os }}-arm-a64-xml-2026-09-${{ hashFiles('scripts/ensure_arm_a64_xml.sh') }}
     - name: Cache kernel relocs tool
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-kernel-tools
         key: ${{ runner.os }}-kernel-tools-${{ hashFiles('tests/linker/setup_kernel_tools.sh') }}
@@ -3602,7 +3616,7 @@ jobs:
       run: bash tests/linker/setup_kernel_tools.sh --prefix "$HOME/.cache/lccc-kernel-tools"
     - name: Cache GNU ld.bfd 2.47 oracle
       if: ${{ github.job == 'backend-a' }}
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/binutils-2.47
         key: ${{ runner.os }}-gnu-bfd-2.47-${{ hashFiles('scripts/ensure_binutils_247_binary.sh', 'scripts/restore_agent_toolchain_cache.py', 'engineering/toolchains/agent-cache-lock.json', 'tools/linker/oracle_versions.sh') }}
@@ -3738,12 +3752,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -3751,7 +3766,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -3761,7 +3776,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -3777,7 +3792,7 @@ jobs:
     # image's default is several releases older.  Cached on the installer, so
     # a version or digest bump refreshes the entry and a warm lane pays ~2 s.
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -3789,7 +3804,7 @@ jobs:
     # prefix is unpacked into a private cache and only shadows gcc-16/g++-16,
     # so `gcc` keeps meaning the provisioned multilib driver.
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -3797,7 +3812,7 @@ jobs:
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     # ABI and research use the same verified Clang 23.1.7 slice.
     - name: Cache the Clang 23.1.7 comparison slice
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/llvm-oracle-23.1.7
         key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
@@ -3812,7 +3827,7 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |-
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -3830,7 +3845,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -3843,7 +3858,7 @@ jobs:
       env:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -4394,12 +4409,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -4407,7 +4423,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -4417,7 +4433,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -4433,7 +4449,7 @@ jobs:
     # image's default is several releases older.  Cached on the installer, so
     # a version or digest bump refreshes the entry and a warm lane pays ~2 s.
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -4445,7 +4461,7 @@ jobs:
     # prefix is unpacked into a private cache and only shadows gcc-16/g++-16,
     # so `gcc` keeps meaning the provisioned multilib driver.
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -4453,7 +4469,7 @@ jobs:
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     # ABI and research use the same verified Clang 23.1.7 slice.
     - name: Cache the Clang 23.1.7 comparison slice
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/llvm-oracle-23.1.7
         key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
@@ -4468,7 +4484,7 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |-
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -4486,7 +4502,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -4499,7 +4515,7 @@ jobs:
       env:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -5012,12 +5028,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -5025,7 +5042,7 @@ jobs:
       id: apt-epoch
       run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     - name: Cache GCC 16 package downloads
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-apt
         key: lccc-apt-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}
@@ -5035,7 +5052,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -5051,7 +5068,7 @@ jobs:
     # image's default is several releases older.  Cached on the installer, so
     # a version or digest bump refreshes the entry and a warm lane pays ~2 s.
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -5063,7 +5080,7 @@ jobs:
     # prefix is unpacked into a private cache and only shadows gcc-16/g++-16,
     # so `gcc` keeps meaning the provisioned multilib driver.
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
@@ -5078,7 +5095,7 @@ jobs:
         ln -s "$(command -v g++-16)" "$RUNNER_TEMP/lccc-oracles/g++"
         echo "$RUNNER_TEMP/lccc-oracles" >> "$GITHUB_PATH"
     - name: Cache GNU as 2.47 prefixes
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: |-
           ~/.cache/gas-2.47-x86_64-linux-gnu
@@ -5096,7 +5113,7 @@ jobs:
     # cached file, so a miss costs an unpack and never installs the wrong
     # package.
     - name: Cache cross-toolchain packages
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-cross-debs
         key: lccc-cross-debs-v1-${{ runner.os }}-${{ steps.apt-epoch.outputs.week }}-${{ hashFiles('scripts/ensure_cross_toolchains.sh') }}
@@ -5109,7 +5126,7 @@ jobs:
       env:
         LCCC_CROSS_DEB_DIR: /home/runner/.cache/lccc-cross-debs
       run: bash scripts/ci_provision_cross.sh
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify exact compiler build
@@ -5148,7 +5165,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Verify generated SIMD header matches its generator
@@ -5156,8 +5173,9 @@ jobs:
     - name: Canonical GNU builtin type contract synchronization
       run: python3 scripts/gen_x86_builtin_types.py --check
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
@@ -5297,11 +5315,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: benchmark-shard-a
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: benchmark-shard-b
       - name: Merge shard reports into the complete corpus
@@ -5316,7 +5334,7 @@ jobs:
         run: cat bench-summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
       - name: Upload benchmark results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: benchmark-results
           path: |
@@ -5329,12 +5347,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         submodules: recursive
     - name: Enable temporary CI swap file
       run: bash scripts/ci_enable_swap.sh
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify immutable compiler artifact
@@ -5347,7 +5365,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -5356,14 +5374,14 @@ jobs:
     - name: Provision oracle toolchain (cached bundle, else apt)
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -5418,10 +5436,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
     - name: Enable bounded swap for vendor runtime evidence
       run: bash scripts/ci_enable_swap.sh
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify immutable compiler artifact
@@ -5434,7 +5452,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -5443,14 +5461,14 @@ jobs:
     - name: Provision oracle toolchain (cached bundle, else apt)
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -5458,7 +5476,7 @@ jobs:
       run: bash scripts/ci_install_clang_oracle.sh
     # ABI and research use the same verified Clang 23.1.7 slice.
     - name: Cache the Clang 23.1.7 comparison slice
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/llvm-oracle-23.1.7
         key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
@@ -5801,7 +5819,7 @@ jobs:
         done
     - name: Retain authenticated package, probe and binary identities
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: intel-icx-provenance-${{ github.sha }}
         path: intel-evidence/
@@ -5817,12 +5835,14 @@ jobs:
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
     - name: Install Rust for immutable baseline build
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
+      with:
+        toolchain: stable
     - name: Enable bounded swap for vendor runtime evidence
       run: bash scripts/ci_enable_swap.sh
-    - uses: actions/download-artifact@v8
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
       with:
         name: lccc-fast-${{ github.sha }}
     - name: Verify immutable compiler artifact
@@ -5835,7 +5855,7 @@ jobs:
       id: toolchain-key
       run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
     - name: Cache the provisioned oracle toolchain
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc-toolchain
         key: lccc-toolchain-v2-${{ steps.toolchain-key.outputs.key }}
@@ -5844,14 +5864,14 @@ jobs:
     - name: Provision oracle toolchain (cached bundle, else apt)
       run: bash scripts/ci_provision_toolchain.sh --multilib
     - name: Cache the GCC 16.2 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/gcc-oracle
         key: lccc-gcc-oracle-${{ runner.os }}-16.2-${{ hashFiles('scripts/ci_install_gcc_oracle.sh') }}
     - name: Install the GCC 16.2 oracle
       run: bash scripts/ci_install_gcc_oracle.sh --version 16.2
     - name: Cache the Clang 23.1.7 oracle
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/clang-oracle
         key: lccc-clang-oracle-${{ runner.os }}-${{ hashFiles('scripts/ci_install_clang_oracle.sh') }}
@@ -5859,7 +5879,7 @@ jobs:
       run: bash scripts/ci_install_clang_oracle.sh
     # ABI and research use the same verified Clang 23.1.7 slice.
     - name: Cache the Clang 23.1.7 comparison slice
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.cache/lccc/llvm-oracle-23.1.7
         key: lccc-llvm-slice-${{ runner.os }}-${{ hashFiles('scripts/restore_llvm_oracle_slice.py') }}
@@ -5926,7 +5946,7 @@ jobs:
           --output quotient-evidence/generated.tsv 2>&1 | tee -a quotient-evidence/pricing.log
     - name: Retain paired samples and exact compiler provenance
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: quotient-pricing-${{ github.sha }}
         path: quotient-evidence/
