@@ -16,12 +16,12 @@ concurrency:
 
 jobs:
   corpus:
-    name: Debian GCC 16.2 / Rust 1.99 corpus
+    name: Debian GCC 16.2 / latest stable Rust corpus
     runs-on: ubuntu-24.04
     container: debian:sid-slim
     timeout-minutes: 30
     env:
-      RUSTUP_TOOLCHAIN: 1.99.1
+      RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_JOBS: "2"
       RUSTFLAGS: -D warnings
     steps:
@@ -36,7 +36,7 @@ jobs:
           dpkg-query -W gcc-16 g++-16 libc6-dev binutils
           gcc-16 --version
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify checkout identity in the container
         run: |
@@ -48,19 +48,19 @@ jobs:
           GCC: gcc-16
         run: bash tests/regression/check_vex_flag_reads.sh
 
-      - name: Install exact Rust compiler, formatter and linter
-        uses: dtolnay/rust-toolchain@1.99.1
+      - name: Install current stable Rust compiler, formatter and linter
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
-      - name: Verify exact Rust release
+      - name: Verify selected stable Rust toolchain
         run: |
           rustc -Vv
           cargo --version
           rustfmt --version
           cargo clippy --version
-          test "$(rustc --version | cut -d' ' -f2)" = 1.99.1
-          test "$(cargo --version | cut -d' ' -f2)" = 1.99.1
+          test "$(rustup show active-toolchain | cut -d' ' -f1)" = stable
 
       - name: Build compiler from this checkout
         run: cargo build --profile fastbuild --locked --bin lccc -j 2
@@ -195,7 +195,7 @@ jobs:
 
       - name: Retain complete commands, outputs and binary evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: debian-exact-oracle
           path: |
