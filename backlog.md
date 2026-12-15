@@ -4,7 +4,8 @@ Rewritten 2026-11-20 against `dbdadc9` (`main`). Every status in this file was
 re-checked on that tree: §2 lists the probes that were run, and an item whose
 text says "measured" carries its own date.
 The 2026-11-20 stamp identifies the last full baseline rewrite, not a certification of the current tree. See §16 for a targeted delta review of `main` at `9455a3b` (2026-12-15); historical measurements remain tied to their stated commit and date.
- Closed work is deleted, not struck
+
+Closed work is deleted, not struck
 through — `git log -- backlog.md` is the history, and per-session narratives live
 in [`engineering/journal/`](engineering/journal/README.md).
 
