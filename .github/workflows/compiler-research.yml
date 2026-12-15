@@ -107,8 +107,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Fetch the reviewed toolchain tag blobs (clang archive source)
         run: git fetch --depth 1 origin "refs/tags/harness-cache-9:refs/tags/harness-cache-9"
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # 1.100.1 toolchain
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - name: Install exact Clang release from its pinned upstream digest
         env:
@@ -148,8 +149,9 @@ jobs:
       RESEARCH_ROUNDS: ${{ inputs.rounds || (github.event_name == 'pull_request' && '9' || '31') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - name: Activate swap before compiler builds and instrumentation
         run: bash scripts/ci_enable_swap.sh
@@ -731,7 +733,9 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
+        with:
+          toolchain: stable
       - name: Identify the toolchain bundle for this runner image
         id: toolchain-key
         run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"
