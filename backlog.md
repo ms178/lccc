@@ -1,12 +1,13 @@
 # LCCC Engineering Backlog — "Maybach" edition
 
-Rewritten 2026-11-20 against `dbdadc9` (`main`); LB-40 was revalidated on
-2026-12-11 against `b536368` plus the PR's SymStr/benchmark changes. Section 2 is
-a dated historical baseline, not a current-tree status inventory. Later
-measurements are tagged with their own date, binary, and workload; items not
-revalidated remain open and must be reprobed before work starts. Closed work is
-deleted, not struck through — `git log -- backlog.md` is the history, and
-per-session narratives live in [`engineering/journal/`](engineering/journal/README.md).
+Rewritten 2026-11-20 against `dbdadc9` (`main`). Every status in this file was
+re-checked on that tree: §2 lists the probes that were run, and an item whose
+text says "measured" carries its own date.
+The 2026-11-20 stamp identifies the last full baseline rewrite, not a certification of the current tree. LB-40 was separately revalidated on 2026-12-11 against branch HEAD `b536368` plus this PR's SymStr and benchmark changes. See §16 for the targeted `main` delta review at `9455a3b` (2026-12-15); historical measurements remain tied to their stated commit and date.
+
+Closed work is deleted, not struck
+through — `git log -- backlog.md` is the history, and per-session narratives live
+in [`engineering/journal/`](engineering/journal/README.md).
 
 Method doctrine: [`engineering/agent/RULES.md`](engineering/agent/RULES.md).
 Do-not-retry grounds: [`engineering/DECISIONS.md`](engineering/DECISIONS.md).
@@ -2896,3 +2897,171 @@ which valgrind cannot start `memcheck` and the hexadecimal-literal oracle
 fails rather than reporting a Memcheck result.  PyYAML
 (`python3 -m pip install --break-system-packages pyyaml`) is required by
 `check_ci_workflow_shell.py`.
+
+
+## 16. Current-tree delta audit (2026-12-15, `main` at `9455a3b`)
+
+This is a targeted source/configuration/CI delta review, not a claim that every
+line of the 12,456-entry repository has been dynamically verified. It records
+new findings and evidence not already owned by earlier backlog items. Do not
+silently reinterpret historical measurements as results for this head.
+
+### Current snapshot and interpretation
+
+- The inspected tree has 12,456 Git tree entries (including directories),
+  833 Rust source files under `src/`, and 6,128 entries under `tests/`.
+- The [main CI run for `9455a3b`](https://github.com/ms178/lccc/actions/runs/49528527550)
+  completed successfully on 2026-12-15: build, strict Clippy, unit tests,
+  frontend/ABI and assembler/linker contracts, codegen/runtime contracts and
+  the benchmark corpus all passed.
+- The project already follows the current stable Rust channel:
+  `rust-toolchain.toml` says `channel = "stable"`; the current CI build log
+  reports rustc 1.100.1. The official [Rust 1.100.1 release](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/)
+  was published on 2026-11-27. **Do not pin the main toolchain to a point
+  release merely to name it**; keep the rolling stable policy and adopt new
+  stable APIs when they improve safety, correctness or measured performance.
+- The checked-in `scripts/audit_census_baseline.json` contains
+  `knob_literals = 579` and `knobs_undocumented = 244`, while AU-10's prose
+  says 576 environment knobs and 248 undocumented. That JSON is a ratchet
+  baseline, not a fresh census of this commit. Re-run
+  `python3 scripts/audit_census.py --check` and
+  `--list-undocumented-knobs` before updating either count; do not copy the
+  baseline into the prose as though it were a new measurement.
+
+### CLI-01 · P1 · S — non-Unicode argv is converted into an internal compiler error
+
+**Why.** `src/lib.rs:158` collects `std::env::args()` into `Vec<String>`.
+Rust documents that this iterator panics during iteration if any process
+argument is not valid Unicode and recommends `args_os()` when that is not
+acceptable ([`args` contract](https://doc.rust-lang.org/std/env/fn.args.html)).
+On Unix, path components are byte sequences and need not be UTF-8. A perfectly
+valid source pathname or `-o` pathname containing a non-UTF-8 byte therefore
+panics in the worker thread; the join handler reports the generic
+`ccc: internal error (thread panicked)` instead of compiling the file or
+issuing a path-specific diagnostic.
+
+This is not fixed by changing only the entry point to `args_os()` and then
+calling `to_string_lossy()`. The CLI boundary is string-based throughout:
+`Driver::parse_cli_args` accepts `&[String]`
+(`src/driver/cli.rs:1969`), and `Driver` stores input and output paths as
+`Vec<String>` and `String` (`src/driver/pipeline.rs:60`). That representation
+cannot preserve arbitrary platform path values. The source reader's ability
+to tolerate non-UTF-8 *file contents* does not solve non-UTF-8 *pathnames*.
+
+**Plan.**
+1. Change argv ingestion to `std::env::args_os()`. Classify option spellings
+   using their textual grammar, but retain path operands as `OsString` /
+   `PathBuf`; do not lossy-convert path values.
+2. Migrate path-bearing driver state and interfaces (at minimum input files,
+   `-o`, include/forced-include operands, dependency-file paths and paths
+   passed to child processes) to `PathBuf` / `OsString`. Keep textual
+   compiler options and diagnostics as `String`.
+3. Derive default output names with `Path` / `OsStr` operations, and make
+   diagnostics render non-Unicode paths deterministically without changing
+   the path passed to the filesystem or subprocess.
+4. Add an end-to-end Unix regression that creates a C source file and output
+   file whose names contain a non-UTF-8 byte, invokes LCCC with those byte
+   arguments, and verifies the object is produced. Cover a non-UTF-8 include
+   directory and dependency-output path as well. Keep the existing UTF-8
+   CLI contract tests unchanged.
+
+**Accept.** No panic/ICE for a valid non-UTF-8 pathname; input, output,
+include and dependency paths reach the OS byte-for-byte; ordinary UTF-8
+option parsing and GCC-compatible diagnostics remain unchanged. Mutation-test
+the regression by restoring the `String`/lossy path.
+
+**Effort** L · **ROI** 3.8.
+
+### TOOLCHAIN-01 · P1 · S — a PR-triggered Rust 1.99.1 build lane conflicts with the no-MSRV policy
+
+**Why.** The default project policy is explicit: `Cargo.toml` has no
+`rust-version` floor and explains that the old MSRV promise was retired in
+favour of current stable. The canonical toolchain installer pins Rust 1.100.1,
+and the main CI uses `stable`. However,
+`.github/workflows/debian-oracle.yml` is triggered by every pull request to
+`main`, sets `RUSTUP_TOOLCHAIN: 1.99.1`, installs
+`dtolnay/rust-toolchain@1.99.1`, and builds the current checkout. The
+scheduled/manual kernel workflow also builds with 1.99.1. This may be a useful
+backward-compatibility experiment, but it is an undeclared source-compatibility
+constraint and will reject use of stable APIs or language features introduced
+after 1.99.1, even though the primary toolchain is 1.100.1.
+
+**Plan.**
+1. Decide and document the intended contract: latest stable only, or an
+   explicitly supported older compiler floor.
+2. For a latest-stable-only project, change the PR-triggered Debian lane to
+   use the repository's `rust-toolchain.toml` channel (or make the older
+   compiler run informational/non-blocking). Keep the exact Debian GCC
+   version check independent of the Rust compiler version.
+3. If Rust 1.99.1 compatibility is intentional, declare the actual floor in
+   `Cargo.toml`, retain a dedicated compatibility lane, and document why the
+   project deliberately avoids post-1.99.1 stable APIs. Audit the other
+   hard-coded workflow pins and the compiler-research workflow's stale
+   `1.99.1` cache description at the same time.
+4. Add a workflow-policy check that compares compiler-build jobs against the
+   declared toolchain policy, so a hidden version floor cannot return.
+
+**Accept.** Every PR build lane has an explicit, internally consistent Rust
+version contract. Under the latest-stable policy, source changes using stable
+Rust 1.100.1 APIs pass all PR-triggered build lanes. Under an MSRV policy, the
+floor is declared and the old-version job is labelled as the compatibility
+gate rather than being an accidental second default.
+
+**Effort** S–M · **ROI** 3.5.
+
+### PERF-01 · P1 · R (historical head; revalidation required) — recheck the Compiler Explorer stack regression
+
+**Evidence.** The scheduled [oracle-delta run on 2026-12-14](https://github.com/ms178/lccc/actions/runs/49414342397)
+built commit `15edcfc7a9b85bb52893930e5e275df27c89078f` with rustc 1.100.1,
+then failed `scripts/oracle_delta_gate.py --strict`. Its report printed
+`ra01_global_match_probe: stack 6 > baseline 2 (+2)`; the same probe emitted
+74 instructions against the best Compiler Explorer oracle's 55 (1.35×).
+This is a real measured failure on that historical head, not evidence that
+the current `9455a3b` head still fails. The oracle-delta workflow is scheduled
+and manual, not a PR merge gate by design
+(`engineering/CI-ORACLE-POLICY.md`).
+
+**Plan.**
+1. Re-run `python3 scripts/oracle_delta_gate.py --strict --only ra01_global_match_probe`
+   against the current main build, retaining the JSON report and resolved
+   oracle identities.
+2. If it still fails, inspect the emitted assembly and stack-reference
+   sources, identify the responsible lowering/RA/codegen change, and add a
+   local, network-independent structural regression test for the offending
+   stack traffic. Fix the root cause without relaxing the committed baseline.
+3. If it no longer fails, record the passing head and report, then close this
+   item in the same commit; do not preserve a stale regression as current work.
+
+**Accept.** Current main either passes the strict row or has a reproduced,
+root-caused defect with a mutation-verified local gate. Never update the
+baseline merely to silence a regression.
+
+**Effort** S to revalidate; M if reproduced · **ROI** 3.7.
+
+### CISEC-01 · P2 · S — external GitHub Actions are selected by mutable tags
+
+**Why.** The inspected workflows reference external actions through mutable
+tags such as `actions/checkout@v7`, `actions/cache@v6`,
+`actions/upload-artifact@v7`, `actions/download-artifact@v8`, and
+`dtolnay/rust-toolchain@stable` / version tags. No full commit-SHA pinning
+was present in the inspected workflow set. These are build and benchmark
+workflows for a compiler, so action-tag retargeting is a supply-chain input
+to code that is compiled and executed in CI. The current workflow permission
+model is comparatively constrained (the main CI declares `contents: read`;
+write scopes appear in isolated publishing/diagnostic jobs), but tag-based
+action selection still weakens reproducibility and provenance. This is a
+hardening gap, not evidence of a current compromise.
+
+**Plan.**
+1. Pin every external action to a reviewed, full 40-character commit SHA;
+   retain the human-readable upstream version in a comment.
+2. Enable/configure Dependabot for `github-actions` so SHA updates arrive as
+   reviewable changes, and verify release notes and permissions during each
+   update.
+3. Add a workflow lint that rejects unpinned external `uses:` references;
+   allow local reusable workflows such as `./.github/workflows/...`.
+
+**Accept.** Every external action in active workflows is SHA-pinned, updates
+are reviewable, and the lint fails on a newly introduced mutable tag.
+
+**Effort** S–M · **ROI** 2.7.
