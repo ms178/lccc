@@ -86,22 +86,23 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable toolchain
         with:
+          toolchain: stable
           components: rustfmt, clippy
       - name: Enable temporary CI swap
         run: bash scripts/ci_enable_swap.sh
       - name: Cache Cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
       - name: Cache Cargo git dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
@@ -119,7 +120,7 @@ jobs:
       # `lccc-fast.tar.gz`, whose member modes survive extraction. Two payload
       # shapes behind one artifact name make every consumer's extraction step a
       # guess, so the shape is in the name here and the legs download this one.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lccc-fast-binaries-${{ github.sha }}
           path: |
