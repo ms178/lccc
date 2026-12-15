@@ -4548,6 +4548,7 @@ fn bump_folded_index_priority(
 fn bump_gep_base_priority(
     ranges: &mut [crate::backend::live_range::LiveRange],
     liveness: &LivenessResult,
+    func: &IrFunction,
 ) {
     if liveness.gep_base_values.is_empty() {
         return;
@@ -4568,20 +4569,40 @@ fn bump_gep_base_priority(
             continue;
         };
         // A base whose DEFINITION lies inside a loop is redefined on every
-        // iteration (e.g. `src1 += 4` in glibc_memcmp's unrolled loop). The
+        // iteration (e.g. `src1 += 4` in glibc_memcmp's unrolled loop, or
+        // `ptr++` / `ptr += width` in expat_xml_scan's scan loop). The
         // write clobbers any home every iteration, so homing buys no
         // amortisation: the address-materialisation chain is rebuilt from
-        // scratch each pass anyway. Boosting such a base displaced the loaded
-        // comparison values (`a0..b3`) that need registers more, regressing
-        // glibc_memcmp stackmem 17→19 (+11.8%, tolerance 5%). A loop-invariant
-        // base (def outside the loop, like pmb7's `x`/`y`/`d`) is read
-        // every iteration with no clobber — homing removes the whole
-        // address chain at every access, which is the win.
-        if liveness
-            .loop_extents
-            .iter()
-            .any(|&(hs, le)| r.start >= hs && r.start <= le)
-        {
+        // scratch each pass anyway. Boosting such a base displaced the
+        // loaded comparison values (`a0..b3`) that need registers more,
+        // regressing glibc_memcmp stackmem 17→19 (+11.8%, tolerance 5%)
+        // and expat_xml_scan moves 16→18 (+12.5%, tolerance 5%). A
+        // loop-invariant base (definition outside the loop, like pmb7's
+        // `x`/`y`/`d` pointers) is read every iteration with no clobber —
+        // homing removes the whole address chain at every access, which is
+        // the genuine win (30.7 ms, kernel bit-exact).
+        //
+        // The `LiveInterval.start` only captures the FIRST definition, so
+        // a parameter (def outside the loop) that is REDEFINED inside the
+        // loop by `ptr++` would slip past a start-point check. Scan every
+        // instruction that defines this value and skip if any def falls
+        // inside a loop extent.
+        let def_in_loop = func.blocks.iter().any(|block| {
+            let bs = liveness.block_starts[block.label.0 as usize];
+            let be = liveness.block_ends[block.label.0 as usize];
+            let in_loop = liveness
+                .loop_extents
+                .iter()
+                .any(|&(hs, le)| bs >= hs && be <= le);
+            if !in_loop {
+                return false;
+            }
+            block
+                .instructions
+                .iter()
+                .any(|inst| inst.dest().is_some_and(|d| d.0 == r.value_id))
+        });
+        if def_in_loop {
             continue;
         }
         let read_count = read_points.len();
@@ -6121,7 +6142,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         }
     }
     bump_coalesce_group_priority(&mut phase1_ranges, &coalesce_groups, &use_count);
-    bump_gep_base_priority(&mut phase1_ranges, &liveness);
+    bump_gep_base_priority(&mut phase1_ranges, &liveness, func);
     // Wave one: values a call point cuts through.  They have no alternative
     // home, so they are allocated first, against the whole pool.
     let (mandatory, optional): (Vec<_>, Vec<_>) = if waves {
@@ -7232,7 +7253,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 // parameters). Re-weight by the group's total loop-weighted
                 // uses before the spill allocator ranks them.
                 bump_coalesce_group_priority(&mut phase2c_ranges, &coalesce_groups, &use_count);
-                bump_gep_base_priority(&mut phase2c_ranges, &liveness);
+                bump_gep_base_priority(&mut phase2c_ranges, &liveness, func);
                 // NOTE (2026-09-08): running this scan with the
                 // span-pressure valve off was tried and REVERTED: without
                 // the valve the first-admitted spans clog the pool (the
