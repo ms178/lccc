@@ -1953,11 +1953,7 @@ fn extend_hidden_operand_reads(
                     continue;
                 };
                 for &operand in operands {
-                    let skip_bg = block_loop_depth
-                        .get(bi)
-                        .copied()
-                        .unwrap_or(0)
-                        != 0;
+                    let skip_bg = block_loop_depth.get(bi).copied().unwrap_or(0) != 0;
                     extend_use_following_copies(
                         operand,
                         point,
