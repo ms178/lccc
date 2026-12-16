@@ -2328,46 +2328,43 @@ pub(crate) fn collect_folded_gep_links_all(
     let use_counts = count_value_uses(func);
     let stab = analyze_base_stability(func);
     let m = build_indexed_gep_map(func, &use_counts, &stab, seg_indexed);
-    // A Copy dest whose source is a Phi is a materialization of a
-    // loop-carried value. Extending its live range to the Load/Store
-    // consumer (through `folded_index_uses` as a hidden read) makes the
-    // Copy dest occupy a register across the loop, displacing other
-    // loop-carried values that need the register more. Since the source
-    // Phi is redefined every iteration by the loop back-edge, the Copy
-    // is also redefined each iteration — homing it buys no amortisation.
-    // Filtering these Copy dests corrects the RA input without disabling
-    // the SIB fold (the emitter checks `can_indexed_addr_fold`
-    // independently). Copy dests whose source is NOT a Phi (non-loop
-    // materializations) are NOT filtered: filtering them broke the
-    // benchmark output gate (shard b) because the RA killed the value
-    // too early — a correctness problem for values not redefined by a
-    // back-edge.
-    let phi_dests: FxHashSet<u32> = func
-        .blocks
-        .iter()
-        .flat_map(|b| b.instructions.iter())
-        .filter_map(|inst| match inst {
-            Instruction::Phi { dest, .. } => Some(dest.0),
-            _ => None,
-        })
-        .collect();
-    let mut def_phi_source_copy: FxHashSet<u32> = FxHashSet::default();
+    // A Copy dest used as a folded SIB index is a materialization of
+    // another value. Extending the Copy dest's live range to the
+    // Load/Store consumer (through `folded_index_uses` as a hidden read)
+    // makes the Copy dest occupy a register across the loop, displacing
+    // other loop-carried values that need the register more. Instead of
+    // filtering the Copy dest (which broke the benchmark output gate when
+    // done for all Copy dests, and did not fix expat when done for
+    // subsets), substitute the Copy's SOURCE value into the links map.
+    // The RA then extends the source's live range to the Load/Store —
+    // the source is the value that must actually be live at the access,
+    // so correctness is preserved. The Copy dest itself is not extended,
+    // so it does not independently occupy a register across the loop;
+    // the RA coalesces it with the source. For a loop-carried source
+    // (e.g. a Phi induction variable), the source's live range is
+    // already extended across the loop, so the hidden read adds no
+    // extra pressure — fixing the expat_xml_scan regression.
+    let mut copy_source: FxHashMap<u32, u32> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Instruction::Copy { dest, src } = inst {
                 if let Operand::Value(src_val) = src {
-                    if phi_dests.contains(&src_val.0) {
-                        def_phi_source_copy.insert(dest.0);
-                    }
+                    copy_source.insert(dest.0, src_val.0);
                 }
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        if !def_phi_source_copy.contains(&info.index.0) {
-            out.entry(info.index.0).or_default().push(*dest);
-        }
+        // Substitute the Copy's source for the Copy dest when the index
+        // is a Copy dest with a Value source. This keeps the source live
+        // at the Load/Store (correctness) without extending the Copy
+        // dest's live range independently (fixes expat).
+        let index_val = copy_source
+            .get(&info.index.0)
+            .copied()
+            .unwrap_or(info.index.0);
+        out.entry(index_val).or_default().push(*dest);
     }
     // Register-offset symbol folds consume the OFFSET register at the access
     // exactly like an index. The links map must be a SUPERSET of what the
