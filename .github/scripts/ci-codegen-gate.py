@@ -464,11 +464,16 @@ def emit_step_summary(results: list, asm_by_label: dict) -> None:
 
 
 def emit_asm_annotations(asm_by_label: dict) -> None:
-    """Publish the emitted assembly, one annotation per workload so each
-    survives GitHub's 4096-char annotation cap. Opt-in (`--annotate-asm`)."""
-    for i, (label, asm) in enumerate(asm_by_label.items(), 1):
-        print(f"::warning title=codegen-asm-{i}::"
-              f"{gha_escape(f'===== {label} =====\\n{asm}')}", flush=True)
+    """Publish the emitted assembly, chunked per workload at 3500 chars so
+    each chunk survives GitHub's 4096-char annotation cap. Opt-in
+    (`--annotate-asm`)."""
+    chunk = 3500
+    for label, asm in asm_by_label.items():
+        block = f"===== {label} =====\n{asm}"
+        for j in range(0, len(block), chunk):
+            piece = block[j:j + chunk]
+            print(f"::warning title=codegen-asm::{gha_escape(piece)}",
+                  flush=True)
 
 
 def detect_gcc_inc() -> str:
