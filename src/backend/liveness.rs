@@ -2176,9 +2176,7 @@ fn extend_use_following_copies(
             // is maintained. The RA coalesces the Copy dest with its
             // source, so the source's register covers the access.
             let is_copy_dest = copy_dests.contains(&id);
-            if !local_def_before
-                && !(skip_block_gen_for_loop_copies && is_copy_dest)
-            {
+            if !local_def_before && !(skip_block_gen_for_loop_copies && is_copy_dest) {
                 block_gen[block_idx].insert(dense);
             }
         }
