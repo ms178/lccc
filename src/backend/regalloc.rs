@@ -4152,6 +4152,12 @@ fn collect_safe_folded_index_homes(
     for &id in &chain {
         result.insert(id);
     }
+    if std::env::var("LCCC_DEBUG_SAFE_HOMES_ALL").is_ok() {
+        for &id in folded_index_uses.keys() {
+            eprintln!("[SAFEHOME] re-admit val={}", id);
+            result.insert(id);
+        }
+    }
     result
 }
 
