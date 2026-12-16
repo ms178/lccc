@@ -4546,7 +4546,7 @@ fn bump_folded_index_priority(
     // Collect boosts for Copy sources (applied after the main loop, since
     // we cannot mutate `ranges` while iterating with `&mut`).
     let mut source_boosts: Vec<(u32, u64)> = Vec::new();
-    for range in ranges {
+    for range in ranges.iter_mut() {
         if !safe_homes.contains(&range.value_id) {
             continue;
         }
@@ -4567,6 +4567,7 @@ fn bump_folded_index_priority(
         // of the source; homing the Copy dest displaces the real value's
         // register for no benefit. Homing the source gives it a good home,
         // and the RA coalesces the Copy dest onto that home.
+        let vid = range.value_id;
         let (def_in_loop, is_copy) = func.blocks.iter().enumerate().fold(
             (false, false),
             |(in_loop_acc, copy_acc), (bi, block)| {
@@ -4576,16 +4577,20 @@ fn bump_folded_index_priority(
                     .loop_extents
                     .iter()
                     .any(|&(hs, le)| bs >= hs && be <= le);
-                let (il, cp) = block.instructions.iter().fold(
-                    (in_loop_acc, copy_acc),
-                    |(il, cp), inst| {
-                        let is_def = inst.dest().is_some_and(|d| d.0 == range.value_id);
-                        if !is_def {
-                            return (il, cp);
-                        }
-                        (il || in_loop, cp || matches!(inst, Instruction::Copy { .. }))
-                    },
-                );
+                let (il, cp) =
+                    block
+                        .instructions
+                        .iter()
+                        .fold((in_loop_acc, copy_acc), |(il, cp), inst| {
+                            let is_def = inst.dest().is_some_and(|d| d.0 == vid);
+                            if !is_def {
+                                return (il, cp);
+                            }
+                            (
+                                il || in_loop,
+                                cp || matches!(inst, Instruction::Copy { .. }),
+                            )
+                        });
                 (il, cp)
             },
         );
