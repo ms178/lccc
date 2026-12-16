@@ -640,20 +640,16 @@ pub fn compute_live_intervals_with_hidden_and_point_reads(
                 }
                 match hidden_consumers.get(&op) {
                     Some(pts) => !pts.iter().all(|&(_, blk)| {
-                        ps.copy_src
-                            .get(&op)
-                            .into_iter()
-                            .flatten()
-                            .any(|&s| {
-                                id_to_dense
-                                    .get(&s)
-                                    .is_some_and(|&d| live_in_pre[blk].contains(d))
-                            })
+                        ps.copy_src.get(&op).into_iter().flatten().any(|&s| {
+                            id_to_dense
+                                .get(&s)
+                                .is_some_and(|&d| live_in_pre[blk].contains(d))
+                        })
                     }),
                     None => true,
                 }
             })
-            .map(|(&k, v)| (k, v))
+            .map(|(&k, v)| (k, v.clone()))
             .collect();
         extend_hidden_operand_reads(
             func,
