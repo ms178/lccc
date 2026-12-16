@@ -2403,15 +2403,14 @@ pub(crate) fn collect_folded_gep_links_all(
         // independently extended — covers the access).
         let idx = info.index.0;
         let gep_consumer_in_loop = value_def_block
-            .get(&dest.0)
+            .get(dest)
             .is_some_and(|&bi| loop_depth.get(bi).copied().unwrap_or(0) != 0);
         let is_redundant_copy = copy_dests.contains(&idx)
             && (use_counts.get(idx as usize).copied().unwrap_or(0) > 1
                 || def_counts.get(&idx).copied().unwrap_or(0) > 1
                 || (copy_in_loop.contains(&idx)
                     && def_counts.get(&idx).copied().unwrap_or(0) == 1)
-                || (gep_consumer_in_loop
-                    && def_counts.get(&idx).copied().unwrap_or(0) == 1));
+                || (gep_consumer_in_loop && def_counts.get(&idx).copied().unwrap_or(0) == 1));
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }
