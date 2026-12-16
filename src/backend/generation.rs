@@ -2208,7 +2208,11 @@ fn compute_block_loop_depth(func: &IrFunction) -> Vec<u32> {
             Terminator::Branch(target) => {
                 successors[bi].push(target.0);
             }
-            Terminator::CondBranch { true_label, false_label, .. } => {
+            Terminator::CondBranch {
+                true_label,
+                false_label,
+                ..
+            } => {
                 successors[bi].push(true_label.0);
                 successors[bi].push(false_label.0);
             }
@@ -2218,7 +2222,9 @@ fn compute_block_loop_depth(func: &IrFunction) -> Vec<u32> {
                 }
                 successors[bi].push(default.0);
             }
-            Terminator::IndirectBranch { possible_targets, .. } => {
+            Terminator::IndirectBranch {
+                possible_targets, ..
+            } => {
                 for &target in possible_targets {
                     successors[bi].push(target.0);
                 }
