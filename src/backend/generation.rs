@@ -2332,18 +2332,28 @@ pub(crate) fn collect_folded_gep_links_all(
     // another value. Extending the Copy dest's live range to the
     // Load/Store consumer (through `folded_index_uses` as a hidden read)
     // makes the Copy dest occupy a register across the loop, displacing
-    // other loop-carried values that need the register more. Instead of
-    // filtering the Copy dest (which broke the benchmark output gate when
-    // done for all Copy dests, and did not fix expat when done for
-    // subsets), substitute the Copy's SOURCE value into the links map.
-    // The RA then extends the source's live range to the Load/Store —
-    // the source is the value that must actually be live at the access,
-    // so correctness is preserved. The Copy dest itself is not extended,
-    // so it does not independently occupy a register across the loop;
-    // the RA coalesces it with the source. For a loop-carried source
-    // (e.g. a Phi induction variable), the source's live range is
-    // already extended across the loop, so the hidden read adds no
-    // extra pressure — fixing the expat_xml_scan regression.
+    // other loop-carried values that need the register more. When the
+    // Copy's SOURCE is itself a folded index or base (i.e. it appears in
+    // the `m` map), the source's live range is already extended to the
+    // Load/Store — the Copy dest's hidden read is redundant and can be
+    // safely filtered. When the source is NOT a folded index, the Copy
+    // dest's hidden read is the only thing keeping the value live at the
+    // Load/Store; filtering it would let the RA kill the value too early
+    // (a correctness problem that broke the benchmark output gate when
+    // ALL Copy dests were filtered). The SIB fold itself still fires at
+    // the emitter (the emitter checks `can_indexed_addr_fold`
+    // independently), so filtering these indices here corrects the RA
+    // input without disabling the fold.
+    let folded_values: FxHashSet<u32> = m
+        .values()
+        .map(|info| {
+            let mut s = FxHashSet::default();
+            s.insert(info.base.0);
+            s.insert(info.index.0);
+            s
+        })
+        .flat_map(|s| s.into_iter())
+        .collect();
     let mut copy_source: FxHashMap<u32, u32> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -2356,15 +2366,15 @@ pub(crate) fn collect_folded_gep_links_all(
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        // Substitute the Copy's source for the Copy dest when the index
-        // is a Copy dest with a Value source. This keeps the source live
-        // at the Load/Store (correctness) without extending the Copy
-        // dest's live range independently (fixes expat).
-        let index_val = copy_source
+        // Filter the Copy dest index only when its source is itself a
+        // folded value (already extended to the Load/Store). Otherwise
+        // keep the Copy dest in the map for correctness.
+        let is_redundant_copy = copy_source
             .get(&info.index.0)
-            .copied()
-            .unwrap_or(info.index.0);
-        out.entry(index_val).or_default().push(*dest);
+            .is_some_and(|&src| folded_values.contains(&src));
+        if !is_redundant_copy {
+            out.entry(info.index.0).or_default().push(*dest);
+        }
     }
     // Register-offset symbol folds consume the OFFSET register at the access
     // exactly like an index. The links map must be a SUPERSET of what the
