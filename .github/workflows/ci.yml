@@ -348,6 +348,7 @@ jobs:
         python3 tests/regression/check_isa_fixture_flags.py
         python3 tests/regression/check_commutative_tie.py --lccc target/fastbuild/lccc
         python3 tests/regression/check_i686_param_homing.py --lccc target/fastbuild/lccc
+        python3 tests/regression/check_i686_xmm_pool.py --lccc target/fastbuild/lccc
         python3 tests/regression/check_affine_consolidate.py absorbed --lccc target/fastbuild/lccc
         python3 tests/regression/check_affine_consolidate.py control --lccc target/fastbuild/lccc
         python3 tests/regression/check_avx_intrinsic_isa.py --lccc target/fastbuild/lccc --reference "$(command -v gcc-16)"

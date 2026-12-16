@@ -331,6 +331,14 @@ pub(crate) struct CodegenOptions {
     /// `isa` (its `x86_isa()` is NONE). Keys the AVX1-legal fallbacks of the
     /// 256-bit splat and extract families. `false` on every other target.
     pub(crate) i686_avx2: bool,
+    /// SSE4.1 permission for the i686 backend, which carries no `isa`.
+    /// Gates the single-instruction forms that SSE4.1 introduced and that the
+    /// SSE2 sequences emulate at several times the cost -- `pmulld` for a
+    /// four-lane int32 product (SSE2 needs two `pmuludq` plus four shuffles),
+    /// `ptest`, `pminsd/pmaxsd`, `roundps`. `x86_isa()` is NONE on i686, so
+    /// without this flag the emulations are the only reachable path even
+    /// under `-mavx512f`. `false` on every other target.
+    pub(crate) i686_sse41: bool,
     /// AVX (VEX.128) permission for the i686 backend. The 128-bit VEX forms
     /// (e.g. `vmovntdqa %xmm`) are AVX1-legal, so they key on this flag rather
     /// than on `isa`, which is NONE on i686. `false` on every other target.

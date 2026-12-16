@@ -1,6 +1,6 @@
 //! I686Codegen: comparison operations (float, int, fused branches, select).
 
-use super::emit::{I686Codegen, phys_reg_name};
+use super::emit::{I686Codegen, phys_reg_name, require_gp_home};
 use crate::backend::state::SlotAddr;
 use crate::backend::traits::ArchCodegen;
 use crate::common::fx_hash::FxHashMap;
@@ -343,7 +343,7 @@ impl I686Codegen {
                 return None;
             }
             if let Some(&phys) = self.reg_assignments.get(&v.0) {
-                return Some(phys_reg_name(phys));
+                return Some(require_gp_home(phys));
             }
         }
         None
@@ -710,7 +710,7 @@ impl I686Codegen {
                 "    {} ${}, (%{})",
                 mnemonic,
                 imm,
-                phys_reg_name(reg)
+                require_gp_home(reg)
             ),
         }
         true
@@ -1151,7 +1151,7 @@ impl I686Codegen {
         let Some(dphys) = self.get_phys_reg_for_value(dest.0) else {
             return false;
         };
-        let target = phys_reg_name(dphys);
+        let target = require_gp_home(dphys);
         if target == "eax" {
             return false;
         }
@@ -1235,7 +1235,7 @@ impl I686Codegen {
                     return None;
                 }
                 if let Some(&phys) = self.reg_assignments.get(&v.0) {
-                    let name = phys_reg_name(phys);
+                    let name = require_gp_home(phys);
                     if name == target {
                         return None;
                     }

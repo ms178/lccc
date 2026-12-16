@@ -159,8 +159,8 @@ impl I686Codegen {
                     // disturbing either accumulator cache or scratch registers.
                     // EAX/ECX/EDX retain the established staging paths below.
                     if narrow_already_extended && dp.0 < 4 && sp.0 < 4 {
-                        let dst = super::emit::phys_reg_name(dp);
-                        let src = super::emit::phys_reg_name(sp);
+                        let dst = super::emit::require_gp_home(dp);
+                        let src = super::emit::require_gp_home(sp);
                         emit!(self.state, "    movl %{}, %{}", src, dst);
                         return;
                     }
