@@ -2129,7 +2129,7 @@ fn extend_use_following_copies(
     read_points: &mut FxHashMap<u32, Vec<u32>>,
     touches: &mut BlockTouches,
     copy_dests: &FxHashSet<u32>,
-    skip_block_gen_for_loop_copies: bool,
+    skip_hidden_read_for_loop_copies: bool,
 ) {
     let mut stack = vec![start_id];
     let mut seen: FxHashSet<u32> = FxHashSet::default();
@@ -2154,29 +2154,36 @@ fn extend_use_following_copies(
             let local_def_before = touches
                 .get(dense, block_idx)
                 .is_some_and(|t| t.first_is_def && t.first < point);
-            let entry = &mut last_use_points[dense];
-            if *entry == u32::MAX || point > *entry {
-                *entry = point;
+            // Skip the hidden-read extension for Copy dests when the
+            // consumer block is in a loop. The hidden read extends the
+            // Copy dest's last_use_points to the Load/Store point and
+            // inserts the Copy dest into the consumer block's block_gen
+            // set. Both mechanisms make the Copy dest occupy a register
+            // across the loop, displacing other loop-carried values.
+            // The RA coalesces the Copy dest with its source (full-SSA:
+            // different SSA values, non-overlapping intervals, general
+            // Copy-coalescing merges them onto one home). The source's
+            // register — already extended to the Load/Store through the
+            // source's own hidden read or visible uses — covers the
+            // access. The Copy dest's hidden read is redundant: skipping
+            // both last_use_points and block_gen removes the register
+            // pressure without breaking correctness.
+            let is_copy_dest = copy_dests.contains(&id);
+            let skip_copy_hidden_read = skip_hidden_read_for_loop_copies && is_copy_dest;
+            if !skip_copy_hidden_read {
+                let entry = &mut last_use_points[dense];
+                if *entry == u32::MAX || point > *entry {
+                    *entry = point;
+                }
             }
             touches.add(dense, block_idx, point, false);
             // The folded access re-reads this value's register at `point`
             // with no IR operand — record the exact point for the
             // phi-coalesce destructive-update veto (phi_live_in_window).
+            // This is still recorded even when the hidden read is skipped,
+            // so the phi-coalesce veto remains accurate.
             read_points.entry(id).or_default().push(point);
-            // Skip the block_gen insertion for Copy dests when the
-            // consumer block is in a loop. The block_gen insertion keeps
-            // the value live at the consuming block's ENTRY, which
-            // propagates liveness through intermediate blocks and across
-            // the loop back-edge via backward dataflow. For a Copy dest
-            // used as a folded SIB index, this extends the Copy dest's
-            // live range across the entire loop, displacing other
-            // loop-carried values. The point-level liveness (last_use_points
-            // and read_points recorded above) is preserved — the Copy
-            // dest is still live AT the Load/Store point — so correctness
-            // is maintained. The RA coalesces the Copy dest with its
-            // source, so the source's register covers the access.
-            let is_copy_dest = copy_dests.contains(&id);
-            if !local_def_before && !(skip_block_gen_for_loop_copies && is_copy_dest) {
+            if !local_def_before && !skip_copy_hidden_read {
                 block_gen[block_idx].insert(dense);
             }
         }
