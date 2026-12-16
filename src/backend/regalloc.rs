@@ -4518,35 +4518,7 @@ fn bump_folded_index_priority(
     if ra_config.no_index_home {
         return;
     }
-    // Copy dest → source map. When a Copy dest is a folded SIB index, the
-    // hidden read extends its live range to the Load/Store. Instead of
-    // boosting the Copy dest (which displaces other values for no benefit
-    // — the Copy is just a materialization), boost the Copy's SOURCE.
-    // The source gets a good home; the RA coalesces the Copy dest with
-    // the source, so the source's home covers the Copy dest's extended
-    // range. This fixes expat_xml_scan moves 16→18 by ensuring the
-    // coalesced home is a caller-saved register rather than a callee-saved
-    // one that requires push/pop.
-    let copy_source: FxHashMap<u32, u32> = func
-        .blocks
-        .iter()
-        .flat_map(|b| b.instructions.iter())
-        .filter_map(|inst| {
-            if let Instruction::Copy {
-                dest,
-                src: Operand::Value(src),
-            } = inst
-            {
-                Some((dest.0, src.0))
-            } else {
-                None
-            }
-        })
-        .collect();
-    // Collect boosts for Copy sources (applied after the main loop, since
-    // we cannot mutate `ranges` while iterating with `&mut`).
-    let mut source_boosts: Vec<(u32, u64)> = Vec::new();
-    for range in ranges.iter_mut() {
+    for range in ranges {
         if !safe_homes.contains(&range.value_id) {
             continue;
         }
@@ -4562,39 +4534,32 @@ fn bump_folded_index_priority(
         // (+12.5%, tolerance 5%). Scan every instruction that defines this
         // value and skip if any def falls inside a loop extent.
         //
-        // When the def is a Copy instruction, boost the Copy's SOURCE
-        // instead of the Copy dest. The Copy dest is a pure materialization
-        // of the source; homing the Copy dest displaces the real value's
-        // register for no benefit. Homing the source gives it a good home,
-        // and the RA coalesces the Copy dest onto that home.
-        let vid = range.value_id;
-        let (def_in_loop, is_copy) = func.blocks.iter().enumerate().fold(
-            (false, false),
-            |(in_loop_acc, copy_acc), (bi, block)| {
-                let bs = liveness.block_starts[bi];
-                let be = liveness.block_ends[bi];
-                let in_loop = liveness
-                    .loop_extents
-                    .iter()
-                    .any(|&(hs, le)| bs >= hs && be <= le);
-                let (il, cp) =
-                    block
-                        .instructions
-                        .iter()
-                        .fold((in_loop_acc, copy_acc), |(il, cp), inst| {
-                            let is_def = inst.dest().is_some_and(|d| d.0 == vid);
-                            if !is_def {
-                                return (il, cp);
-                            }
-                            (
-                                il || in_loop,
-                                cp || matches!(inst, Instruction::Copy { .. }),
-                            )
-                        });
-                (il, cp)
-            },
-        );
-        if def_in_loop {
+        // Also skip when the def is a Copy instruction: a Copy dest is a
+        // pure materialization of another value (the COPY_INDEX_FOLD path
+        // keys folded-index entries on Copy dests). Homing a Copy dest
+        // displaces the real value's register for no benefit — the Copy
+        // is just a copy. The real value, if it needs a home, gets its
+        // own boost through its own def chain.
+        let def_in_loop_or_copy = func.blocks.iter().enumerate().any(|(bi, block)| {
+            let bs = liveness.block_starts[bi];
+            let be = liveness.block_ends[bi];
+            let in_loop = liveness
+                .loop_extents
+                .iter()
+                .any(|&(hs, le)| bs >= hs && be <= le);
+            block.instructions.iter().any(|inst| {
+                let is_def = inst.dest().is_some_and(|d| d.0 == range.value_id);
+                if !is_def {
+                    return false;
+                }
+                // Skip if the def is inside a loop, or is a Copy.
+                if in_loop {
+                    return true;
+                }
+                matches!(inst, Instruction::Copy { .. })
+            })
+        });
+        if def_in_loop_or_copy {
             continue;
         }
         // The folded Load/Store reads the index outside the visible IR use
@@ -4607,13 +4572,6 @@ fn bump_folded_index_priority(
         let weight = live_range::loop_depth_weight(range.loop_depth)
             .saturating_mul(consumers.len().max(1) as u64)
             .saturating_mul(64);
-        if is_copy {
-            // Boost the Copy's source instead of the Copy dest.
-            if let Some(&src_id) = copy_source.get(&range.value_id) {
-                source_boosts.push((src_id, weight));
-            }
-            continue;
-        }
         if weight > range.priority {
             // Folded index reads are invisible in the IR use chain; scale
             // the position-relative cost by the same structural factor so
@@ -4622,18 +4580,6 @@ fn bump_folded_index_priority(
             range.priority = weight;
             range.boost_cost(boost);
             range.calculate_spill_weight();
-        }
-    }
-    // Apply source boosts. The source's LiveRange gets the boost, so the
-    // RA assigns it a good home. The Copy dest coalesces onto that home.
-    for (src_id, weight) in source_boosts {
-        if let Some(range) = ranges.iter_mut().find(|r| r.value_id == src_id) {
-            if weight > range.priority {
-                let boost = weight / range.priority.max(1);
-                range.priority = weight;
-                range.boost_cost(boost);
-                range.calculate_spill_weight();
-            }
         }
     }
 }
@@ -4980,11 +4926,27 @@ fn build_coalesce_groups(
                     // loop-carried webs onto a single register/slot.
                     // Adjacent copy-latch edges are the same story in the
                     // phi-elim form (see latch_same_value above).
+                    //
+                    // ALL Copy edges get overlap tolerance: a Copy dest is
+                    // always a bit-identical materialization of its source,
+                    // so sharing one home is sound exactly like a no-op
+                    // cast. The `def_le_1` guard in the accept loop's
+                    // `edge_pair` closure still protects multi-def phi-elim
+                    // Copy dests (which rewrite the shared home at every
+                    // definition) — they do NOT get overlap tolerance and
+                    // take their own homes. Single-def Copy dests DO get
+                    // overlap tolerance, which lets the RA merge them onto
+                    // the source's home even when their intervals overlap
+                    // (e.g. a Copy inside a loop whose source is the loop
+                    // IV). This is what makes the Copy dest's hidden-read
+                    // extension redundant: the source's register, already
+                    // extended to the Load/Store, covers the access.
+                    same_value_edges.insert((d, s));
                     if phi_operands.contains(&d)
                         || phi_dests.contains(&s)
                         || latch_same_value.contains(&(d, s))
                     {
-                        same_value_edges.insert((d, s));
+                        // Already inserted above; kept for documentation.
                     }
                 }
             }

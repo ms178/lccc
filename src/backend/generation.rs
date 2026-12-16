@@ -2338,46 +2338,49 @@ pub(crate) fn collect_folded_gep_links_all(
     // another value. Extending the Copy dest's live range to the
     // Load/Store consumer (through `folded_index_uses` as a hidden read)
     // makes the Copy dest occupy a register across the loop, displacing
-    // other loop-carried values that need the register more. When the
-    // Copy's SOURCE is itself a folded index or base (i.e. it appears in
-    // the `m` map), the source's live range is already extended to the
-    // Load/Store — the Copy dest's hidden read is redundant and can be
-    // safely filtered. When the source is NOT a folded index, the Copy
-    // dest's hidden read is the only thing keeping the value live at the
-    // Load/Store; filtering it would let the RA kill the value too early
-    // (a correctness problem that broke the benchmark output gate when
-    // ALL Copy dests were filtered). The SIB fold itself still fires at
-    // the emitter (the emitter checks `can_indexed_addr_fold`
-    // independently), so filtering these indices here corrects the RA
-    // input without disabling the fold.
-    let folded_values: FxHashSet<u32> = m
-        .values()
-        .map(|info| {
-            let mut s = FxHashSet::default();
-            s.insert(info.base.0);
-            s.insert(info.index.0);
-            s
-        })
-        .flat_map(|s| s.into_iter())
-        .collect();
-    let mut copy_source: FxHashMap<u32, u32> = FxHashMap::default();
+    // other loop-carried values that need the register more.
+    //
+    // The RA's `build_coalesce_groups` grants overlap tolerance for ALL
+    // Copy edges (single-def Copy dests are bit-identical to their
+    // source, so sharing one home is sound — the `def_le_1` guard in
+    // the accept loop's `edge_pair` closure protects multi-def phi-elim
+    // Copy dests). This means every single-def Copy dest is coalesced
+    // onto its source's home. The source's register — already extended
+    // to the Load/Store through the source's own hidden read or visible
+    // uses — covers the access. The Copy dest's hidden read is therefore
+    // REDUNDANT for all single-def Copy dests: filtering them from the
+    // index links removes the register pressure without breaking
+    // correctness.
+    //
+    // Multi-def Copy dests (phi-elim, def_count > 1) do NOT get overlap
+    // tolerance — they rewrite the shared home at every definition. They
+    // are NOT coalesced with their source and NEED their hidden read to
+    // stay live at the Load/Store. They are kept in the map for
+    // correctness (filtering them broke the benchmark output gate in
+    // Attempt 13).
+    //
+    // The SIB fold itself still fires at the emitter (the emitter
+    // checks `can_indexed_addr_fold` independently), so filtering these
+    // indices here corrects the RA input without disabling the fold.
+    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
-            if let Instruction::Copy { dest, src } = inst {
-                if let Operand::Value(src_val) = src {
-                    copy_source.insert(dest.0, src_val.0);
-                }
+            if let Some(dest) = inst.dest() {
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                copy_dests.insert(dest.0);
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        // Filter the Copy dest index only when its source is itself a
-        // folded value (already extended to the Load/Store). Otherwise
-        // keep the Copy dest in the map for correctness.
-        let is_redundant_copy = copy_source
-            .get(&info.index.0)
-            .is_some_and(|&src| folded_values.contains(&src));
+        // Filter the Copy dest index when it is a single-def Copy dest
+        // (coalesced with its source by the RA, hidden read redundant).
+        // Keep multi-def Copy dests (phi-elim) for correctness.
+        let is_redundant_copy = copy_dests.contains(&info.index.0)
+            && def_counts.get(&info.index.0).copied().unwrap_or(0) == 1;
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }
