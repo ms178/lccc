@@ -5170,8 +5170,7 @@ fn build_coalesce_groups(
             for &(d, s) in &coalesce_edges {
                 let dd = def_count.get(&d).copied().unwrap_or(0);
                 let sd = def_count.get(&s).copied().unwrap_or(0);
-                let sv = same_value_edges.contains(&(d, s))
-                    || same_value_edges.contains(&(s, d));
+                let sv = same_value_edges.contains(&(d, s)) || same_value_edges.contains(&(s, d));
                 let ov = match (iv_map.get(&d), iv_map.get(&s)) {
                     (Some(&mi), Some(&si)) => intervals_overlap(mi, si),
                     _ => false,
