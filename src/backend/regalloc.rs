@@ -4560,7 +4560,33 @@ fn bump_folded_index_priority(
             })
         });
         if def_in_loop_or_copy {
+            if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
+                eprintln!(
+                    "[FOLDPRIO] skip val={} in_loop_or_copy",
+                    range.value_id
+                );
+            }
             continue;
+        }
+        if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
+            let in_loop_dbg = func.blocks.iter().enumerate().any(|(bi, block)| {
+                let bs = liveness.block_starts[bi];
+                let be = liveness.block_ends[bi];
+                liveness
+                    .loop_extents
+                    .iter()
+                    .any(|&(hs, le)| bs >= hs && be <= le)
+                    && block.instructions.iter().any(|inst| {
+                        inst.dest().is_some_and(|d| d.0 == range.value_id)
+                    })
+            });
+            eprintln!(
+                "[FOLDPRIO] boost val={} consumers={} loop_depth={} in_loop_def={}",
+                range.value_id,
+                consumers.len(),
+                range.loop_depth,
+                in_loop_dbg
+            );
         }
         // The folded Load/Store reads the index outside the visible IR use
         // chain. Rank it by loop frequency and number of folded consumers so a

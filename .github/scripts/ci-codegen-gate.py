@@ -362,7 +362,7 @@ def compile_asm(lccc: str, gcc_inc: str, src: Path) -> str | None:
         # run stays clean.
         if os.environ.get("LCCC_DEBUG_COPYEDGE") and r.stderr:
             for line in r.stderr.splitlines():
-                if "[COPYEDGE]" in line or "[COALESCE]" in line or "[FILTER]" in line:
+                if "[COPYEDGE]" in line or "[COALESCE]" in line or "[FILTER]" in line or "[FOLDPRIO]" in line:
                     print(f"::warning title=copyedge::{gha_escape(line)}", flush=True)
         return out.read_text()
     finally:
