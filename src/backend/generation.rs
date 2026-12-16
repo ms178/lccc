@@ -2374,7 +2374,7 @@ pub(crate) fn collect_folded_gep_links_all(
             // instructions, GEP indices, etc.). Phi incoming operands
             // count as uses of the source value too.
             inst.for_each_used_value(|v| {
-                *use_counts.entry(v.0).or_insert(0) += 1;
+                *use_counts.entry(v).or_insert(0) += 1;
             });
             if let Instruction::Copy { dest, .. } = inst {
                 copy_dests.insert(dest.0);
