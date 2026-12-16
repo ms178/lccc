@@ -2465,7 +2465,7 @@ pub(crate) fn collect_folded_gep_links_all(
                 lccc::cli::stderr_line(format_args!(
                     "[FOLDCOPY] fn={} gep_dest=v{} index=v{} use_cnt={} def_cnt={}",
                     func.name,
-                    dest.0,
+                    dest,
                     info.index.0,
                     use_counts.get(info.index.0 as usize).copied().unwrap_or(0),
                     def_counts.get(&info.index.0).copied().unwrap_or(0),
