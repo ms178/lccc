@@ -2373,11 +2373,15 @@ pub(crate) fn collect_folded_gep_links_all(
     let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
     let mut copy_in_loop: FxHashSet<u32> = FxHashSet::default();
     let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    // Map each value to the block index of its (last) definition, used
+    // to check whether a GEP consumer lives inside a loop.
+    let mut value_def_block: FxHashMap<u32, usize> = FxHashMap::default();
     for (bi, block) in func.blocks.iter().enumerate() {
         let in_loop = loop_depth.get(bi).copied().unwrap_or(0) != 0;
         for inst in &block.instructions {
             if let Some(dest) = inst.dest() {
                 *def_counts.entry(dest.0).or_insert(0) += 1;
+                value_def_block.insert(dest.0, bi);
             }
             if let Instruction::Copy { dest, .. } = inst {
                 copy_dests.insert(dest.0);
@@ -2391,13 +2395,22 @@ pub(crate) fn collect_folded_gep_links_all(
         out.entry(info.base.0).or_default().push(*dest);
         // Filter the Copy dest index when the hidden read is redundant:
         // visible IR uses beyond the GEP, phi-elim dest (multi-def),
-        // or full-SSA loop-local Copy (single-def in a loop, coalesced
-        // with its source through general Copy-coalescing).
+        // full-SSA loop-local Copy (single-def Copy in a loop, coalesced
+        // with its source), or the GEP consumer is in a loop while the
+        // Copy dest is single-def (the hidden read bridges the Copy's
+        // outside-the-loop def to the in-loop access; the RA coalesces
+        // the Copy dest with its source, so the source's register — not
+        // independently extended — covers the access).
         let idx = info.index.0;
+        let gep_consumer_in_loop = value_def_block
+            .get(&dest.0)
+            .is_some_and(|&bi| loop_depth.get(bi).copied().unwrap_or(0) != 0);
         let is_redundant_copy = copy_dests.contains(&idx)
             && (use_counts.get(idx as usize).copied().unwrap_or(0) > 1
                 || def_counts.get(&idx).copied().unwrap_or(0) > 1
                 || (copy_in_loop.contains(&idx)
+                    && def_counts.get(&idx).copied().unwrap_or(0) == 1)
+                || (gep_consumer_in_loop
                     && def_counts.get(&idx).copied().unwrap_or(0) == 1));
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
