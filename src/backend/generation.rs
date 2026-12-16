@@ -2364,40 +2364,62 @@ pub(crate) fn collect_folded_gep_links_all(
     // indices here corrects the RA input without disabling the fold.
     let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
     let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut value_use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    // Copy dest -> source, and Copy dest -> program point of the Copy.
+    let mut copy_source: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_point: FxHashMap<u32, u32> = FxHashMap::default();
+    // value -> program points where it is used (as an operand). Used to
+    // determine whether a Copy's source is live at the folded access: if
+    // the source is used at a point AFTER the Copy, it is live after the
+    // Copy and covers the access (which follows the Copy).
+    let mut value_use_points: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    let mut point: u32 = 0;
     for block in &func.blocks {
         for inst in &block.instructions {
+            inst.for_each_used_value(|v| {
+                value_use_points.entry(v).or_default().push(point);
+            });
             if let Some(dest) = inst.dest() {
                 *def_counts.entry(dest.0).or_insert(0) += 1;
             }
-            // Count value-operand uses (sources of Copy, operands of
-            // instructions, GEP indices, etc.). Phi incoming operands
-            // count as uses of the source value too. Named
-            // `value_use_counts` to avoid shadowing the function-level
-            // `use_counts` (usize-keyed) used by the reg-offset pass.
-            inst.for_each_used_value(|v| {
-                *value_use_counts.entry(v).or_insert(0) += 1;
-            });
-            if let Instruction::Copy { dest, .. } = inst {
+            if let Instruction::Copy { dest, src } = inst {
                 copy_dests.insert(dest.0);
+                if let Operand::Value(src_val) = src {
+                    copy_source.insert(dest.0, src_val.0);
+                    copy_point.insert(dest.0, point);
+                }
             }
+            point = point.saturating_add(1);
         }
+        point = point.saturating_add(1);
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
         // Filter the Copy dest index when its hidden read is redundant:
         //   (a) single-def Copy dest: coalesced with its source by the RA
         //       (the source's register covers the access); OR
-        //   (b) multi-def (phi-elim) Copy dest whose ONLY use is the
-        //       folded index: no other consumer needs the Copy dest's own
-        //       register, so the source's register (extended via the
-        //       source's own hidden read or visible uses) covers the
-        //       access. Keeping a multi-def Copy dest with other uses
-        //       preserves correctness (its hidden read keeps it live for
-        //       those other consumers).
-        let uc = value_use_counts.get(&info.index.0).copied().unwrap_or(0);
-        let is_redundant_copy = copy_dests.contains(&info.index.0)
-            && (def_counts.get(&info.index.0).copied().unwrap_or(0) == 1 || uc <= 1);
+        //   (b) multi-def (phi-elim) Copy dest whose source is LIVE at the
+        //       folded access — i.e. the source is used at a program point
+        //       after the Copy. The source is then live across the access,
+        //       so its register covers the folded Load/Store and the Copy
+        //       dest's hidden read is redundant. When the source is NOT
+        //       used after the Copy, it is dead at the access and the Copy
+        //       dest's own register is the only thing keeping the value
+        //       live there — the hidden read is required for correctness
+        //       (filtering it broke the shard-b output gate in Attempt 13).
+        //       COPYEDGE diagnostics confirmed this exact split: expat's
+        //       multi-def Copy dest has overlap=true (source covers the
+        //       access) while shard-b's has overlap=false.
+        let is_copy = copy_dests.contains(&info.index.0);
+        let dc = def_counts.get(&info.index.0).copied().unwrap_or(0);
+        let src = copy_source.get(&info.index.0).copied();
+        let cp = copy_point.get(&info.index.0).copied();
+        let source_covers_access = match (src, cp) {
+            (Some(s), Some(p)) => value_use_points
+                .get(&s)
+                .is_some_and(|pts| pts.iter().any(|&q| q > p)),
+            _ => false,
+        };
+        let is_redundant_copy = is_copy && (dc == 1 || source_covers_access);
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }

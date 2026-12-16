@@ -4948,33 +4948,6 @@ fn build_coalesce_groups(
                     {
                         // Already inserted above; kept for documentation.
                     }
-                    // Phi-elim coalescing: a multi-def Copy dest (the phi was
-                    // eliminated into per-predecessor Copies) and its source
-                    // are the SAME source-level variable observed on mutually
-                    // exclusive control-flow paths — exactly the phi-web
-                    // structure, but expressed as Copies instead of a Phi.
-                    // The `def_le_1` guard in the accept loop's `edge_pair`
-                    // closure blocks overlap tolerance for multi-def Copy
-                    // dests (they rewrite the shared home at every definition),
-                    // so a phi-elim Copy whose interval overlaps its source
-                    // (e.g. extended by a folded-index hidden read) cannot
-                    // coalesce via `edge_pair` and leaves an uneliminated
-                    // `mov`. Unioning the Copy dest with its source in the
-                    // phi-web class routes the coalescing through the
-                    // exclusive-path hole-aware branch instead: the accept
-                    // loop's `sorted_coverage_overlaps` check proves the two
-                    // are not simultaneously live on any execution path, so
-                    // sharing one home is sound and the Copy collapses to a
-                    // no-op. This is the phi-elim counterpart of the Phi
-                    // union above and is safe for straight-line Copies too
-                    // (the hole-aware check rejects simultaneous liveness).
-                    web_parent.entry(d).or_insert(d);
-                    web_parent.entry(s).or_insert(s);
-                    let wd = wfind(&mut web_parent, d);
-                    let ws = wfind(&mut web_parent, s);
-                    if wd != ws {
-                        web_parent.insert(ws, wd);
-                    }
                 }
             }
             // A same-width 32-bit int cast (U32<->I32) is a bit-preserving
