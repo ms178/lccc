@@ -649,7 +649,7 @@ pub fn compute_live_intervals_with_hidden_and_point_reads(
                     None => true,
                 }
             })
-            .map(|&(&k, v)| (k, v.clone()))
+            .map(|(k, v)| (*k, v.clone()))
             .collect();
         extend_hidden_operand_reads(
             func,
