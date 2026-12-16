@@ -2496,7 +2496,7 @@ pub(crate) fn collect_folded_gep_links_all(
 /// is already captured by the GEP-base priority boost in
 /// `bump_gep_base_priority` (gated on loop-invariant definitions). Do NOT
 /// re-enable without comprehensive codegen-quality validation.
-const COPY_INDEX_FOLD_ENABLED: bool = true;
+const COPY_INDEX_FOLD_ENABLED: bool = false;
 
 fn build_indexed_gep_map(
     func: &IrFunction,
