@@ -229,8 +229,9 @@ pub(crate) struct RaConfig {
     /// GCC's 0. So a blanket ceiling is the wrong instrument — the reserve
     /// has to be conditioned on the loop's shape, not applied uniformly.
     /// The knob also
-    /// arms the GEP-base and coalesce-web cost corrections in the main
-    /// waves, so cap-off is byte-identical to the pre-cap allocator.
+    /// arms the coalesce-web cost correction in the main waves; the GEP-base
+    /// correction remains confined to the leftover Phase 2c pool, so cap-off
+    /// is byte-identical to the pre-cap allocator.
     /// Rationale (RA-PRESSURE-1): a whole-range linear scan assigns
     /// loop-spanning webs first (earliest start), and a single-use
     /// block-local temp can never outbid a web's remaining-use cost, so
@@ -4560,31 +4561,7 @@ fn bump_folded_index_priority(
             })
         });
         if def_in_loop_or_copy {
-            if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
-                eprintln!("[FOLDPRIO] skip val={} in_loop_or_copy", range.value_id);
-            }
             continue;
-        }
-        if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
-            let in_loop_dbg = func.blocks.iter().enumerate().any(|(bi, block)| {
-                let bs = liveness.block_starts[bi];
-                let be = liveness.block_ends[bi];
-                liveness
-                    .loop_extents
-                    .iter()
-                    .any(|&(hs, le)| bs >= hs && be <= le)
-                    && block
-                        .instructions
-                        .iter()
-                        .any(|inst| inst.dest().is_some_and(|d| d.0 == range.value_id))
-            });
-            eprintln!(
-                "[FOLDPRIO] boost val={} consumers={} loop_depth={} in_loop_def={}",
-                range.value_id,
-                consumers.len(),
-                range.loop_depth,
-                in_loop_dbg
-            );
         }
         // The folded Load/Store reads the index outside the visible IR use
         // chain. Rank it by loop frequency and number of folded consumers so a
@@ -6073,14 +6050,6 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         );
         for range in &mut ranges {
             if fold_bases.contains(&range.value_id) {
-                if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
-                    let is_copy = func.blocks.iter().any(|block| {
-                        block.instructions.iter().any(|inst| {
-                            matches!(inst, Instruction::Copy { dest, .. } if dest.0 == range.value_id)
-                        })
-                    });
-                    eprintln!("[PREFOLD] set val={} is_copy={}", range.value_id, is_copy);
-                }
                 range.prefer_fold_base = true;
             }
         }
@@ -6262,7 +6231,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         }
     }
     bump_coalesce_group_priority(&mut phase1_ranges, &coalesce_groups, &use_count);
-    bump_gep_base_priority(&mut phase1_ranges, &liveness, func, 64);
+    // Keep GEP-base priority boosting out of the main waves: even modest
+    // boosts reorder the general pool, changing expat_xml_scan's move count
+    // and exposing unrelated hot-web steals. The bounded Phase 2c boost below
+    // only re-ranks the spare callee-saved pool.
     // Wave one: values a call point cuts through.  They have no alternative
     // home, so they are allocated first, against the whole pool.
     let (mandatory, optional): (Vec<_>, Vec<_>) = if waves {
@@ -7373,14 +7345,12 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 // parameters). Re-weight by the group's total loop-weighted
                 // uses before the spill allocator ranks them.
                 bump_coalesce_group_priority(&mut phase2c_ranges, &coalesce_groups, &use_count);
-                // Phase 2c uses a reduced boost (×8 vs Phase 1's ×64): the
-                // remaining callee-saved pool is small (often 1-3 registers
-                // after Phase 1), so an aggressive ×64 boost displaces
-                // loop-carried values (hash, ptr) that need the register
-                // more, adding move traffic (expat_xml_scan moves 16→18).
-                // ×8 still gives the GEP base a meaningful priority boost
-                // to claim a home when the pool has room, without
-                // displacing critical values in the small pool.
+                // Phase 2c is the only wave that reprioritizes GEP bases.
+                // It sees only the callee-saved registers left after the main
+                // waves, so the ×8 boost can promote a loop-invariant base
+                // when spare capacity exists without changing the general
+                // pool's ordering (which regressed expat_xml_scan and exposed
+                // unrelated hot-web steals when applied in Phase 1).
                 bump_gep_base_priority(&mut phase2c_ranges, &liveness, func, 8);
                 // NOTE (2026-09-08): running this scan with the
                 // span-pressure valve off was tried and REVERTED: without
@@ -7900,8 +7870,9 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         // global array base (e.g. expat_xml_data in expat_xml_scan's
         // corpus-fill loop) receives a register home, clearing hazards that
         // should block a scratch placement — expat_xml_scan moves 16→18
-        // (+12.5%, tolerance 5%). The SIB-fold win is already captured by
-        // the GEP-base priority boost (gated on loop-invariant definitions).
+        // (+12.5%, tolerance 5%). Loop-invariant bases can still receive the
+        // bounded Phase 2c priority boost when a callee-saved register remains
+        // available; do not relax scratch hazards to force more homes.
         // Do NOT re-enable without comprehensive codegen-quality validation.
         const OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED: bool = false;
         let offset_chain_values = if OFFSET_CHAIN_HAZARD_REFINEMENT_ENABLED {
@@ -8017,11 +7988,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             // saved registers spills other live values and regresses code-
             // size on workloads whose GEP offsets are loop-redefined
             // (expat_xml_scan moves 16→18, +12.5%, tolerance 5%). The
-            // SIB-fold win from homed bases is already captured by the
-            // GEP-base priority boost in `bump_gep_base_priority` (gated
-            // on loop-invariant definitions), which is the sound,
-            // targeted path. Do NOT re-enable without a comprehensive
-            // correctness + codegen-quality re-validation.
+            // Loop-invariant bases can still be promoted by the bounded
+            // Phase 2c boost when spare callee-saved capacity exists. Do NOT
+            // force more bases into the scratch registers without a
+            // comprehensive correctness + codegen-quality re-validation.
             const STEP_A_BASE_HOMING_ENABLED: bool = false;
             if STEP_A_BASE_HOMING_ENABLED && round == 0 && !all_chain_bases.is_empty() {
                 let callee: Vec<PhysReg> = config
@@ -8139,7 +8109,17 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                                      allow_callee_saved: bool|
                      -> Option<(PhysReg, Vec<u32>)> {
                         candidates.iter().find_map(|&r| {
-                            if (!allow_callee_saved && !config.caller_saved_regs.contains(&r))
+                            let is_caller_saved = config.caller_saved_regs.contains(&r);
+                            // The scratch candidate list is intentionally a
+                            // superset: caller-saved staging registers plus
+                            // callee-saved spillable homes. Keep the allocator's
+                            // actual pools authoritative. In particular, i686
+                            // PIC removes %ebx from `available_regs` while the
+                            // GOT is live; accepting any callee-saved candidate
+                            // here silently repurposed the GOT base and broke
+                            // later @GOTOFF accesses (e.g. variadic `printf`).
+                            if (!is_caller_saved && !config.available_regs.contains(&r))
+                                || (!allow_callee_saved && !is_caller_saved)
                                 || overlaps_inclusive_skip_birth_liveness(
                                     &liveness,
                                     Some(&coalesce_groups),
