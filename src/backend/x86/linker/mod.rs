@@ -26,6 +26,7 @@ mod layout_plan;
 mod link;
 mod plt_got;
 pub mod reloc_field;
+mod symbol_reserve;
 pub mod types;
 pub use icf::parse_icf_mode;
 // NOTE: `link_builtin`/`link_shared` must stay exported under the

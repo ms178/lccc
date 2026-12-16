@@ -748,7 +748,7 @@ mod copy_align_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::elf::{SHT_PROGBITS, STB_GLOBAL, STB_LOCAL, STT_FUNC};
+    use crate::backend::elf::{SHT_PROGBITS, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC};
     use crate::backend::linker_common::{
         Elf64Section, Elf64Symbol, ObjectSet, SectionData, SymStr,
     };
@@ -888,8 +888,16 @@ mod tests {
             symbol("", STB_GLOBAL, STT_FUNC, SHN_UNDEF),
             symbol("impl", STB_GLOBAL, STT_FUNC, SHN_UNDEF),
             symbol("impl@@VER_1", STB_GLOBAL, STT_FUNC, 1),
+            symbol("replace", STB_WEAK, STT_FUNC, 1),
+            symbol("replace", STB_GLOBAL, STT_FUNC, 1),
+            symbol(
+                "very_long_name_that_exceeds_inline_storage",
+                STB_GLOBAL,
+                STT_FUNC,
+                1,
+            ),
         ]);
-        let mut globals: FxHashMap<String, GlobalSymbol> = FxHashMap::default();
+        let mut globals: FxHashMap<SymStr, GlobalSymbol> = FxHashMap::default();
         register_symbols_elf64(
             &ObjectSet::new(),
             &obj,
@@ -901,9 +909,18 @@ mod tests {
         let alias = globals.get("impl").expect("unversioned alias must exist");
         assert!(alias.is_defined());
         assert_eq!(alias.section_idx(), 1);
-        let mut names: Vec<&str> = globals.keys().map(String::as_str).collect();
+        assert_eq!(globals["replace"].info() >> 4, STB_GLOBAL);
+        let mut names: Vec<&str> = globals.keys().map(SymStr::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["impl", "impl@@VER_1"]);
+        assert_eq!(
+            names,
+            [
+                "impl",
+                "impl@@VER_1",
+                "replace",
+                "very_long_name_that_exceeds_inline_storage"
+            ]
+        );
     }
 
     /// The hoisted predicate is the pass's own test, so its edges are the

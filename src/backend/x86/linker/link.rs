@@ -342,6 +342,27 @@ pub fn link_builtin(
         objects.enable_warn_common();
     }
 
+    // Estimate the distinct names in the direct ET_REL inputs before the
+    // registration hot path starts. Archives are intentionally omitted: their
+    // members are selected incrementally, and register_symbols_elf64 keeps
+    // its per-object reserve for those late additions.
+    let mut reserve_paths = Vec::with_capacity(
+        crt_objects_before.len()
+            + object_files.len()
+            + parsed_args.extra_object_files.len()
+            + crt_objects_after.len(),
+    );
+    reserve_paths.extend_from_slice(crt_objects_before);
+    reserve_paths.extend_from_slice(object_files);
+    reserve_paths.extend(parsed_args.extra_object_files.iter().map(String::as_str));
+    reserve_paths.extend_from_slice(crt_objects_after);
+    let reserve_hint = super::symbol_reserve::estimate_global_symbols(&reserve_paths);
+    if reserve_hint != 0 {
+        // This is only a capacity hint: if eager allocation is unavailable,
+        // let ordinary insertion grow the map instead of changing link behavior.
+        let _ = globals.try_reserve(reserve_hint);
+    }
+
     // `-L` directories first, in command-line order, then the defaults -- the
     // order GNU ld searches in.
     let mut all_lib_paths: Vec<String> = parsed_args.extra_lib_paths.clone();
@@ -1157,6 +1178,28 @@ pub fn link_shared(
             )
         })
         .collect();
+
+    let mut reserve_paths = Vec::with_capacity(
+        crt_objects_before.len()
+            + object_files.len()
+            + ordered_items.len()
+            + crt_objects_after.len(),
+    );
+    reserve_paths.extend_from_slice(crt_objects_before);
+    reserve_paths.extend_from_slice(object_files);
+    reserve_paths.extend(
+        ordered_items
+            .iter()
+            .filter(|item| !item.1)
+            .map(|item| item.0.as_str()),
+    );
+    reserve_paths.extend_from_slice(crt_objects_after);
+    let reserve_hint = super::symbol_reserve::estimate_global_symbols(&reserve_paths);
+    if reserve_hint != 0 {
+        // This is only a capacity hint: if eager allocation is unavailable,
+        // let ordinary insertion grow the map instead of changing link behavior.
+        let _ = globals.try_reserve(reserve_hint);
+    }
 
     // Load the leading startup objects and the user object files (from the
     // compiler driver, before user_args)
