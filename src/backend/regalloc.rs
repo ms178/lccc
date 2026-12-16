@@ -4561,10 +4561,7 @@ fn bump_folded_index_priority(
         });
         if def_in_loop_or_copy {
             if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
-                eprintln!(
-                    "[FOLDPRIO] skip val={} in_loop_or_copy",
-                    range.value_id
-                );
+                eprintln!("[FOLDPRIO] skip val={} in_loop_or_copy", range.value_id);
             }
             continue;
         }
@@ -4576,9 +4573,10 @@ fn bump_folded_index_priority(
                     .loop_extents
                     .iter()
                     .any(|&(hs, le)| bs >= hs && be <= le)
-                    && block.instructions.iter().any(|inst| {
-                        inst.dest().is_some_and(|d| d.0 == range.value_id)
-                    })
+                    && block
+                        .instructions
+                        .iter()
+                        .any(|inst| inst.dest().is_some_and(|d| d.0 == range.value_id))
             });
             eprintln!(
                 "[FOLDPRIO] boost val={} consumers={} loop_depth={} in_loop_def={}",
