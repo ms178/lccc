@@ -1827,8 +1827,6 @@ fn extend_gep_base_liveness(
                                 block_gen,
                                 folded_read_points,
                                 touches,
-                                &FxHashSet::default(),
-                                false,
                             );
                             folded_bases.insert(idx_id);
                         } else if let GepOffset::Const(off) = *offset {
@@ -1861,8 +1859,6 @@ fn extend_gep_base_liveness(
                             block_gen,
                             folded_read_points,
                             touches,
-                            &FxHashSet::default(),
-                            false,
                         );
                         folded_bases.insert(base_id);
                         hops += 1;
@@ -1901,38 +1897,6 @@ fn extend_hidden_operand_reads(
     if hidden_reads.is_empty() {
         return;
     }
-    // Copy dests and per-block loop depth: used to skip the block_gen
-    // insertion for Copy dests when the consumer block is in a loop.
-    // The block_gen insertion propagates the Copy dest's liveness to the
-    // consuming block's entry, which backward dataflow extends across the
-    // loop back-edge. Skipping it keeps the point-level liveness (the
-    // Copy dest is still live AT the Load/Store point) while preventing
-    // the cross-loop register pressure that displaces other loop-carried
-    // values.
-    let copy_dests: FxHashSet<u32> = func
-        .blocks
-        .iter()
-        .flat_map(|b| b.instructions.iter())
-        .filter_map(|inst| {
-            if let Instruction::Copy { dest, .. } = inst {
-                Some(dest.0)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let block_loop_depth = {
-        let num_blocks = func.blocks.len();
-        let mut block_id_to_idx: FxHashMap<u32, usize> = FxHashMap::default();
-        block_id_to_idx.reserve(num_blocks);
-        for (bi, block) in func.blocks.iter().enumerate() {
-            block_id_to_idx.insert(block.label.0, bi);
-        }
-        let successors = build_successor_lists(func, num_blocks, &block_id_to_idx);
-        let predecessors = invert_cfg(&successors, num_blocks);
-        let (back_edges, _) = analyze_forward_cfg(&successors, num_blocks);
-        compute_loop_depth(&predecessors, &back_edges, num_blocks)
-    };
     let mut operands_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     for (&operand, consumers) in hidden_reads {
         for &consumer in consumers {
@@ -1953,7 +1917,6 @@ fn extend_hidden_operand_reads(
                     continue;
                 };
                 for &operand in operands {
-                    let skip_bg = block_loop_depth.get(bi).copied().unwrap_or(0) != 0;
                     extend_use_following_copies(
                         operand,
                         point,
@@ -1971,8 +1934,6 @@ fn extend_hidden_operand_reads(
                         block_gen,
                         read_points,
                         touches,
-                        &copy_dests,
-                        skip_bg,
                     );
                 }
             }
@@ -2042,8 +2003,6 @@ fn extend_hidden_point_reads(
                         block_gen,
                         read_points,
                         touches,
-                        &FxHashSet::default(),
-                        false,
                     );
                 }
             }
@@ -2128,8 +2087,6 @@ fn extend_use_following_copies(
     block_gen: &mut [BitSet],
     read_points: &mut FxHashMap<u32, Vec<u32>>,
     touches: &mut BlockTouches,
-    copy_dests: &FxHashSet<u32>,
-    skip_hidden_read_for_loop_copies: bool,
 ) {
     let mut stack = vec![start_id];
     let mut seen: FxHashSet<u32> = FxHashSet::default();
@@ -2154,36 +2111,16 @@ fn extend_use_following_copies(
             let local_def_before = touches
                 .get(dense, block_idx)
                 .is_some_and(|t| t.first_is_def && t.first < point);
-            // Skip the hidden-read extension for Copy dests when the
-            // consumer block is in a loop. The hidden read extends the
-            // Copy dest's last_use_points to the Load/Store point and
-            // inserts the Copy dest into the consumer block's block_gen
-            // set. Both mechanisms make the Copy dest occupy a register
-            // across the loop, displacing other loop-carried values.
-            // The RA coalesces the Copy dest with its source (full-SSA:
-            // different SSA values, non-overlapping intervals, general
-            // Copy-coalescing merges them onto one home). The source's
-            // register — already extended to the Load/Store through the
-            // source's own hidden read or visible uses — covers the
-            // access. The Copy dest's hidden read is redundant: skipping
-            // both last_use_points and block_gen removes the register
-            // pressure without breaking correctness.
-            let is_copy_dest = copy_dests.contains(&id);
-            let skip_copy_hidden_read = skip_hidden_read_for_loop_copies && is_copy_dest;
-            if !skip_copy_hidden_read {
-                let entry = &mut last_use_points[dense];
-                if *entry == u32::MAX || point > *entry {
-                    *entry = point;
-                }
+            let entry = &mut last_use_points[dense];
+            if *entry == u32::MAX || point > *entry {
+                *entry = point;
             }
             touches.add(dense, block_idx, point, false);
             // The folded access re-reads this value's register at `point`
             // with no IR operand — record the exact point for the
             // phi-coalesce destructive-update veto (phi_live_in_window).
-            // This is still recorded even when the hidden read is skipped,
-            // so the phi-coalesce veto remains accurate.
             read_points.entry(id).or_default().push(point);
-            if !local_def_before && !skip_copy_hidden_read {
+            if !local_def_before {
                 block_gen[block_idx].insert(dense);
             }
         }

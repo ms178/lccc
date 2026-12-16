@@ -2338,79 +2338,46 @@ pub(crate) fn collect_folded_gep_links_all(
     // another value. Extending the Copy dest's live range to the
     // Load/Store consumer (through `folded_index_uses` as a hidden read)
     // makes the Copy dest occupy a register across the loop, displacing
-    // other loop-carried values that need the register more.
-    //
-    // The hidden read is redundant in three cases:
-    // 1. use_count > 1: the Copy dest has VISIBLE IR uses beyond the
-    //    GEP, so those uses keep it live at or near the Load/Store
-    //    through the normal IR walk. The hidden read adds no new
-    //    liveness.
-    // 2. def_count > 1 (phi-elim dest): the Copy dest has multiple
-    //    definitions (loop-carried or switch-state). The RA's
-    //    `detect_phi_coalesce_groups` mechanism coalesces the Copy dest
-    //    with its source, so the source's register covers the access.
-    // 3. in_loop AND def_count == 1 (full-SSA loop-local Copy): the
-    //    Copy dest is a single-definition SSA value defined inside a
-    //    loop. In full SSA each iteration has a distinct Copy dest, so
-    //    the Copy dest and its source are different SSA values with
-    //    non-overlapping intervals. The RA's general Copy-coalescing
-    //    (build_coalesce_groups) merges them onto one home — the source's
-    //    register, already extended to the Load/Store, holds the value
-    //    at the access. The Copy dest's hidden read is redundant.
-    //
-    // When none of these hold (use_count == 1, def_count == 1, and the
-    // Copy is NOT in a loop), the Copy dest has a single definition and
-    // a single visible use (the GEP), and it is not coalesced with its
-    // source through any mechanism. The hidden read is the ONLY thing
-    // extending its live range to the Load/Store. Filtering it would
-    // let the RA kill the value too early, corrupting the folded access
-    // — this is the correctness problem that broke the benchmark output
-    // gate when ALL Copy dests were filtered (Attempt 13). The SIB fold
-    // itself still fires at the emitter (the emitter checks
-    // `can_indexed_addr_fold` independently), so filtering these indices
-    // here corrects the RA input without disabling the fold.
-    let loop_depth = compute_block_loop_depth(func);
-    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
-    let mut copy_in_loop: FxHashSet<u32> = FxHashSet::default();
-    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    // Map each value to the block index of its (last) definition, used
-    // to check whether a GEP consumer lives inside a loop.
-    let mut value_def_block: FxHashMap<u32, usize> = FxHashMap::default();
-    for (bi, block) in func.blocks.iter().enumerate() {
-        let in_loop = loop_depth.get(bi).copied().unwrap_or(0) != 0;
+    // other loop-carried values that need the register more. When the
+    // Copy's SOURCE is itself a folded index or base (i.e. it appears in
+    // the `m` map), the source's live range is already extended to the
+    // Load/Store — the Copy dest's hidden read is redundant and can be
+    // safely filtered. When the source is NOT a folded index, the Copy
+    // dest's hidden read is the only thing keeping the value live at the
+    // Load/Store; filtering it would let the RA kill the value too early
+    // (a correctness problem that broke the benchmark output gate when
+    // ALL Copy dests were filtered). The SIB fold itself still fires at
+    // the emitter (the emitter checks `can_indexed_addr_fold`
+    // independently), so filtering these indices here corrects the RA
+    // input without disabling the fold.
+    let folded_values: FxHashSet<u32> = m
+        .values()
+        .map(|info| {
+            let mut s = FxHashSet::default();
+            s.insert(info.base.0);
+            s.insert(info.index.0);
+            s
+        })
+        .flat_map(|s| s.into_iter())
+        .collect();
+    let mut copy_source: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
         for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                *def_counts.entry(dest.0).or_insert(0) += 1;
-                value_def_block.insert(dest.0, bi);
-            }
-            if let Instruction::Copy { dest, .. } = inst {
-                copy_dests.insert(dest.0);
-                if in_loop {
-                    copy_in_loop.insert(dest.0);
+            if let Instruction::Copy { dest, src } = inst {
+                if let Operand::Value(src_val) = src {
+                    copy_source.insert(dest.0, src_val.0);
                 }
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        // Filter the Copy dest index when the hidden read is redundant:
-        // visible IR uses beyond the GEP, phi-elim dest (multi-def),
-        // full-SSA loop-local Copy (single-def Copy in a loop, coalesced
-        // with its source), or the GEP consumer is in a loop while the
-        // Copy dest is single-def (the hidden read bridges the Copy's
-        // outside-the-loop def to the in-loop access; the RA coalesces
-        // the Copy dest with its source, so the source's register — not
-        // independently extended — covers the access).
-        let idx = info.index.0;
-        let gep_consumer_in_loop = value_def_block
-            .get(dest)
-            .is_some_and(|&bi| loop_depth.get(bi).copied().unwrap_or(0) != 0);
-        let is_redundant_copy = copy_dests.contains(&idx)
-            && (use_counts.get(idx as usize).copied().unwrap_or(0) > 1
-                || def_counts.get(&idx).copied().unwrap_or(0) > 1
-                || (copy_in_loop.contains(&idx)
-                    && def_counts.get(&idx).copied().unwrap_or(0) == 1)
-                || (gep_consumer_in_loop && def_counts.get(&idx).copied().unwrap_or(0) == 1));
+        // Filter the Copy dest index only when its source is itself a
+        // folded value (already extended to the Load/Store). Otherwise
+        // keep the Copy dest in the map for correctness.
+        let is_redundant_copy = copy_source
+            .get(&info.index.0)
+            .is_some_and(|&src| folded_values.contains(&src));
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }
@@ -2483,9 +2450,19 @@ pub(crate) fn collect_folded_gep_links_all(
                 operand, dests
             ));
         }
-        // Debug: show Copy dests in the indexed GEP map with their
-        // use_count and def_count, to understand which Copy dests are
-        // in the links and why they are/aren't filtered.
+        // Debug: show Copy dests in the indexed GEP map with use/def counts.
+        let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
+        let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                if let Some(dest) = inst.dest() {
+                    *def_counts.entry(dest.0).or_insert(0) += 1;
+                }
+                if let Instruction::Copy { dest, .. } = inst {
+                    copy_dests.insert(dest.0);
+                }
+            }
+        }
         for (dest, info) in &m {
             if copy_dests.contains(&info.index.0) {
                 lccc::cli::stderr_line(format_args!(

@@ -537,6 +537,12 @@ def compile_one(compiler: CompilerSpec, benchmark: Benchmark, source: Path,
     result["binary_bytes"] = output.stat().st_size if result["ok"] and output.is_file() else 0
     result["text_bytes"] = text_size(output) if result["ok"] and output.is_file() else 0
     result["source_sha256"] = sha256_file(source)
+    # Debug: print the compiler's stderr when CCC_DEBUG_FOLDED_INDEX is set,
+    # so [FOLDLINKS]/[FOLDCOPY] diagnostics appear in CI logs.
+    if os.environ.get("CCC_DEBUG_FOLDED_INDEX") and result.get("stderr"):
+        for line in result["stderr"].splitlines():
+            if "FOLD" in line:
+                print(line, flush=True)
     save_compile_artifacts(artifact_dir, benchmark, compiler, source, output, result)
     return result
 
