@@ -2395,8 +2395,7 @@ pub(crate) fn collect_folded_gep_links_all(
         //       those other consumers).
         let uc = use_counts.get(&info.index.0).copied().unwrap_or(0);
         let is_redundant_copy = copy_dests.contains(&info.index.0)
-            && (def_counts.get(&info.index.0).copied().unwrap_or(0) == 1
-                || uc <= 1);
+            && (def_counts.get(&info.index.0).copied().unwrap_or(0) == 1 || uc <= 1);
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }
