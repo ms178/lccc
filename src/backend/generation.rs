@@ -2340,24 +2340,38 @@ pub(crate) fn collect_folded_gep_links_all(
     // makes the Copy dest occupy a register across the loop, displacing
     // other loop-carried values that need the register more.
     //
-    // The hidden read is redundant when the Copy dest has VISIBLE IR uses
-    // beyond the GEP (use_count > 1): those uses keep the Copy dest live
-    // at or near the Load/Store point through the normal IR walk, so the
-    // hidden read extension adds no new liveness. Filtering such Copy
-    // dests from the index links removes the redundant register pressure.
+    // The hidden read is redundant in two cases:
+    // 1. use_count > 1: the Copy dest has VISIBLE IR uses beyond the
+    //    GEP, so those uses keep it live at or near the Load/Store
+    //    through the normal IR walk. The hidden read adds no new
+    //    liveness.
+    // 2. def_count > 1 (phi-elim dest): the Copy dest has multiple
+    //    definitions (loop-carried or switch-state). The RA's
+    //    `detect_phi_coalesce_groups` mechanism coalesces the Copy dest
+    //    with its source, so the source's register (already extended to
+    //    the Load/Store through the source's own hidden read or visible
+    //    uses) holds the value. The Copy dest's hidden read is
+    //    redundant — filtering it removes register pressure without
+    //    breaking correctness, because the coalesced source register
+    //    covers the access.
     //
-    // When use_count == 1 (the GEP is the Copy dest's only visible IR
-    // use), the hidden read is the ONLY thing extending the Copy dest's
-    // live range to the Load/Store. Filtering it would let the RA kill
-    // the value too early, corrupting the folded access — this is the
+    // When neither condition holds (use_count == 1 AND def_count == 1),
+    // the Copy dest has a single definition and a single visible use
+    // (the GEP). The hidden read is the ONLY thing extending its live
+    // range to the Load/Store. Filtering it would let the RA kill the
+    // value too early, corrupting the folded access — this is the
     // correctness problem that broke the benchmark output gate when ALL
     // Copy dests were filtered (Attempt 13). The SIB fold itself still
     // fires at the emitter (the emitter checks `can_indexed_addr_fold`
     // independently), so filtering these indices here corrects the RA
     // input without disabling the fold.
     let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
             if let Instruction::Copy { dest, .. } = inst {
                 copy_dests.insert(dest.0);
             }
@@ -2365,11 +2379,12 @@ pub(crate) fn collect_folded_gep_links_all(
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        // Filter the Copy dest index only when the Copy dest has visible
-        // IR uses beyond the GEP (use_count > 1). Otherwise keep the
-        // Copy dest in the map for correctness.
+        // Filter the Copy dest index when the hidden read is redundant:
+        // either the Copy dest has visible IR uses beyond the GEP, or
+        // it is a phi-elim dest (multi-def, coalesced with its source).
         let is_redundant_copy = copy_dests.contains(&info.index.0)
-            && use_counts.get(info.index.0 as usize).copied().unwrap_or(0) > 1;
+            && (use_counts.get(info.index.0 as usize).copied().unwrap_or(0) > 1
+                || def_counts.get(&info.index.0).copied().unwrap_or(0) > 1);
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }
