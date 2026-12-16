@@ -341,7 +341,7 @@ impl I686Codegen {
                     return None;
                 }
                 if let Some(&phys) = self.reg_assignments.get(&v.0) {
-                    return Some(BinopLoc::Reg(super::emit::phys_reg_name(phys)));
+                    return Some(BinopLoc::Reg(super::emit::require_gp_home(phys)));
                 }
                 self.state
                     .get_slot(v.0)
@@ -737,7 +737,7 @@ impl I686Codegen {
         if !is_alu && !is_mul && !is_shift {
             return false;
         }
-        let d = super::emit::phys_reg_name(dphys);
+        let d = super::emit::require_gp_home(dphys);
         let Some(l) = self.binop_loc(lhs) else {
             return false;
         };

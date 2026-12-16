@@ -162,6 +162,9 @@ jobs:
           # see what the compiler actually emitted. Set the repository variable
           # LCCC_CODEGEN_ASM=1 to include the `-S` text (~40 KiB, chunked).
           LCCC_CODEGEN_ASM: ${{ vars.LCCC_CODEGEN_ASM }}
+          LCCC_DEBUG_COPYEDGE: 1
+          LCCC_DEBUG_FILTER: 1
+          CCC_NO_FOLD_ADDR_DEFER: 1
         run: |
           set -o pipefail
           # The metrics/assembly payload is published at warning level, because
@@ -184,6 +187,7 @@ jobs:
           SHARD: ${{ inputs.shard }}
           ONLY: ${{ inputs.only }}
           REPORT: ${{ inputs.report }}
+          CCC_DEBUG_FOLDED_INDEX: 1
         run: |
           # GitHub's default Linux shell for `run:` steps is `bash -e`
           # WITHOUT pipefail: a failing left-hand side of a pipeline is

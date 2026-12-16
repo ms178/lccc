@@ -199,6 +199,7 @@ mod tests {
             param_volatile_pool: vec![],
             param_arrival_regs: vec![],
             xmm_regs: vec![],
+            xmm_vector_only: false,
             never_materialized: FxHashSet::default(),
             folded_index_uses: FxHashMap::default(),
             hidden_point_reads: FxHashMap::default(),

@@ -1866,6 +1866,12 @@ gate "commutative-tie" fast python3 tests/regression/check_commutative_tie.py \
 # gap reported (see docs/PERFORMANCE-BACKLOG.md).
 gate "i686-param-homing" fast python3 tests/regression/check_i686_param_homing.py \
     --lccc target/fastbuild/lccc
+# i686 XMM vector pool: %xmm3..%xmm7 home 128-bit vector values, so the
+# vector loops become register-resident. Structural half asserts the pool is
+# in use and that the reduction loop has ZERO movups round-trips; behavioural
+# half checks three kernels against their scalar references and against GCC.
+gate "i686-xmm-pool" fast python3 tests/regression/check_i686_xmm_pool.py \
+    --lccc target/fastbuild/lccc
 # Affine consolidation: linear Add/Sub chains must fold to (k1+-k2)x + (c1+-c2),
 # and the two PROFITABILITY rules (no pure respellings, no descending past a
 # multi-use node) must hold. Both sides run: `absorbed` asserts the shapes are

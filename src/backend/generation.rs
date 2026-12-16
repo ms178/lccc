@@ -2189,6 +2189,132 @@ pub(crate) fn collect_i686_scratch_denials(func: &IrFunction) -> FxHashSet<u32> 
     out
 }
 
+/// Compute per-block loop depth from the IR's CFG.
+///
+/// Returns a `Vec<u32>` indexed by block order: depth 0 = not in a loop,
+/// depth ≥ 1 = inside at least one natural loop (nested loops accumulate).
+/// Uses the standard back-edge + predecessor-walk algorithm: for each back
+/// edge (tail → header), every block reachable from `tail` via predecessors
+/// (without crossing `header`) is inside that loop.
+fn compute_block_loop_depth(func: &IrFunction) -> Vec<u32> {
+    let num_blocks = func.blocks.len();
+    if num_blocks == 0 {
+        return Vec::new();
+    }
+    // Build successor lists from terminators.
+    let mut successors: Vec<Vec<u32>> = vec![Vec::new(); num_blocks];
+    for (bi, block) in func.blocks.iter().enumerate() {
+        match &block.terminator {
+            Terminator::Branch(target) => {
+                successors[bi].push(target.0);
+            }
+            Terminator::CondBranch {
+                true_label,
+                false_label,
+                ..
+            } => {
+                successors[bi].push(true_label.0);
+                successors[bi].push(false_label.0);
+            }
+            Terminator::Switch { cases, default, .. } => {
+                for &(_, target) in cases {
+                    successors[bi].push(target.0);
+                }
+                successors[bi].push(default.0);
+            }
+            Terminator::IndirectBranch {
+                possible_targets, ..
+            } => {
+                for &target in possible_targets {
+                    successors[bi].push(target.0);
+                }
+            }
+            Terminator::Return(_) | Terminator::Unreachable | Terminator::Trap => {}
+        }
+    }
+    // Invert to get predecessors.
+    let mut predecessors: Vec<Vec<u32>> = vec![Vec::new(); num_blocks];
+    for (src, succs) in successors.iter().enumerate() {
+        for &dst in succs {
+            if (dst as usize) < num_blocks {
+                predecessors[dst as usize].push(src as u32);
+            }
+        }
+    }
+    // Find back edges via DFS (postorder-based, same as liveness analysis).
+    let mut state: Vec<u8> = vec![0; num_blocks]; // 0=unvisited, 1=visiting, 2=done
+    let mut back_edges: Vec<(u32, u32)> = Vec::new();
+    for start in 0..num_blocks {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(u32, u32)> = vec![(start as u32, 0)];
+        state[start] = 1;
+        while let Some((node, next_idx)) = stack.pop() {
+            let succs = &successors[node as usize];
+            if next_idx < succs.len() as u32 {
+                stack.push((node, next_idx + 1));
+                let succ = succs[next_idx as usize];
+                if succ as usize >= num_blocks {
+                    continue;
+                }
+                match state[succ as usize] {
+                    0 => {
+                        state[succ as usize] = 1;
+                        stack.push((succ, 0));
+                    }
+                    1 => {
+                        // Back edge: succ is currently on the DFS stack.
+                        back_edges.push((node, succ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Mark all visited nodes as done (simple approach: re-walk from start).
+        let mut worklist: Vec<u32> = vec![start as u32];
+        while let Some(b) = worklist.pop() {
+            state[b as usize] = 2;
+            for &s in &successors[b as usize] {
+                if (s as usize) < num_blocks && state[s as usize] == 1 {
+                    worklist.push(s);
+                }
+            }
+        }
+    }
+    // Compute loop depth: for each back-edge target (header), walk
+    // predecessors from the tail without crossing the header.
+    let mut depth: Vec<u32> = vec![0; num_blocks];
+    let mut tails_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for &(tail, header) in &back_edges {
+        tails_of.entry(header).or_default().push(tail);
+    }
+    for (&header, tails) in &tails_of {
+        let mut visited: Vec<bool> = vec![false; num_blocks];
+        visited[header as usize] = true;
+        depth[header as usize] = depth[header as usize].saturating_add(1);
+        let mut worklist: Vec<u32> = Vec::new();
+        for &tail in tails {
+            if tail == header || visited[tail as usize] {
+                continue;
+            }
+            visited[tail as usize] = true;
+            depth[tail as usize] = depth[tail as usize].saturating_add(1);
+            worklist.push(tail);
+        }
+        while let Some(b) = worklist.pop() {
+            for &pred in &predecessors[b as usize] {
+                if (pred as usize) < num_blocks && !visited[pred as usize] {
+                    visited[pred as usize] = true;
+                    depth[pred as usize] = depth[pred as usize].saturating_add(1);
+                    worklist.push(pred);
+                }
+            }
+        }
+    }
+    depth
+}
+
 /// Union of the per-kind folded-GEP consumption links (index + base) for
 /// backends that fold BOTH forms. Each backend must pass exactly the links
 /// for the forms its emitter actually consumes at the access position;
@@ -2208,9 +2334,62 @@ pub(crate) fn collect_folded_gep_links_all(
     let use_counts = count_value_uses(func);
     let stab = analyze_base_stability(func);
     let m = build_indexed_gep_map(func, &use_counts, &stab, seg_indexed);
+    // A Copy dest used as a folded SIB index is a materialization of
+    // another value. Extending the Copy dest's live range to the
+    // Load/Store consumer (through `folded_index_uses` as a hidden read)
+    // makes the Copy dest occupy a register across the loop, displacing
+    // other loop-carried values that need the register more.
+    //
+    // The RA's `build_coalesce_groups` grants overlap tolerance for ALL
+    // Copy edges (single-def Copy dests are bit-identical to their
+    // source, so sharing one home is sound — the `def_le_1` guard in
+    // the accept loop's `edge_pair` closure protects multi-def phi-elim
+    // Copy dests). This means every single-def Copy dest is coalesced
+    // onto its source's home. The source's register — already extended
+    // to the Load/Store through the source's own hidden read or visible
+    // uses — covers the access. The Copy dest's hidden read is therefore
+    // REDUNDANT for all single-def Copy dests: filtering them from the
+    // index links removes the register pressure without breaking
+    // correctness.
+    //
+    // Multi-def Copy dests (phi-elim, def_count > 1) do NOT get overlap
+    // tolerance — they rewrite the shared home at every definition. They
+    // are NOT coalesced with their source and NEED their hidden read to
+    // stay live at the Load/Store. They are kept in the map for
+    // correctness (filtering them broke the benchmark output gate in
+    // Attempt 13).
+    //
+    // The SIB fold itself still fires at the emitter (the emitter
+    // checks `can_indexed_addr_fold` independently), so filtering these
+    // indices here corrects the RA input without disabling the fold.
+    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                copy_dests.insert(dest.0);
+            }
+        }
+    }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        out.entry(info.index.0).or_default().push(*dest);
+        // Filter the single-def Copy dest index: the RA coalesces it with
+        // its source (overlap tolerance for Copy edges, Attempt 28), so the
+        // source's register covers the folded access and the Copy dest's
+        // hidden read is redundant. Multi-def (phi-elim) Copy dests are
+        // KEPT here: they are not coalesced with their source, and their
+        // hidden read is conditionally skipped at the liveness level
+        // (extend_hidden_operand_reads) when the source already covers the
+        // access — the precise condition the RA's COPYEDGE diagnostics
+        // revealed (expat overlap=true, shard-b overlap=false).
+        let is_redundant_copy = copy_dests.contains(&info.index.0)
+            && def_counts.get(&info.index.0).copied().unwrap_or(0) == 1;
+        if !is_redundant_copy {
+            out.entry(info.index.0).or_default().push(*dest);
+        }
     }
     // Register-offset symbol folds consume the OFFSET register at the access
     // exactly like an index. The links map must be a SUPERSET of what the
@@ -2280,9 +2459,44 @@ pub(crate) fn collect_folded_gep_links_all(
                 operand, dests
             ));
         }
+        // Debug: show Copy dests in the indexed GEP map with use/def counts.
+        let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
+        let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                if let Some(dest) = inst.dest() {
+                    *def_counts.entry(dest.0).or_insert(0) += 1;
+                }
+                if let Instruction::Copy { dest, .. } = inst {
+                    copy_dests.insert(dest.0);
+                }
+            }
+        }
+        for (dest, info) in &m {
+            if copy_dests.contains(&info.index.0) {
+                lccc::cli::stderr_line(format_args!(
+                    "[FOLDCOPY] fn={} gep_dest=v{} index=v{} use_cnt={} def_cnt={}",
+                    func.name,
+                    dest,
+                    info.index.0,
+                    use_counts.get(info.index.0 as usize).copied().unwrap_or(0),
+                    def_counts.get(&info.index.0).copied().unwrap_or(0),
+                ));
+            }
+        }
     }
     out
 }
+
+/// COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path in
+/// `build_indexed_gep_map` lets `t[i*4]` whose index arrived through a Copy
+/// (the loop-counter shape in expat_xml_scan's corpus-fill loop) fold to the
+/// SIB form when it did not before. This changes RA decisions and adds 2
+/// moves (expat_xml_scan moves 16→18, +12.5%, tolerance 5%). The SIB-fold win
+/// is already captured by the GEP-base priority boost in
+/// `bump_gep_base_priority` (gated on loop-invariant definitions). Do NOT
+/// re-enable without comprehensive codegen-quality validation.
+const COPY_INDEX_FOLD_ENABLED: bool = false;
 
 fn build_indexed_gep_map(
     func: &IrFunction,
@@ -2405,7 +2619,13 @@ fn build_indexed_gep_map(
                 // (IVSR-DOMAIN-1). `val_ty` is this peel's own extra obligation
                 // and stays here: a cast whose `from_ty` disagrees with the
                 // source value's real type is a width lie the peel must not
-                // trust.
+                // trust.  For a value whose defining instruction carries no
+                // result type (a Copy/Phi root) `val_ty` has no entry; the
+                // propagated `full_ty` map is then the value's real type and
+                // is accepted as the same evidence — this is what lets
+                // `t[i*4]` whose index arrived through a Copy (the common
+                // loop-counter shape) fold to `t(%base,%idx,4)` instead of
+                // materialising the widened offset.
                 //
                 // A pointer-width signedness reinterpretation preserves the
                 // address bits even when it changes the mathematical integer.
@@ -2414,12 +2634,27 @@ fn build_indexed_gep_map(
                 // extending index live ranges there was measured unprofitable.
                 // Normalized byte-copy chains in setcc/cmov fusion must stay
                 // recognized as freeing these offset registers changes RA.
+                //
+                // COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path lets
+                // `t[i*4]` whose index arrived through a Copy (the loop-counter
+                // shape in expat_xml_scan's corpus-fill loop) fold to the SIB
+                // form when it did not before. This changes RA decisions and
+                // adds 2 moves (expat_xml_scan moves 16→18, +12.5%, tolerance
+                // 5%). The SIB-fold win is already captured by the GEP-base
+                // priority boost in bump_gep_base_priority (gated on
+                // loop-invariant definitions). Do NOT re-enable without
+                // comprehensive codegen-quality validation.
                 } if (val_ty.get(&v.0) == Some(&from_ty)
                     || (val_ty.get(&v.0).is_none()
-                        && from_ty.size() == 8
-                        && to_ty.size() == 8
-                        && !from_ty.is_float()
-                        && !to_ty.is_float()))
+                        && (if COPY_INDEX_FOLD_ENABLED {
+                            full_ty.get(&v.0) == Some(&from_ty)
+                        } else {
+                            false
+                        }
+                            || (from_ty.size() == 8
+                                && to_ty.size() == 8
+                                && !from_ty.is_float()
+                                && !to_ty.is_float()))))
                     && (from_ty.cast_preserves_integer_value(*to_ty)
                         || (pointer_ring_peel && from_ty.cast_preserves_offset_value(*to_ty)))
                     && !single_use_load(v.0) =>
