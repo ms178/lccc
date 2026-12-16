@@ -2364,7 +2364,7 @@ pub(crate) fn collect_folded_gep_links_all(
     // indices here corrects the RA input without disabling the fold.
     let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
     let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut value_use_counts: FxHashMap<u32, u32> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Some(dest) = inst.dest() {
@@ -2372,9 +2372,11 @@ pub(crate) fn collect_folded_gep_links_all(
             }
             // Count value-operand uses (sources of Copy, operands of
             // instructions, GEP indices, etc.). Phi incoming operands
-            // count as uses of the source value too.
+            // count as uses of the source value too. Named
+            // `value_use_counts` to avoid shadowing the function-level
+            // `use_counts` (usize-keyed) used by the reg-offset pass.
             inst.for_each_used_value(|v| {
-                *use_counts.entry(v).or_insert(0) += 1;
+                *value_use_counts.entry(v).or_insert(0) += 1;
             });
             if let Instruction::Copy { dest, .. } = inst {
                 copy_dests.insert(dest.0);
@@ -2393,7 +2395,7 @@ pub(crate) fn collect_folded_gep_links_all(
         //       access. Keeping a multi-def Copy dest with other uses
         //       preserves correctness (its hidden read keeps it live for
         //       those other consumers).
-        let uc = use_counts.get(&info.index.0).copied().unwrap_or(0);
+        let uc = value_use_counts.get(&info.index.0).copied().unwrap_or(0);
         let is_redundant_copy = copy_dests.contains(&info.index.0)
             && (def_counts.get(&info.index.0).copied().unwrap_or(0) == 1 || uc <= 1);
         if !is_redundant_copy {
