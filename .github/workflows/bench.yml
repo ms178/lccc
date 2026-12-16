@@ -164,6 +164,7 @@ jobs:
           LCCC_CODEGEN_ASM: ${{ vars.LCCC_CODEGEN_ASM }}
           LCCC_DEBUG_COPYEDGE: 1
           LCCC_DEBUG_FILTER: 1
+          LCCC_FORCE_DROP_COPY_HIDDEN: 1
         run: |
           set -o pipefail
           # The metrics/assembly payload is published at warning level, because

@@ -638,6 +638,10 @@ pub fn compute_live_intervals_with_hidden_and_point_reads(
             let is_copy = ps.copy_src.contains_key(&op);
             let keep = if !is_copy {
                 true
+            } else if std::env::var("LCCC_FORCE_DROP_COPY_HIDDEN").is_ok() {
+                // Diagnostic: force-drop ALL Copy-dest hidden reads to test
+                // whether they cause the expat moves. May break correctness.
+                false
             } else {
                 match hidden_consumers.get(&op) {
                     Some(pts) => !pts.iter().all(|&(_, blk)| {
