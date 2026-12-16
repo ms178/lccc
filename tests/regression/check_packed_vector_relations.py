@@ -77,11 +77,14 @@ def main():
         if run([str(executable)]) != focused_expected:
             raise ValueError("i686 data-%ebp peephole regression mismatch")
 
-        # Data-driven code-quality guard for the new i686 XMM forwarding:
-        # compare optimized map loops to the same compiler with i686
-        # peepholes disabled, counting only XMM instructions that access
-        # ESP-relative slots. This is stable against unrelated scalar prologue
-        # changes and fails if the vector loop regresses to stack round-trips.
+        # Data-driven code-quality guard for the i686 XMM register homes:
+        # count XMM instructions that access ESP-relative slots in the two map
+        # loops. With `%xmm3..%xmm7` as vector homes the loop operands are
+        # register-resident, so the count must be ZERO -- achieved with the
+        # i686 peepholes both enabled and disabled (before the pool the
+        # loop still round-tripped: 0/2 with peepholes, 10/10 without).
+        # Zero is the tightest possible ratchet and is stable against
+        # unrelated scalar prologue changes; any non-zero count fails.
         matrix_asm = {}
         for label, settings in [
             ("enabled", env),
@@ -97,9 +100,9 @@ def main():
         for name in ("loop_v16f", "loop_v16i"):
             enabled_moves = stack_xmm_moves(matrix_asm["enabled"], name)
             disabled_moves = stack_xmm_moves(matrix_asm["disabled"], name)
-            if enabled_moves >= disabled_moves:
+            if enabled_moves != 0:
                 raise ValueError(
-                    f"i686 {name} no longer reduces XMM stack traffic: "
+                    f"i686 {name} regressed to XMM stack round-trips: "
                     f"optimized={enabled_moves}, peepholes-disabled={disabled_moves}"
                 )
             i686_xmm_stack_moves[name] = {

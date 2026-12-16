@@ -792,7 +792,7 @@ impl I686Codegen {
                             emit!(
                                 self.state,
                                 "    call *%{}",
-                                super::emit::phys_reg_name(phys)
+                                super::emit::require_gp_home(phys)
                             );
                             return;
                         }

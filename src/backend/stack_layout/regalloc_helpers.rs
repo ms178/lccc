@@ -348,6 +348,144 @@ pub fn run_regalloc_and_merge_clobbers_ipa(
     )
 }
 
+/// Whether any intrinsic `func` reaches stages an operand through `%xmm2`.
+///
+/// `%xmm2` is the third register several multi-step emitters use as implicit
+/// scratch: the SSE2 four-lane i32 multiply reconstruction, `pblendvb`, the
+/// VNNI dot-product forms, the SHA helpers and the 128-bit F128 bit helpers.
+/// Those emitters write it without asking the allocator, so a value homed
+/// there would be silently clobbered. When the scan finds one, the pools below
+/// drop `%xmm2`.
+///
+/// The SSE2 i32 multiply row is conditional: it is only reachable when SSE4.1
+/// is absent (`pmulld` needs no third register), so an SSE4.1+ target keeps
+/// `%xmm2` allocatable. `i686_sse41` is the flag that answers this for i686,
+/// whose `x86_isa()` is NONE.
+///
+/// Shared by the x86-64 arm (which also passes the 256-bit forms through it,
+/// harmless there because it only ever inspects `op`) and the i686 vector
+/// arm, so there is exactly one answer to "is xmm2 safe here".
+fn vector_emitters_clobber_xmm2(func: &IrFunction) -> bool {
+    func.blocks.iter().any(|block| {
+        block.instructions.iter().any(|inst| {
+            if let Instruction::Intrinsic { op, .. } = inst {
+                use crate::ir::intrinsics::IntrinsicOp as O;
+                // Scalar-sequential rather than one alternation
+                // because the last row is conditional: the SSE2
+                // lowering of the 4-lane i32 product stages through a
+                // third register, and it is only reachable when
+                // SSE4.1 (`pmulld`) is absent -- so an SSE4.1+ target
+                // keeps xmm2 in the pool. Every other row here has an
+                // unconditional emitter and is therefore unconditional
+                // too.
+                let sse2_i32_mul_lowering = !crate::passes::vectorize::x86_sse41_available_pub();
+                matches!(
+                    op,
+                    O::Pblendvb128
+                        | O::Sha256rnds2128
+                        | O::Sha512rnds2256
+                        | O::Dpbusd128
+                        | O::Dpbusds128
+                        | O::Dpwusd128
+                        | O::Dpwusds128
+                        | O::Dpbssd128
+                        | O::Dpbssds128
+                        | O::Dpbsud128
+                        | O::Dpbsuds128
+                        | O::Dpbuud128
+                        | O::Dpbuuds128
+                        | O::Dpwuud128
+                        | O::Dpwuuds128
+                        | O::Dpwssd128
+                        | O::Dpwssds128
+                        // 256-bit VNNI, variable FP blends, and 256-bit FMA3
+                        // stage a third operand in %ymm2 when unhomed.
+                        | O::Dpbusd256
+                        | O::Dpbusds256
+                        | O::Dpwusd256
+                        | O::Dpwusds256
+                        | O::Dpbssd256
+                        | O::Dpbssds256
+                        | O::Dpbsud256
+                        | O::Dpbsuds256
+                        | O::Dpbuud256
+                        | O::Dpbuuds256
+                        | O::Dpwuud256
+                        | O::Dpwuuds256
+                        | O::Dpwssd256
+                        | O::Dpwssds256
+                        | O::BlendvPs256
+                        | O::BlendvPd256
+                        | O::FmaPs132v256
+                        | O::FmaPs213v256
+                        | O::FmaPs231v256
+                        | O::FmaPd132v256
+                        | O::FmaPd213v256
+                        | O::FmaPd231v256
+                        | O::FmsubPs132v256
+                        | O::FnmaddPs132v256
+                        | O::FnmsubPs132v256
+                        | O::FmaddsubPs132v256
+                        | O::FmsubaddPs132v256
+                        | O::FmsubPd132v256
+                        | O::FnmaddPd132v256
+                        | O::FnmsubPd132v256
+                        | O::FmaddsubPd132v256
+                        | O::FmsubaddPd132v256
+                        | O::F128Fabs
+                        | O::F128Neg
+                        | O::F128Copysign
+                        | O::VecMulI64x2
+                        // Legacy-SSE2 lowering of the hoisted 2-wide
+                        // matmul group needs a third scratch (product,
+                        // hoisted factor, unaligned C addend).
+                        | O::FmaF64x2Hoisted
+                        | O::MulAddF64x2Hoisted
+                        | O::MulAddF64x4HoistedSIB
+                        // SSE2 value-shaped 4-lane widening reductions:
+                        // the dual sign-unpack (psrad/punpck pair) stages
+                        // the low and high 64-bit halves through two
+                        // scratch registers on top of the raw vector, so
+                        // the third scratch is %xmm2 exactly like the
+                        // VecMulI32x4 SSE2 lowering. Always reachable
+                        // (SSE2-only op, no higher-ISA alternative), so
+                        // unconditional.
+                        | O::VecWidenAddValueI32x4ToI64x2
+                        | O::VecWidenMaskedAddValueI32x4ToI64x2
+                        // SSE2 masked equal-width step: %xmm2 stages a
+                        // slot-homed guard splat beside the lane copy.
+                        | O::VecMaskedAddValueI32x4
+                        // Destructive compare/shuffle/round emitters stage
+                        // their result in %xmm2 (never %xmm0: a parameter
+                        // can be parked in %xmm0 for the whole body). The
+                        // packed compares include the generic VecCmpF* path.
+                        | O::CmpPs128
+                        | O::CmpPd128
+                        | O::ShufPs128
+                        | O::ShufPd128
+                        | O::RoundPs128
+                        | O::RoundPd128
+                        | O::VpermilPs128
+                        | O::VecCmpF32x4
+                        | O::VecCmpF64x2
+                        // Count-in-XMM packed shifts stage the destructive
+                        // result in %xmm2 (see the x86 emitter).
+                        | O::Psllw128
+                        | O::Psrlw128
+                        | O::Pslld128
+                        | O::Psllq128
+                        | O::Psrld128
+                        | O::Psrlq128
+                        | O::Psraw128
+                        | O::Psrad128
+                ) || (sse2_i32_mul_lowering && matches!(op, O::VecMulI32x4))
+            } else {
+                false
+            }
+        })
+    })
+}
+
 #[expect(clippy::too_many_arguments)]
 pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
     func: &IrFunction,
@@ -421,7 +559,56 @@ pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
     // assigner then skipped stack slots for those F64 values, and every read
     // went to a nonexistent home: fptest.c returned garbage at O2 (exit 1 vs
     // GCC's 23.0). 64-bit gate fixes it (fptest exit 0).
-    let xmm_regs = if available_regs.iter().any(|r| r.0 == 1)
+    // i686 gets a deliberately NARROW XMM pool: the SSE-128 chain scan and the
+    // vec-reg scan only, never the scalar-FP or F64 scans.
+    //
+    // The recorded failure that closed this pool for 32-bit targets was an
+    // F64 value handed an XMM home the backend could not emit, which made
+    // fptest.c return garbage at -O2. Two things have changed:
+    //   * back to then, `phys_reg_name` PANICKED outside ids 0..=6, so an XMM
+    //     home was unrepresentable and the slot assigner skipped the slot of
+    //     any value that got one -- the value had no home at all and every
+    //     read went nowhere. It now names xmm0-xmm15, and the GPR-only
+    //     emitters assert rather than print.
+    //   * the i686 Vec emitters are home-aware (`vec_load_image_any`,
+    //     `vec_store_result`), so a homed 128-bit value is genuinely read and
+    //     written in its register.
+    // The scalar-FP and F64 scans are still excluded on i686 on purpose: they
+    // are the paths the recorded failure actually hit, their emitters take
+    // x87/SSE scalars through fixed registers, and nothing in this change
+    // audits them. Admitting 128-bit vector chains is enough to delete the
+    // round trip that makes packed loops slow; scalar FP can follow as its own
+    // audited change.
+    let i686_vector_pool = crate::common::types::target_is_32bit()
+        && crate::passes::vectorize::x86_simd_available_pub()
+        && !ra_config.no_xmm_regalloc;
+    let xmm_regs = if i686_vector_pool {
+        // %xmm3-%xmm7 only (five registers), and the reason each exclusion is
+        // what it is:
+        //
+        //   %xmm0, %xmm1  the staging pair. EVERY i686 Vec emitter stages its
+        //                 operands here (`vec_load_image(.., "xmm0")`), so a
+        //                 value homed in either is destroyed by the next
+        //                 packed operation in the function. The home-aware
+        //                 emitters deliberately copy OUT of a home into this
+        //                 pair rather than use it in place; homing here would
+        //                 make that copy read its own clobber.
+        //   %xmm2         implicit scratch for several multi-step emitters
+        //                 (see `vector_emitters_clobber_xmm2`).
+        //   %xmm8-%xmm15  not an i686 codegen concern; the eight-register
+        //                 pool keeps the numbering identical to x86-64's low
+        //                 half so `phys_reg_name` has one table.
+        //
+        // Five registers is enough for the chains that matter: an SSE2
+        // two-operand form needs a destination, one live operand, and the
+        // loop-carried accumulator, and the allocator never reuses a register
+        // whose coverage overlaps.
+        let mut pool: Vec<PhysReg> = (23..=27).map(PhysReg).collect();
+        if vector_emitters_clobber_xmm2(func) {
+            pool.retain(|r| r.0 != 22);
+        }
+        pool
+    } else if available_regs.iter().any(|r| r.0 == 1)
         // PhysReg IDs are target-local: RISC-V also has s1=1. Require
         // x86-64's caller pool marker (%r10=10) before opening XMM homes.
         && caller_saved_regs.iter().any(|r| r.0 == 10)
@@ -437,125 +624,7 @@ pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
         // function actually contains such an emitter; otherwise keep all six
         // registers (removing xmm2 unconditionally caused spills and a ~3x
         // slowdown in FP-struct loops such as nbody).
-        let clobbers_xmm2 = func.blocks.iter().any(|block| {
-            block.instructions.iter().any(|inst| {
-                if let Instruction::Intrinsic { op, .. } = inst {
-                    use crate::ir::intrinsics::IntrinsicOp as O;
-                    // Scalar-sequential rather than one alternation
-                    // because the last row is conditional: the SSE2
-                    // lowering of the 4-lane i32 product stages through a
-                    // third register, and it is only reachable when
-                    // SSE4.1 (`pmulld`) is absent -- so an SSE4.1+ target
-                    // keeps xmm2 in the pool. Every other row here has an
-                    // unconditional emitter and is therefore unconditional
-                    // too.
-                    let sse2_i32_mul_lowering =
-                        !crate::passes::vectorize::x86_sse41_available_pub();
-                    matches!(
-                        op,
-                        O::Pblendvb128
-                            | O::Sha256rnds2128
-                            | O::Sha512rnds2256
-                            | O::Dpbusd128
-                            | O::Dpbusds128
-                            | O::Dpwusd128
-                            | O::Dpwusds128
-                            | O::Dpbssd128
-                            | O::Dpbssds128
-                            | O::Dpbsud128
-                            | O::Dpbsuds128
-                            | O::Dpbuud128
-                            | O::Dpbuuds128
-                            | O::Dpwuud128
-                            | O::Dpwuuds128
-                            | O::Dpwssd128
-                            | O::Dpwssds128
-                            // 256-bit VNNI, variable FP blends, and 256-bit FMA3
-                            // stage a third operand in %ymm2 when unhomed.
-                            | O::Dpbusd256
-                            | O::Dpbusds256
-                            | O::Dpwusd256
-                            | O::Dpwusds256
-                            | O::Dpbssd256
-                            | O::Dpbssds256
-                            | O::Dpbsud256
-                            | O::Dpbsuds256
-                            | O::Dpbuud256
-                            | O::Dpbuuds256
-                            | O::Dpwuud256
-                            | O::Dpwuuds256
-                            | O::Dpwssd256
-                            | O::Dpwssds256
-                            | O::BlendvPs256
-                            | O::BlendvPd256
-                            | O::FmaPs132v256
-                            | O::FmaPs213v256
-                            | O::FmaPs231v256
-                            | O::FmaPd132v256
-                            | O::FmaPd213v256
-                            | O::FmaPd231v256
-                            | O::FmsubPs132v256
-                            | O::FnmaddPs132v256
-                            | O::FnmsubPs132v256
-                            | O::FmaddsubPs132v256
-                            | O::FmsubaddPs132v256
-                            | O::FmsubPd132v256
-                            | O::FnmaddPd132v256
-                            | O::FnmsubPd132v256
-                            | O::FmaddsubPd132v256
-                            | O::FmsubaddPd132v256
-                            | O::F128Fabs
-                            | O::F128Neg
-                            | O::F128Copysign
-                            | O::VecMulI64x2
-                            // Legacy-SSE2 lowering of the hoisted 2-wide
-                            // matmul group needs a third scratch (product,
-                            // hoisted factor, unaligned C addend).
-                            | O::FmaF64x2Hoisted
-                            | O::MulAddF64x2Hoisted
-                            | O::MulAddF64x4HoistedSIB
-                            // SSE2 value-shaped 4-lane widening reductions:
-                            // the dual sign-unpack (psrad/punpck pair) stages
-                            // the low and high 64-bit halves through two
-                            // scratch registers on top of the raw vector, so
-                            // the third scratch is %xmm2 exactly like the
-                            // VecMulI32x4 SSE2 lowering. Always reachable
-                            // (SSE2-only op, no higher-ISA alternative), so
-                            // unconditional.
-                            | O::VecWidenAddValueI32x4ToI64x2
-                            | O::VecWidenMaskedAddValueI32x4ToI64x2
-                            // SSE2 masked equal-width step: %xmm2 stages a
-                            // slot-homed guard splat beside the lane copy.
-                            | O::VecMaskedAddValueI32x4
-                            // Destructive compare/shuffle/round emitters stage
-                            // their result in %xmm2 (never %xmm0: a parameter
-                            // can be parked in %xmm0 for the whole body). The
-                            // packed compares include the generic VecCmpF* path.
-                            | O::CmpPs128
-                            | O::CmpPd128
-                            | O::ShufPs128
-                            | O::ShufPd128
-                            | O::RoundPs128
-                            | O::RoundPd128
-                            | O::VpermilPs128
-                            | O::VecCmpF32x4
-                            | O::VecCmpF64x2
-                            // Count-in-XMM packed shifts stage the destructive
-                            // result in %xmm2 (see the x86 emitter).
-                            | O::Psllw128
-                            | O::Psrlw128
-                            | O::Pslld128
-                            | O::Psllq128
-                            | O::Psrld128
-                            | O::Psrlq128
-                            | O::Psraw128
-                            | O::Psrad128
-                    ) || (sse2_i32_mul_lowering && matches!(op, O::VecMulI32x4))
-                } else {
-                    false
-                }
-            })
-        });
+        let clobbers_xmm2 = vector_emitters_clobber_xmm2(func);
         if clobbers_xmm2 {
             // xmm2 clobbered: use xmm3-xmm15 (13 regs).
             (21..=33).map(PhysReg).collect::<Vec<_>>()
@@ -699,6 +768,7 @@ pub fn run_regalloc_and_merge_clobbers_ipa_with_point_reads(
         indirect_target_regs,
         allow_inline_asm_regalloc,
         xmm_regs,
+        xmm_vector_only: i686_vector_pool,
         never_materialized: never_materialized.unwrap_or_default(),
         folded_index_uses,
         hidden_point_reads,

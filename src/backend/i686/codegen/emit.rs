@@ -311,6 +311,11 @@ pub struct I686Codegen {
     pub(super) prefetch_isa: Option<crate::backend::x86_common::X86PrefetchIsa>,
     /// AVX2 (ymm integer) permission from `CodegenOptions::i686_avx2`.
     pub(super) avx2_enabled: bool,
+    /// SSE4.1 permission from `CodegenOptions::i686_sse41`: the native
+    /// single-instruction forms (`pmulld`, `ptest`, `pminsd`/`pmaxsd`)
+    /// replace the SSE2 emulations whenever the target has them. i686 carries
+    /// no `isa`, so this is the only source of that fact.
+    pub(super) sse41_enabled: bool,
     /// AVX (VEX.128) permission from `CodegenOptions::i686_avx`. Keys the
     /// 128-bit VEX spellings of the i686 backend; there is no text-level
     /// legacy-to-VEX pass on this target to rescue a legacy SSE spelling.
@@ -485,8 +490,84 @@ pub(super) fn phys_reg_name(reg: PhysReg) -> &'static str {
         // %eax as scratch is an eax hazard point, so a homed value here is
         // never spanned by an unstaged accumulator use.
         6 => "eax",
+        // XMM homes. Present here so that the total function stays total: two
+        // kinds of i686 site ask about a PhysReg without knowing what it is.
+        //
+        //   * GPR-only sites resolve a home they are about to print into a
+        //     general-purpose instruction (a `movl`, an address, a `call *%r`,
+        //     a setcc target). Those must never be handed one of these; they
+        //     go through `require_gp_home` below, which is the one place that
+        //     can distinguish them from an id it does not know.
+        //   * `asm`-constraint and scratch pickers scan `reg_assignments`
+        //     with `.any(|p| phys_reg_name(p) == "ebx")`-shaped tests to find
+        //     out whether a fixed register is spoken for. Those need a
+        //     non-panicking name for EVERY id an assignment can carry,
+        //     including one the picker must simply never match, because a
+        //     panic there would take down a function merely for containing an
+        //     XMM home elsewhere.
+        //
+        // Ids follow the x86-64 backend's numbering (`backend::x86::isa`), so
+        // the shared `stack_layout` pools can describe both targets with one
+        // set of constants.
+        20 => "xmm0",
+        21 => "xmm1",
+        22 => "xmm2",
+        23 => "xmm3",
+        24 => "xmm4",
+        25 => "xmm5",
+        26 => "xmm6",
+        27 => "xmm7",
+        28 => "xmm8",
+        29 => "xmm9",
+        30 => "xmm10",
+        31 => "xmm11",
+        32 => "xmm12",
+        33 => "xmm13",
+        34 => "xmm14",
+        35 => "xmm15",
         _ => panic!("invalid i686 phys reg: {:?}", reg),
     }
+}
+
+/// Whether `reg` is an XMM home: ids 20..=35, the same numbering the x86-64
+/// backend uses (`backend::x86::isa`).
+///
+/// A 128-bit value may be homed in one of these only when the function's
+/// register pool actually contained XMM registers, which
+/// `stack_layout::regalloc_helpers` decides. `phys_reg_name` can name them
+/// either way, so the test is about the VALUE's type, not about the id.
+pub(super) fn is_xmm_home(reg: PhysReg) -> bool {
+    (20..=35).contains(&reg.0)
+}
+
+/// Whether `reg` is one of the eight general-purpose registers this backend
+/// allocates (`%ebx %esi %edi %ebp %ecx %edx %eax`, ids 0..=6).
+///
+/// The XMM ids that `phys_reg_name` also knows are NOT general-purpose: they
+/// may only appear as the home of a 128-bit value, and only on paths that
+/// emit an SSE instruction.
+pub(super) fn is_gp_home(reg: PhysReg) -> bool {
+    reg.0 <= 6
+}
+
+/// The name of a home that a general-purpose instruction is about to use.
+///
+/// Every i686 path that prints a home into a `%eax`-class operand position is
+/// asserting "this value is a scalar that lives in a GPR". The assertion is
+/// real -- the pointer, the accumulator, the setcc byte and the 32-bit
+/// arithmetic forms all take a GPR -- so it is checked rather than assumed.
+/// Before XMM homes existed the corresponding statement was
+/// `phys_reg_name`'s `_ => panic!`, at the same place; keeping the check here
+/// means the failure names the invariant that broke instead of an id.
+pub(super) fn require_gp_home(reg: PhysReg) -> &'static str {
+    assert!(
+        is_gp_home(reg),
+        "i686: PhysReg({}) is not a general-purpose home; a GPR-only emitter \
+         was handed an XMM home (the value it belongs to must be a vector and \
+         must be routed to an SSE emitter instead)",
+        reg.0
+    );
+    phys_reg_name(reg)
 }
 
 /// The callee-saved register a constraint puts its operand in: one of the
@@ -877,6 +958,7 @@ impl I686Codegen {
             popcnt_enabled: false,
             prefetch_isa: None,
             avx2_enabled: false,
+            sse41_enabled: false,
             avx_enabled: false,
             vzeroupper: true,
             sse_enabled: false,
@@ -929,6 +1011,7 @@ impl I686Codegen {
         // i686 is NOT SSE-baseline: the driver decides (SSE or PRFCHW).
         self.prefetch_isa = (!opts.no_prefetch).then_some(opts.x86_prefetch);
         self.avx2_enabled = opts.i686_avx2;
+        self.sse41_enabled = opts.i686_sse41;
         self.avx_enabled = opts.i686_avx;
         self.vzeroupper = !opts.no_vzeroupper;
         self.sse_enabled = !opts.no_sse && !opts.general_regs_only;
@@ -1109,7 +1192,7 @@ impl I686Codegen {
             return None;
         }
         if let Some(&phys) = self.reg_assignments.get(&v.0) {
-            return Some(format!("%{}", phys_reg_name(phys)));
+            return Some(format!("%{}", require_gp_home(phys)));
         }
         None
     }
@@ -1131,7 +1214,7 @@ impl I686Codegen {
             if phys.0 == 5 || phys.0 == 6 {
                 return None; // %edx / %eax: stage through %ecx instead
             }
-            return Some(format!("%{}", phys_reg_name(phys)));
+            return Some(format!("%{}", require_gp_home(phys)));
         }
         None
     }
@@ -1147,7 +1230,7 @@ impl I686Codegen {
         let is_alloca = self.state.is_alloca(va_list_ptr.0);
         if let Some(phys) = self.reg_assignments.get(&va_list_ptr.0).copied() {
             // Value is in a callee-saved register (non-alloca pointer value)
-            let reg = phys_reg_name(phys);
+            let reg = require_gp_home(phys);
             emit!(self.state, "    movl %{}, %edx", reg);
         } else if let Some(slot) = self.state.get_slot(va_list_ptr.0) {
             let sr = self.slot_ref(slot);
@@ -1161,6 +1244,145 @@ impl I686Codegen {
         }
     }
 
+    /// Vector-image copy (`vector128_values` = 16 bytes; wider
+    /// `vector_values` = 32 bytes). The wide (8-byte) scalar path would
+    /// truncate the upper lanes, so these shapes are handled here and return
+    /// `true`; everything else falls through to the caller's legacy paths.
+    ///
+    /// Note that `vector128_values` entries are also inserted into
+    /// `vector_values`, so this checks `vector128_values` first to pick the
+    /// exact slot width (16 vs 32 bytes).
+    fn emit_vector_image_copy(&mut self, dest: &Value, src: &Operand) -> bool {
+        let is_vec128 = self.state.vector128_values.contains(&dest.0);
+        let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
+        if !(is_vec128 || is_vec256) {
+            return false;
+        }
+        let chunks16: i64 = if is_vec256 { 2 } else { 1 };
+        // A homed vector destination/source is committed in its register and
+        // its slot is deliberately NOT kept in sync (`vec_store_result` writes
+        // the home only). `emit_vec_home_copy` is the only code that may touch
+        // a home -- the slot paths below would name an XMM register as a GPR
+        // or truncate the value to 32 bits.
+        if self.emit_vec_home_copy(dest, src) {
+            return true;
+        }
+        if let Some(dslot) = self.state.get_slot(dest.0) {
+            match src {
+                Operand::Value(sv) => {
+                    if let Some(sslot) = self.state.get_slot(sv.0) {
+                        if dslot.0 == sslot.0 {
+                            return true;
+                        }
+                        if self.sse2_scalar_enabled {
+                            // 16-byte XMM copy avoids 4B->16B store-forwarding
+                            // stalls when the consumer loads with `movups`,
+                            // leaves `%eax` intact, and feeds
+                            // `forward_xmm_slot_loads`.
+                            for c in 0..chunks16 {
+                                let ssr = self.slot_ref_offset(sslot, 16 * c);
+                                let dsr = self.slot_ref_offset(dslot, 16 * c);
+                                emit!(self.state, "    movups {}, %xmm0", ssr);
+                                emit!(self.state, "    movups %xmm0, {}", dsr);
+                            }
+                        } else {
+                            for k in 0..(4 * chunks16) {
+                                let ssr = self.slot_ref_offset(sslot, 4 * k);
+                                let dsr = self.slot_ref_offset(dslot, 4 * k);
+                                emit!(self.state, "    movl {}, %eax", ssr);
+                                emit!(self.state, "    movl %eax, {}", dsr);
+                            }
+                            self.state.reg_cache.invalidate_acc();
+                        }
+                        return true;
+                    }
+                }
+                Operand::Const(IrConst::Zero) => {
+                    if self.sse2_scalar_enabled {
+                        self.state.emit("    xorps %xmm0, %xmm0");
+                        for c in 0..chunks16 {
+                            let dsr = self.slot_ref_offset(dslot, 16 * c);
+                            emit!(self.state, "    movups %xmm0, {}", dsr);
+                        }
+                    } else {
+                        for k in 0..(4 * chunks16) {
+                            let dsr = self.slot_ref_offset(dslot, 4 * k);
+                            emit!(self.state, "    movl $0, {}", dsr);
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Emit a 16-byte image move for a Copy whose destination or source is a
+    /// vector (`%xmm*`) register home; return `true` when it was handled.
+    ///
+    /// A home is "committed in its register": `vec_store_result` writes the
+    /// register and never the stack slot, so the slot is not kept in sync.
+    /// That makes a Copy between the two worlds real code in both directions:
+    ///
+    ///  * INTO a home -- this instruction may be the one that CREATES the
+    ///    value (the reducer's loop-carried `Copy acc <- zero`, a Phi edge, a
+    ///    select). Emitting nothing leaves the register holding whatever the
+    ///    pool last did: `doti` summed into an uninitialized `%xmm7` and
+    ///    printed 166400 where the answer is 115968. When the source has a
+    ///    home too this is a register move; otherwise it is a load from the
+    ///    source's slot.
+    ///
+    ///  * OUT of a home -- `Copy slot <- home(acc)` carries a loop-carried
+    ///    accumulator back into the loop's stack slot. Skipping it left the
+    ///    slot with a previous iteration's bytes and made
+    ///    vectorized_counter_escapes print a different answer every run.
+    ///
+    /// Returns `false` when neither end is homed, so the caller keeps its
+    /// existing slot-to-slot / scalar vector copy paths.
+    fn emit_vec_home_copy(&mut self, dest: &Value, src: &Operand) -> bool {
+        let dest_home = self.dest_reg(dest).filter(|r| super::emit::is_xmm_home(*r));
+        let src_home = match src {
+            Operand::Value(sv) => self.dest_reg(sv).filter(|r| super::emit::is_xmm_home(*r)),
+            Operand::Const(_) => None,
+        };
+        if let Some(dh) = dest_home {
+            let dname = super::emit::phys_reg_name(dh);
+            match (src_home, src) {
+                (Some(sh), _) => {
+                    let sname = super::emit::phys_reg_name(sh);
+                    if sname != dname {
+                        self.state
+                            .emit_fmt(format_args!("    movaps %{}, %{}", sname, dname));
+                    }
+                }
+                (None, Operand::Value(sv)) => {
+                    // A non-homed vector source IS its slot (the image
+                    // loaders write it), so reading it here is exact.
+                    if let Some(sslot) = self.state.get_slot(sv.0) {
+                        let sr = self.slot_ref(sslot);
+                        self.state
+                            .emit_fmt(format_args!("    movups {}, %{}", sr, dname));
+                    }
+                    // With no slot the source can only be a re-materialized
+                    // constant image, which the consumers splat on demand.
+                }
+                (None, Operand::Const(_)) => {}
+            }
+            return true;
+        }
+        if let Some(sh) = src_home {
+            let sname = super::emit::phys_reg_name(sh);
+            if let Some(dslot) = self.state.get_slot(dest.0) {
+                let dr = self.slot_ref(dslot);
+                self.state
+                    .emit_fmt(format_args!("    movups %{}, {}", sname, dr));
+            }
+            return true;
+        }
+        false
+    }
+
     /// Write a copy source straight into the GPR home `dest` (never %eax),
     /// with exactly the bits and flag effects of `operand_to_eax(src)`
     /// followed by `movl %eax, %dest`: constants use the accumulator path's
@@ -1172,7 +1394,16 @@ impl I686Codegen {
     /// no memory access), home-less accumulator temporaries, wide and x87
     /// values, and over-aligned allocas.
     fn emit_copy_direct_to_home(&mut self, src: &Operand, dest: PhysReg) -> bool {
-        let d = phys_reg_name(dest);
+        // A fast path for `Copy` into a GENERAL-PURPOSE home, phrased entirely
+        // in 32-bit scalar moves. A vector home is not a narrower case of that
+        // -- it is a different copy -- so decline and let `emit_copy_value`'s
+        // general path handle it, which routes 128-bit values to the SSE
+        // emitters. Declining is the correct behaviour and costs nothing: this
+        // function is an optimisation, not a required lowering.
+        if !is_gp_home(dest) {
+            return false;
+        }
+        let d = require_gp_home(dest);
         match src {
             Operand::Const(c) => {
                 let imm = const_stack_arg_imm(c);
@@ -1261,7 +1492,7 @@ impl I686Codegen {
                         // cache entry and emit nothing.
                         self.state.park_acc(v.0, false);
                     } else {
-                        let reg = phys_reg_name(phys);
+                        let reg = require_gp_home(phys);
                         emit!(self.state, "    movl %{}, %eax", reg);
                         self.state.park_acc(v.0, false);
                     }
@@ -1422,7 +1653,7 @@ impl I686Codegen {
             Operand::Value(v) => {
                 let is_alloca = self.state.is_alloca(v.0);
                 if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
-                    let reg = phys_reg_name(phys);
+                    let reg = require_gp_home(phys);
                     emit!(self.state, "    movl %{}, %ecx", reg);
                 } else if let Some(slot) = self.state.get_slot(v.0) {
                     let sr = self.slot_ref(slot);
@@ -1461,7 +1692,7 @@ impl I686Codegen {
                 self.state.park_acc(dest.0, false);
                 return;
             }
-            let reg = phys_reg_name(phys);
+            let reg = require_gp_home(phys);
             emit!(self.state, "    movl %eax, %{}", reg);
             // `movl %eax,%reg` leaves %eax unchanged, so the accumulator still
             // holds the value. Keep the cache entry (mirror the slot path's
@@ -1493,7 +1724,7 @@ impl I686Codegen {
                 // Destination homed in %edx: the remainder is already home.
                 return;
             }
-            let reg = phys_reg_name(phys);
+            let reg = require_gp_home(phys);
             emit!(self.state, "    movl %edx, %{}", reg);
         } else if let Some(slot) = self.state.get_slot(dest.0) {
             let sr = self.slot_ref(slot);
@@ -1811,11 +2042,11 @@ impl I686Codegen {
         while !moves.is_empty() {
             let pending_srcs: Vec<&str> = moves.iter().map(|m| m.1).collect();
             if let Some(pos) = moves.iter().position(|&(_, src, dst, _)| {
-                let dst_name = format!("%{}", phys_reg_name(dst));
+                let dst_name = format!("%{}", require_gp_home(dst));
                 dst_name == src || !pending_srcs.contains(&dst_name.as_str())
             }) {
                 let (i, src, dst, ty) = moves.remove(pos);
-                let dst_name = phys_reg_name(dst);
+                let dst_name = require_gp_home(dst);
                 if format!("%{}", dst_name) != src {
                     self.emit_incoming_reg_move(src, dst_name, ty);
                 }
@@ -1834,12 +2065,12 @@ impl I686Codegen {
                 emit!(self.state, "    pushl {}", first.1);
                 for k in (1..n).rev() {
                     let (i, src, dst, ty) = moves[k];
-                    let dst_name = phys_reg_name(dst);
+                    let dst_name = require_gp_home(dst);
                     self.emit_incoming_reg_move(src, dst_name, ty);
                     self.state.param_pre_stored.insert(i);
                 }
                 let (i0, _, dst0, _) = first;
-                let dst0_name = phys_reg_name(dst0);
+                let dst0_name = require_gp_home(dst0);
                 emit!(self.state, "    popl %{}", dst0_name);
                 self.state.param_pre_stored.insert(i0);
             }
@@ -2653,7 +2884,7 @@ impl I686Codegen {
             _ if is_pos_zero(lhs) => self.state.emit("    xorps %xmm0, %xmm0"),
             Operand::Value(v) => {
                 if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
-                    let reg = phys_reg_name(phys);
+                    let reg = require_gp_home(phys);
                     emit!(self.state, "    movd %{}, %xmm0", reg);
                 } else if let Some(slot) = self.state.get_slot(v.0) {
                     let sr = self.slot_ref(slot);
@@ -2676,7 +2907,7 @@ impl I686Codegen {
                 }
                 Operand::Value(v) => {
                     if let Some(phys) = self.reg_assignments.get(&v.0).copied() {
-                        let reg = phys_reg_name(phys);
+                        let reg = require_gp_home(phys);
                         emit!(self.state, "    movd %{}, %xmm1", reg);
                         emit!(self.state, "    {}ss %xmm1, %xmm0", mnemonic);
                     } else if let Some(slot) = self.state.get_slot(v.0) {
@@ -2693,7 +2924,7 @@ impl I686Codegen {
             }
         }
         if let Some(phys) = self.dest_reg(dest) {
-            let reg = phys_reg_name(phys);
+            let reg = require_gp_home(phys);
             emit!(self.state, "    movd %xmm0, %{}", reg);
             if phys.0 == 6 {
                 self.state.park_acc(dest.0, false);
@@ -3056,12 +3287,12 @@ impl I686Codegen {
             Some(match cg.state.resolve_slot_addr(v.0)? {
                 SlotAddr::Direct(slot) => End::Frame(slot),
                 SlotAddr::OverAligned(slot, id) => End::Aligned(slot, id),
-                SlotAddr::Reg(reg) => match phys_reg_name(reg) {
+                SlotAddr::Reg(reg) => match require_gp_home(reg) {
                     "eax" => End::FromEax,
                     r => End::Base(r),
                 },
                 SlotAddr::Indirect(slot) => match cg.reg_assignments.get(&v.0) {
-                    Some(&phys) => match phys_reg_name(phys) {
+                    Some(&phys) => match require_gp_home(phys) {
                         "eax" => End::FromEax,
                         r => End::Base(r),
                     },
@@ -3611,12 +3842,12 @@ impl ArchCodegen for I686Codegen {
 
     fn emit_reg_to_reg_move(&mut self, src: PhysReg, dest: PhysReg) {
         let src_name = phys_reg_name(src);
-        let dest_name = phys_reg_name(dest);
+        let dest_name = require_gp_home(dest);
         emit!(self.state, "    movl %{}, %{}", src_name, dest_name);
     }
 
     fn emit_acc_to_phys_reg(&mut self, dest: PhysReg) {
-        let dest_name = phys_reg_name(dest);
+        let dest_name = require_gp_home(dest);
         emit!(self.state, "    movl %eax, %{}", dest_name);
     }
 
@@ -3625,7 +3856,7 @@ impl ArchCodegen for I686Codegen {
         // `movl src,%eax; movl %eax,%dest` accumulator detour that
         // emit_copy_value's default takes. One instruction shorter and it
         // leaves %eax (and the reg_cache) untouched.
-        let d = phys_reg_name(dest);
+        let d = require_gp_home(dest);
         match src {
             Operand::Const(c) => {
                 let val: i32 = match c {
@@ -4377,7 +4608,7 @@ impl ArchCodegen for I686Codegen {
             // bounced through %eax). testl is read-only, so no cache
             // invalidation is needed and %eax keeps whatever it held.
             if let Some(&phys) = self.reg_assignments.get(&v.0) {
-                let reg = phys_reg_name(phys);
+                let reg = require_gp_home(phys);
                 emit!(self.state, "    testl %{}, %{}", reg, reg);
                 let true_label = true_block.as_label();
                 emit!(self.state, "    jne {}", true_label);
@@ -4623,63 +4854,8 @@ impl ArchCodegen for I686Codegen {
 
     /// emit_copy_value: handles F128, wide (F64/I64/U64), vector, and 32-bit copies.
     fn emit_copy_value(&mut self, dest: &Value, src: &Operand) {
-        // Vector-image copies (`vector128_values` = 16 bytes; wider
-        // `vector_values` = 32 bytes). The wide (8-byte) path below would
-        // truncate upper lanes. Note that `vector128_values` entries are also
-        // inserted into `vector_values`, so check `vector128_values` first to
-        // pick the exact slot width (16 vs 32 bytes).
-        let is_vec128 = self.state.vector128_values.contains(&dest.0);
-        let is_vec256 = !is_vec128 && self.state.vector_values.contains(&dest.0);
-        if is_vec128 || is_vec256 {
-            let chunks16: i64 = if is_vec256 { 2 } else { 1 };
-            if let Some(dslot) = self.state.get_slot(dest.0) {
-                match src {
-                    Operand::Value(sv) => {
-                        if let Some(sslot) = self.state.get_slot(sv.0) {
-                            if dslot.0 == sslot.0 {
-                                return;
-                            }
-                            if self.sse2_scalar_enabled {
-                                // 16-byte XMM copy avoids 4B->16B store-
-                                // forwarding stalls when the consumer loads
-                                // with `movups`, leaves `%eax` intact, and
-                                // feeds `forward_xmm_slot_loads`.
-                                for c in 0..chunks16 {
-                                    let ssr = self.slot_ref_offset(sslot, 16 * c);
-                                    let dsr = self.slot_ref_offset(dslot, 16 * c);
-                                    emit!(self.state, "    movups {}, %xmm0", ssr);
-                                    emit!(self.state, "    movups %xmm0, {}", dsr);
-                                }
-                            } else {
-                                for k in 0..(4 * chunks16) {
-                                    let ssr = self.slot_ref_offset(sslot, 4 * k);
-                                    let dsr = self.slot_ref_offset(dslot, 4 * k);
-                                    emit!(self.state, "    movl {}, %eax", ssr);
-                                    emit!(self.state, "    movl %eax, {}", dsr);
-                                }
-                                self.state.reg_cache.invalidate_acc();
-                            }
-                            return;
-                        }
-                    }
-                    Operand::Const(IrConst::Zero) => {
-                        if self.sse2_scalar_enabled {
-                            self.state.emit("    xorps %xmm0, %xmm0");
-                            for c in 0..chunks16 {
-                                let dsr = self.slot_ref_offset(dslot, 16 * c);
-                                emit!(self.state, "    movups %xmm0, {}", dsr);
-                            }
-                        } else {
-                            for k in 0..(4 * chunks16) {
-                                let dsr = self.slot_ref_offset(dslot, 4 * k);
-                                emit!(self.state, "    movl $0, {}", dsr);
-                            }
-                        }
-                        return;
-                    }
-                    _ => {}
-                }
-            }
+        if self.emit_vector_image_copy(dest, src) {
+            return;
         }
         // 128-bit integer container copies (IrType::I128/U128: the _Float128
         // gp-view, _Decimal128): full 16-byte semantics.  The wide (8-byte)
