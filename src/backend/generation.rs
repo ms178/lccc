@@ -2368,8 +2368,8 @@ pub(crate) fn collect_folded_gep_links_all(
         // Filter the Copy dest index only when the Copy dest has visible
         // IR uses beyond the GEP (use_count > 1). Otherwise keep the
         // Copy dest in the map for correctness.
-        let is_redundant_copy =
-            copy_dests.contains(&info.index.0) && use_counts.get(info.index.0 as usize).copied().unwrap_or(0) > 1;
+        let is_redundant_copy = copy_dests.contains(&info.index.0)
+            && use_counts.get(info.index.0 as usize).copied().unwrap_or(0) > 1;
         if !is_redundant_copy {
             out.entry(info.index.0).or_default().push(*dest);
         }
