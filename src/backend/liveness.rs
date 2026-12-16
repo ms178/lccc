@@ -597,95 +597,30 @@ pub fn compute_live_intervals_with_hidden_and_point_reads(
         &mut ps.touches,
     );
 
-    // CFG is needed for the preliminary dataflow below, so compute it before
-    // the hidden-read extension (it does not depend on liveness state).
+    // Folded accesses re-read the operand's own register at the consumer.
+    // Do not infer that this read is redundant from the liveness of a Copy
+    // source: phi-eliminated destinations can have several reaching sources,
+    // and block-entry liveness says neither which source reached this path nor
+    // whether that source still contains the copied value at the exact access.
+    // Retaining the hidden read is a safe over-approximation; the indexed-GEP
+    // collector separately omits single-definition Copy destinations only
+    // where the allocator's coalescing contract proves the source home covers it.
     let successors = build_successor_lists(func, num_blocks, &ps.block_id_to_idx);
     let predecessors = invert_cfg(&successors, num_blocks);
     let (back_edges, postorder) = analyze_forward_cfg(&successors, num_blocks);
     let block_loop_depth = compute_loop_depth(&predecessors, &back_edges, num_blocks);
 
-    // Two-pass Copy-dest hidden-read filtering. A Copy dest's folded-index
-    // hidden read extends its interval to the folded Load/Store. When the
-    // Copy's SOURCE is already live at that access (its register covers the
-    // Load/Store), the hidden read is redundant: extending the Copy dest
-    // overlaps the source's interval, blocks coalescing (the def_le_1 guard
-    // rejects multi-def Copy dests), and leaves an uneliminated `mov` (the
-    // expat 16->18 regression). The source's liveness is independent of the
-    // Copy dest's hidden read, so a preliminary dataflow (without Copy-dest
-    // hidden reads) yields the correct source liveness. Pass 1 computes it;
-    // Copy dests whose source is live-in at the consumer block are filtered
-    // out; Pass 2 applies the filtered hidden reads and recomputes.
-    let hidden_consumers = collect_hidden_read_consumers(func, hidden_reads);
-    let has_copy_dest_hidden = hidden_consumers
-        .keys()
-        .any(|&op| ps.copy_src.contains_key(&op));
-    if has_copy_dest_hidden {
-        let block_gen_pre = ps.block_gen.clone();
-        let (live_in_pre, _live_out_pre) = run_backward_dataflow(
-            num_blocks,
-            num_values,
-            &successors,
-            &predecessors,
-            &postorder,
-            &block_gen_pre,
-            &ps.block_kill,
-        );
-        // Filter: keep an operand unless it is a Copy dest whose source is
-        // live-in at every consumer block (source covers the access).
-        let filter_debug = std::env::var("LCCC_DEBUG_FILTER").is_ok();
-        let mut filtered_hidden: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-        for (&op, consumers) in hidden_reads {
-            let is_copy = ps.copy_src.contains_key(&op);
-            let keep = if !is_copy {
-                true
-            } else {
-                match hidden_consumers.get(&op) {
-                    Some(pts) => !pts.iter().all(|&(_, blk)| {
-                        ps.copy_src.get(&op).into_iter().flatten().any(|&s| {
-                            id_to_dense
-                                .get(&s)
-                                .is_some_and(|&d| live_in_pre[blk].contains(d))
-                        })
-                    }),
-                    None => true,
-                }
-            };
-            if filter_debug && is_copy {
-                let srcs = ps.copy_src.get(&op).cloned().unwrap_or_default();
-                let cpts = hidden_consumers.get(&op).cloned().unwrap_or_default();
-                eprintln!(
-                    "[FILTER] op={} srcs={:?} consumers={:?} keep={}",
-                    op, srcs, cpts, keep
-                );
-            }
-            if keep {
-                filtered_hidden.insert(op, consumers.clone());
-            }
-        }
-        extend_hidden_operand_reads(
-            func,
-            &filtered_hidden,
-            &alloca_set,
-            &id_to_dense,
-            &ps.copy_src,
-            &mut ps.last_use_points,
-            &mut ps.block_gen,
-            &mut folded_read_points,
-            &mut ps.touches,
-        );
-    } else {
-        extend_hidden_operand_reads(
-            func,
-            hidden_reads,
-            &alloca_set,
-            &id_to_dense,
-            &ps.copy_src,
-            &mut ps.last_use_points,
-            &mut ps.block_gen,
-            &mut folded_read_points,
-            &mut ps.touches,
-        );
-    }
+    extend_hidden_operand_reads(
+        func,
+        hidden_reads,
+        &alloca_set,
+        &id_to_dense,
+        &ps.copy_src,
+        &mut ps.last_use_points,
+        &mut ps.block_gen,
+        &mut folded_read_points,
+        &mut ps.touches,
+    );
 
     extend_hidden_point_reads(
         func,
@@ -1948,72 +1883,6 @@ fn extend_gep_base_liveness(
         block_point = block_point.saturating_add(1);
     }
     folded_bases
-}
-
-/// Collect the consumer points/blocks for each operand in `hidden_reads`:
-/// `operand -> Vec<(point, block)>`. Scans the IR exactly like
-/// [`extend_hidden_operand_reads`] but without modifying any liveness state,
-/// so a preliminary dataflow can query the source's liveness at each consumer
-/// before deciding whether the Copy dest's hidden read is redundant.
-fn collect_hidden_read_consumers(
-    func: &IrFunction,
-    hidden_reads: &FxHashMap<u32, Vec<u32>>,
-) -> FxHashMap<u32, Vec<(u32, usize)>> {
-    let mut operands_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for (&operand, consumers) in hidden_reads {
-        for &consumer in consumers {
-            let list = operands_of.entry(consumer).or_default();
-            if !list.contains(&operand) {
-                list.push(operand);
-            }
-        }
-    }
-    let mut out: FxHashMap<u32, Vec<(u32, usize)>> = FxHashMap::default();
-    let mut point: u32 = 0;
-    for (bi, block) in func.blocks.iter().enumerate() {
-        let mut hits: Vec<u32> = Vec::new();
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                if operands_of.contains_key(&dest.0) {
-                    hits.push(dest.0);
-                }
-            }
-            for_each_operand_in_instruction(inst, |op| {
-                if let Operand::Value(v) = op {
-                    if operands_of.contains_key(&v.0) {
-                        hits.push(v.0);
-                    }
-                }
-            });
-            for_each_value_use_in_instruction(inst, |v| {
-                if operands_of.contains_key(&v.0) {
-                    hits.push(v.0);
-                }
-            });
-            for &consumer in &hits {
-                if let Some(operands) = operands_of.get(&consumer) {
-                    for &operand in operands {
-                        out.entry(operand).or_default().push((point, bi));
-                    }
-                }
-            }
-            hits.clear();
-            point = point.saturating_add(1);
-        }
-        for_each_operand_in_terminator(&block.terminator, |op| {
-            if let Operand::Value(v) = op {
-                if operands_of.contains_key(&v.0) {
-                    if let Some(operands) = operands_of.get(&v.0) {
-                        for &operand in operands {
-                            out.entry(operand).or_default().push((point, bi));
-                        }
-                    }
-                }
-            }
-        });
-        point = point.saturating_add(1);
-    }
-    out
 }
 
 /// Record the hidden reads of [`compute_live_intervals_with_hidden_reads`]:
@@ -3636,6 +3505,118 @@ mod tests {
         assert!(covers(5, 7), "the folded base is read at the access");
         assert!(!covers(5, 4), "v5 is dead in B2 before its local def");
         assert!(!covers(5, 1), "v5 must not be live at the end of B0");
+    }
+
+    /// A block-entry-live Copy source is not proof that a multi-def
+    /// destination's folded index can be omitted at the access. The merge
+    /// can select a different source on the other predecessor, while the
+    /// unrelated first source remains live for an ordinary use in the merge
+    /// block. The destination itself must therefore remain live through the
+    /// hidden Load point.
+    #[test]
+    fn hidden_read_is_not_elided_by_an_unrelated_live_copy_source() {
+        use crate::common::types::AddressSpace;
+        let mut func = IrFunction::new("copy_index_merge".to_string(), IrType::I64, vec![], false);
+        func.blocks.push(BasicBlock {
+            label: BlockId(0),
+            instructions: vec![
+                Instruction::BinOp {
+                    dest: Value(0),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Const(IrConst::I64(4096)),
+                    rhs: Operand::Const(IrConst::I64(0)),
+                    ty: IrType::I64,
+                },
+                Instruction::BinOp {
+                    dest: Value(1),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Const(IrConst::I64(7)),
+                    rhs: Operand::Const(IrConst::I64(0)),
+                    ty: IrType::I64,
+                },
+                Instruction::BinOp {
+                    dest: Value(2),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Const(IrConst::I64(19)),
+                    rhs: Operand::Const(IrConst::I64(0)),
+                    ty: IrType::I64,
+                },
+            ],
+            terminator: Terminator::CondBranch {
+                cond: Operand::Const(IrConst::I32(1)),
+                true_label: BlockId(1),
+                false_label: BlockId(2),
+            },
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        func.blocks.push(BasicBlock {
+            label: BlockId(1),
+            instructions: vec![Instruction::Copy {
+                dest: Value(4),
+                src: Operand::Value(Value(1)),
+            }],
+            terminator: Terminator::Branch(BlockId(3)),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        func.blocks.push(BasicBlock {
+            label: BlockId(2),
+            instructions: vec![Instruction::Copy {
+                dest: Value(4),
+                src: Operand::Value(Value(2)),
+            }],
+            terminator: Terminator::Branch(BlockId(3)),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        // B3 uses v1 before the folded access. v1 is consequently live-in,
+        // but on the B2 path v4 contains v2, not v1. A block-level source
+        // liveness check therefore cannot discharge the hidden read.
+        func.blocks.push(BasicBlock {
+            label: BlockId(3),
+            instructions: vec![
+                Instruction::BinOp {
+                    dest: Value(5),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(1)),
+                    rhs: Operand::Const(IrConst::I64(1)),
+                    ty: IrType::I64,
+                },
+                Instruction::GetElementPtr {
+                    dest: Value(6),
+                    base: Value(0),
+                    offset: Operand::Value(Value(4)),
+                    ty: IrType::Ptr,
+                },
+                Instruction::Load {
+                    dest: Value(7),
+                    ptr: Value(6),
+                    ty: IrType::U8,
+                    seg_override: AddressSpace::Default,
+                    volatile: false,
+                },
+            ],
+            terminator: Terminator::Return(Some(Operand::Value(Value(7)))),
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        });
+        func.next_value_id = 8;
+
+        let mut hidden: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        hidden.insert(4, vec![6]);
+        let r = compute_live_intervals_with_hidden_reads(&func, &hidden);
+        let covers = |v: u32, p: u32| {
+            r.segments
+                .iter()
+                .any(|s| s.value_id == v && s.start <= p && p <= s.end)
+        };
+        // B3 points: ordinary use of v1 = 8, GEP = 9, folded Load = 10.
+        assert!(covers(4, 9), "the index is used by the GEP");
+        assert!(
+            covers(4, 10),
+            "the index register must survive until the folded Load"
+        );
     }
 
     /// The precise Copy-web contract (sqlite_varint's reversal loop): a
