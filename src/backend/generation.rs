@@ -2333,46 +2333,51 @@ pub(crate) fn collect_folded_gep_links_all(
     // Load/Store consumer (through `folded_index_uses` as a hidden read)
     // makes the Copy dest occupy a register across the loop, displacing
     // other loop-carried values that need the register more. When the
-    // Copy's SOURCE is itself a folded index or base (i.e. it appears in
-    // the `m` map), the source's live range is already extended to the
-    // Load/Store — the Copy dest's hidden read is redundant and can be
-    // safely filtered. When the source is NOT a folded index, the Copy
-    // dest's hidden read is the only thing keeping the value live at the
-    // Load/Store; filtering it would let the RA kill the value too early
-    // (a correctness problem that broke the benchmark output gate when
-    // ALL Copy dests were filtered). The SIB fold itself still fires at
-    // the emitter (the emitter checks `can_indexed_addr_fold`
-    // independently), so filtering these indices here corrects the RA
+    // Copy dest is loop-carried (defined inside a loop), substitute the
+    // Copy's SOURCE value into the links map instead of the Copy dest.
+    // The source is the value that must actually be live at the access,
+    // so correctness is preserved. The source is also loop-carried (the
+    // Copy is in the loop, so the source must be live there), so its
+    // live range is already extended across the loop — the hidden read
+    // adds no extra pressure. The Copy dest itself is not extended, so
+    // it does not independently occupy a register across the loop; the
+    // RA coalesces it with the source. When the Copy dest is NOT
+    // loop-carried, keep the Copy dest in the map: the hidden read is
+    // the only thing keeping the value live at the Load/Store, and
+    // removing it would let the RA kill the value too early (a
+    // correctness problem that broke the benchmark output gate when ALL
+    // Copy dests were filtered). The SIB fold itself still fires at the
+    // emitter (the emitter checks `can_indexed_addr_fold`
+    // independently), so substituting the source here corrects the RA
     // input without disabling the fold.
-    let folded_values: FxHashSet<u32> = m
-        .values()
-        .map(|info| {
-            let mut s = FxHashSet::default();
-            s.insert(info.base.0);
-            s.insert(info.index.0);
-            s
-        })
-        .flat_map(|s| s.into_iter())
-        .collect();
+    let loop_depth = compute_block_loop_depth(func);
     let mut copy_source: FxHashMap<u32, u32> = FxHashMap::default();
-    for block in &func.blocks {
+    let mut copy_in_loop: FxHashSet<u32> = FxHashSet::default();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        let in_loop = loop_depth.get(bi).copied().unwrap_or(0) != 0;
         for inst in &block.instructions {
             if let Instruction::Copy { dest, src } = inst {
                 if let Operand::Value(src_val) = src {
                     copy_source.insert(dest.0, src_val.0);
+                    if in_loop {
+                        copy_in_loop.insert(dest.0);
+                    }
                 }
             }
         }
     }
     for (dest, info) in &m {
         out.entry(info.base.0).or_default().push(*dest);
-        // Filter the Copy dest index only when its source is itself a
-        // folded value (already extended to the Load/Store). Otherwise
-        // keep the Copy dest in the map for correctness.
-        let is_redundant_copy = copy_source
-            .get(&info.index.0)
-            .is_some_and(|&src| folded_values.contains(&src));
-        if !is_redundant_copy {
+        // Substitute the Copy's source for the Copy dest when the Copy
+        // dest is loop-carried. Otherwise keep the Copy dest in the map
+        // for correctness.
+        if copy_in_loop.contains(&info.index.0) {
+            let src = copy_source
+                .get(&info.index.0)
+                .copied()
+                .unwrap_or(info.index.0);
+            out.entry(src).or_default().push(*dest);
+        } else {
             out.entry(info.index.0).or_default().push(*dest);
         }
     }
