@@ -165,6 +165,7 @@ jobs:
           LCCC_DEBUG_COPYEDGE: 1
           LCCC_DEBUG_FILTER: 1
           LCCC_DEBUG_FOLD_PRIORITY: 1
+          CCC_NO_FOLD_ADDR_DEFER: 1
         run: |
           set -o pipefail
           # The metrics/assembly payload is published at warning level, because
