@@ -161,7 +161,10 @@ jobs:
           # read by a human scrolling a log, and an agent auditing a PR cannot
           # see what the compiler actually emitted. Set the repository variable
           # LCCC_CODEGEN_ASM=1 to include the `-S` text (~40 KiB, chunked).
-          LCCC_CODEGEN_ASM: asm
+          LCCC_CODEGEN_ASM: ${{ vars.LCCC_CODEGEN_ASM }}
+          # Debug: surface RA Copy-edge coalesce diagnostics as annotations.
+          CCC_DEBUG_COALESCE_MEMBERS: 1
+          LCCC_DEBUG_COPYEDGE: 1
         run: |
           set -o pipefail
           # The metrics/assembly payload is published at warning level, because

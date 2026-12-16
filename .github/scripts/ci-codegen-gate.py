@@ -357,6 +357,13 @@ def compile_asm(lccc: str, gcc_inc: str, src: Path) -> str | None:
         )
         if r.returncode != 0:
             return None
+        # Surface RA Copy-edge diagnostics as workflow annotations (the job
+        # log is not API-queryable, but annotations are). Opt-in so a normal
+        # run stays clean.
+        if os.environ.get("LCCC_DEBUG_COPYEDGE") and r.stderr:
+            for line in r.stderr.splitlines():
+                if "[COPYEDGE]" in line or "[COALESCE]" in line:
+                    print(f"::warning title=copyedge::{gha_escape(line)}", flush=True)
         return out.read_text()
     finally:
         out.unlink(missing_ok=True)

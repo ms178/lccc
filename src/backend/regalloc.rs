@@ -5155,6 +5155,34 @@ fn build_coalesce_groups(
                 ));
             }
         }
+        // Copy-edge diagnostic: for each Copy (d = s), report whether d and s
+        // ended up in the same coalesce group (the Copy would then be a
+        // no-op / register-identical), their def_counts, and whether their
+        // intervals overlap. A multi-def Copy dest that overlaps its source
+        // and is NOT coalesced is the source of an uneliminated `mov`.
+        if ra_config.debug_coalesce_members {
+            let mut group_of: FxHashMap<u32, u32> = FxHashMap::default();
+            for (leader, members) in &result {
+                for &m in members {
+                    group_of.insert(m, *leader);
+                }
+            }
+            for &(d, s) in &coalesce_edges {
+                let dd = def_count.get(&d).copied().unwrap_or(0);
+                let sd = def_count.get(&s).copied().unwrap_or(0);
+                let sv = same_value_edges.contains(&(d, s))
+                    || same_value_edges.contains(&(s, d));
+                let ov = match (iv_map.get(&d), iv_map.get(&s)) {
+                    (Some(&mi), Some(&si)) => intervals_overlap(mi, si),
+                    _ => false,
+                };
+                let co = group_of.get(&d).zip(group_of.get(&s)).is_some_and(|(a, b)| a == b);
+                lccc::cli::stderr_line(format_args!(
+                    "[COPYEDGE] fn={} d=v{} s=v{} def_d={} def_s={} same_val={} overlap={} coalesced={}",
+                    func.name, d, s, dd, sd, sv, ov, co
+                ));
+            }
+        }
     }
     result
 }
