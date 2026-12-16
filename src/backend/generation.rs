@@ -2457,6 +2457,21 @@ pub(crate) fn collect_folded_gep_links_all(
                 operand, dests
             ));
         }
+        // Debug: show Copy dests in the indexed GEP map with their
+        // use_count and def_count, to understand which Copy dests are
+        // in the links and why they are/aren't filtered.
+        for (dest, info) in &m {
+            if copy_dests.contains(&info.index.0) {
+                lccc::cli::stderr_line(format_args!(
+                    "[FOLDCOPY] fn={} gep_dest=v{} index=v{} use_cnt={} def_cnt={}",
+                    func.name,
+                    dest.0,
+                    info.index.0,
+                    use_counts.get(info.index.0 as usize).copied().unwrap_or(0),
+                    def_counts.get(&info.index.0).copied().unwrap_or(0),
+                ));
+            }
+        }
     }
     out
 }
