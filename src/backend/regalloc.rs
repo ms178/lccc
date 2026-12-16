@@ -6076,14 +6076,10 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
                 if std::env::var("LCCC_DEBUG_FOLD_PRIORITY").is_ok() {
                     let is_copy = func.blocks.iter().any(|block| {
                         block.instructions.iter().any(|inst| {
-                            matches!(inst, Instruction::Copy { dest, .. })
-                                && dest.0 == range.value_id
+                            matches!(inst, Instruction::Copy { dest, .. } if dest.0 == range.value_id)
                         })
                     });
-                    eprintln!(
-                        "[PREFOLD] set val={} is_copy={}",
-                        range.value_id, is_copy
-                    );
+                    eprintln!("[PREFOLD] set val={} is_copy={}", range.value_id, is_copy);
                 }
                 range.prefer_fold_base = true;
             }
