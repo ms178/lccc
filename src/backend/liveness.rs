@@ -1917,24 +1917,47 @@ fn extend_hidden_operand_reads(
                     continue;
                 };
                 for &operand in operands {
-                    extend_use_following_copies(
-                        operand,
-                        point,
-                        bi,
-                        alloca_set,
-                        id_to_dense,
-                        copy_src,
-                        // Precise read contract: a folded access re-reads
-                        // the operand's own register, not its Copy-chain
-                        // sources' registers (see the helper's doc). The
-                        // conservative chain walk stays available behind
-                        // CCC_HIDDEN_READ_COPY_CHAIN=1 for bisection.
-                        hidden_read_copy_chain_enabled(),
-                        last_use_points,
-                        block_gen,
-                        read_points,
-                        touches,
-                    );
+                    // Skip the hidden read when the Copy's source already
+                    // covers the access: the source's last use is at or
+                    // after the consumer point, so the source's register
+                    // holds the value at the folded Load/Store and the
+                    // Copy dest's hidden read is redundant. Extending the
+                    // Copy dest here would overlap the source's interval,
+                    // block coalescing (the def_le_1 guard rejects
+                    // multi-def Copy dests), and leave an uneliminated
+                    // `mov` — the expat 16->18 regression. When the
+                    // source's last use is BEFORE the consumer, the
+                    // source is dead at the access and the Copy dest's
+                    // own register is the only thing keeping the value
+                    // live there; the hidden read is required (filtering
+                    // it broke the shard-b output gate in Attempt 13).
+                    let source_covers = copy_src.get(&operand).is_some_and(|srcs| {
+                        srcs.iter().any(|&s| {
+                            id_to_dense
+                                .get(&s)
+                                .is_some_and(|&d| last_use_points[d] >= point)
+                        })
+                    });
+                    if !source_covers {
+                        extend_use_following_copies(
+                            operand,
+                            point,
+                            bi,
+                            alloca_set,
+                            id_to_dense,
+                            copy_src,
+                            // Precise read contract: a folded access re-reads
+                            // the operand's own register, not its Copy-chain
+                            // sources' registers (see the helper's doc). The
+                            // conservative chain walk stays available behind
+                            // CCC_HIDDEN_READ_COPY_CHAIN=1 for bisection.
+                            hidden_read_copy_chain_enabled(),
+                            last_use_points,
+                            block_gen,
+                            read_points,
+                            touches,
+                        );
+                    }
                 }
             }
         };
