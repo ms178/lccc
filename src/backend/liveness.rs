@@ -632,12 +632,13 @@ pub fn compute_live_intervals_with_hidden_and_point_reads(
         );
         // Filter: keep an operand unless it is a Copy dest whose source is
         // live-in at every consumer block (source covers the access).
-        let filtered_hidden: FxHashMap<u32, Vec<u32>> = hidden_reads
-            .iter()
-            .filter(|&(&op, _)| {
-                if !ps.copy_src.contains_key(&op) {
-                    return true;
-                }
+        let filter_debug = std::env::var("LCCC_DEBUG_FILTER").is_ok();
+        let mut filtered_hidden: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        for (&op, consumers) in hidden_reads {
+            let is_copy = ps.copy_src.contains_key(&op);
+            let keep = if !is_copy {
+                true
+            } else {
                 match hidden_consumers.get(&op) {
                     Some(pts) => !pts.iter().all(|&(_, blk)| {
                         ps.copy_src.get(&op).into_iter().flatten().any(|&s| {
@@ -648,9 +649,19 @@ pub fn compute_live_intervals_with_hidden_and_point_reads(
                     }),
                     None => true,
                 }
-            })
-            .map(|(k, v)| (*k, v.clone()))
-            .collect();
+            };
+            if filter_debug && is_copy {
+                let srcs = ps.copy_src.get(&op).cloned().unwrap_or_default();
+                let cpts = hidden_consumers.get(&op).cloned().unwrap_or_default();
+                eprintln!(
+                    "[FILTER] op={} srcs={:?} consumers={:?} keep={}",
+                    op, srcs, cpts, keep
+                );
+            }
+            if keep {
+                filtered_hidden.insert(op, consumers.clone());
+            }
+        }
         extend_hidden_operand_reads(
             func,
             &filtered_hidden,
