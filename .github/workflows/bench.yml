@@ -184,6 +184,7 @@ jobs:
           SHARD: ${{ inputs.shard }}
           ONLY: ${{ inputs.only }}
           REPORT: ${{ inputs.report }}
+          CCC_DEBUG_FOLDED_INDEX: 1
         run: |
           # GitHub's default Linux shell for `run:` steps is `bash -e`
           # WITHOUT pipefail: a failing left-hand side of a pipeline is
