@@ -98,24 +98,26 @@ struct DerivedExpr {
     from_address_add: bool,
 }
 
-/// A scaled GEP index derived from the signed reverse affine expression
-/// `anchor - iv`. The recurrence value is the sign-extended difference, so
-/// it replaces the narrow subtraction plus its widening cast while leaving
-/// the backend's SIB scale and address base intact.
+/// One address use of a sign-extended reverse-affine index. Scale-one GEPs
+/// have no explicit multiply/shift in IR, so they need a direct-offset case.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ReverseScaleUse {
+enum ReverseAddressUseKind {
+    Scaled { dest: Value, lhs: bool },
+    DirectGepOffset,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReverseAddressUse {
     block: usize,
     inst: usize,
     cast: Value,
-    dest: Value,
-    /// True when the scale instruction's left operand is the cast.
-    lhs: bool,
+    kind: ReverseAddressUseKind,
 }
 
 struct ReverseAffineExpr {
     iv_index: usize,
     anchor: Value,
-    scales: Vec<ReverseScaleUse>,
+    uses: Vec<ReverseAddressUse>,
 }
 
 /// Group-base identity for pointer-recurrence coalescing: the resolved root
@@ -2373,8 +2375,9 @@ fn find_reverse_affine_exprs(
             .for_each_used_value(|value| *use_counts.entry(value).or_insert(0) += 1);
     }
 
-    // The reverse difference is an index only when its scaled result reaches
-    // a GEP offset (possibly through Copy/zero-offset-GEP glue).
+    // The reverse difference is an index only when it reaches a GEP offset
+    // directly or through an allowed SIB scale (possibly via Copy/zero-offset-
+    // GEP glue after scaling).
     let aliases = build_alias_map(func);
     let mut gep_offsets = FxHashSet::default();
     for &bi in loop_body {
@@ -2415,30 +2418,46 @@ fn find_reverse_affine_exprs(
         .values()
         .flat_map(|casts| casts.iter().map(|cast| cast.0))
         .collect();
-    let mut scales_by_cast: FxHashMap<u32, Vec<ReverseScaleUse>> = FxHashMap::default();
+    let mut address_uses_by_cast: FxHashMap<u32, Vec<ReverseAddressUse>> = FxHashMap::default();
     for &bi in loop_body {
         let Some(block) = func.blocks.get(bi) else {
             continue;
         };
         for (inst_idx, inst) in block.instructions.iter().enumerate() {
-            let Some((source, dest, lhs)) = reverse_scale_source(inst) else {
-                continue;
-            };
-            if !cast_values.contains(&source.0)
-                || !gep_offsets.contains(&alias_root(&aliases, dest.0))
-            {
-                continue;
+            if let Some((source, dest, lhs)) = reverse_scale_source(inst) {
+                if cast_values.contains(&source.0)
+                    && gep_offsets.contains(&alias_root(&aliases, dest.0))
+                {
+                    address_uses_by_cast
+                        .entry(source.0)
+                        .or_default()
+                        .push(ReverseAddressUse {
+                            block: bi,
+                            inst: inst_idx,
+                            cast: source,
+                            kind: ReverseAddressUseKind::Scaled { dest, lhs },
+                        });
+                }
             }
-            scales_by_cast
-                .entry(source.0)
-                .or_default()
-                .push(ReverseScaleUse {
-                    block: bi,
-                    inst: inst_idx,
-                    cast: source,
-                    dest,
-                    lhs,
-                });
+            // A byte-element GEP consumes the sign-extended index directly;
+            // there is no I64 scale instruction for the old matcher to find.
+            if let Instruction::GetElementPtr {
+                offset: Operand::Value(offset),
+                ..
+            } = inst
+            {
+                if cast_values.contains(&offset.0) {
+                    address_uses_by_cast
+                        .entry(offset.0)
+                        .or_default()
+                        .push(ReverseAddressUse {
+                            block: bi,
+                            inst: inst_idx,
+                            cast: *offset,
+                            kind: ReverseAddressUseKind::DirectGepOffset,
+                        });
+                }
+            }
         }
     }
 
@@ -2490,42 +2509,42 @@ fn find_reverse_affine_exprs(
                     continue;
                 };
                 // Every use of the narrow subtraction must be one of these
-                // I32->I64 casts. Every cast must feed only an eligible scale
-                // reaching a GEP; otherwise its old value remains live and
-                // the extra recurrence would not buy the intended reduction.
+                // I32->I64 casts. Every cast must feed only an eligible scaled
+                // address or a direct GEP offset; otherwise its old value
+                // remains live and the extra recurrence is not justified.
                 if use_counts.get(&sub_dest.0).copied().unwrap_or(0) != casts.len() {
                     continue;
                 }
-                let mut scales = Vec::new();
+                let mut uses = Vec::new();
                 let mut complete = true;
                 for cast in casts {
-                    let Some(cast_scales) = scales_by_cast.get(&cast.0) else {
+                    let Some(cast_uses) = address_uses_by_cast.get(&cast.0) else {
                         complete = false;
                         break;
                     };
-                    if use_counts.get(&cast.0).copied().unwrap_or(0) != cast_scales.len() {
+                    if use_counts.get(&cast.0).copied().unwrap_or(0) != cast_uses.len() {
                         complete = false;
                         break;
                     }
-                    scales.extend(cast_scales.iter().copied());
+                    uses.extend(cast_uses.iter().copied());
                 }
-                if !complete || scales.is_empty() {
+                if !complete || uses.is_empty() {
                     continue;
                 }
                 if let Some(expr) = found
                     .iter_mut()
                     .find(|expr| expr.iv_index == iv_index && expr.anchor == *anchor)
                 {
-                    for scale in scales {
-                        if !expr.scales.contains(&scale) {
-                            expr.scales.push(scale);
+                    for use_site in uses {
+                        if !expr.uses.contains(&use_site) {
+                            expr.uses.push(use_site);
                         }
                     }
                 } else {
                     found.push(ReverseAffineExpr {
                         iv_index,
                         anchor: *anchor,
-                        scales,
+                        uses,
                     });
                 }
             }
@@ -2534,7 +2553,7 @@ fn find_reverse_affine_exprs(
     found
 }
 
-/// Apply the reverse-affine I64 recurrence. All scale sites are revalidated
+/// Apply the reverse-affine I64 recurrence. All address uses are revalidated
 /// before mutation; new header phis shift subsequent header-body sites by one.
 fn apply_reverse_affine_exprs(
     func: &mut IrFunction,
@@ -2550,35 +2569,51 @@ fn apply_reverse_affine_exprs(
     let mut reductions = 0usize;
 
     for expr in exprs {
-        let mut sites = Vec::with_capacity(expr.scales.len());
+        let mut sites = Vec::with_capacity(expr.uses.len());
         let mut valid = true;
-        for scale in &expr.scales {
-            let index = scale.inst
-                + if scale.block == header {
+        for use_site in &expr.uses {
+            let index = use_site.inst
+                + if use_site.block == header {
                     header_phi_insertions
                 } else {
                     0
                 };
-            let Some(inst) = func.blocks[scale.block].instructions.get(index) else {
+            let Some(inst) = func.blocks[use_site.block].instructions.get(index) else {
                 valid = false;
                 break;
             };
-            if reverse_scale_source(inst) != Some((scale.cast, scale.dest, scale.lhs)) {
+            let matches_use = match use_site.kind {
+                ReverseAddressUseKind::Scaled { dest, lhs } => {
+                    reverse_scale_source(inst) == Some((use_site.cast, dest, lhs))
+                }
+                ReverseAddressUseKind::DirectGepOffset => matches!(
+                    inst,
+                    Instruction::GetElementPtr {
+                        offset: Operand::Value(offset),
+                        ..
+                    } if *offset == use_site.cast
+                ),
+            };
+            if !matches_use {
                 valid = false;
                 break;
             }
-            sites.push((scale.block, index, scale.lhs));
+            sites.push((use_site.block, index, use_site.kind));
         }
         if !valid || sites.is_empty() {
             continue;
         }
+        let Some(id_end) = next_id.checked_add(3) else {
+            // Value IDs are 32-bit. Leave the original expression intact if
+            // a near-exhausted function cannot reserve all three recurrence
+            // values without wrapping into an existing ID.
+            continue;
+        };
 
         let init = Value(*next_id);
-        *next_id += 1;
-        let value = Value(*next_id);
-        *next_id += 1;
-        let next = Value(*next_id);
-        *next_id += 1;
+        let value = Value(*next_id + 1);
+        let next = Value(*next_id + 2);
+        *next_id = id_end;
 
         func.blocks[preheader].instructions.push(Instruction::Cast {
             dest: init,
@@ -2643,16 +2678,28 @@ fn apply_reverse_affine_exprs(
                 .push(crate::ir::instruction::NO_INLINE_INSTANCE);
         }
 
-        for (block, index, lhs) in sites {
-            if let Instruction::BinOp { lhs: left, rhs, .. } =
-                &mut func.blocks[block].instructions[index]
-            {
-                if lhs {
-                    *left = Operand::Value(value);
-                } else {
-                    *rhs = Operand::Value(value);
+        for (block, index, kind) in sites {
+            match kind {
+                ReverseAddressUseKind::Scaled { lhs, .. } => {
+                    if let Instruction::BinOp { lhs: left, rhs, .. } =
+                        &mut func.blocks[block].instructions[index]
+                    {
+                        if lhs {
+                            *left = Operand::Value(value);
+                        } else {
+                            *rhs = Operand::Value(value);
+                        }
+                        reductions += 1;
+                    }
                 }
-                reductions += 1;
+                ReverseAddressUseKind::DirectGepOffset => {
+                    if let Instruction::GetElementPtr { offset, .. } =
+                        &mut func.blocks[block].instructions[index]
+                    {
+                        *offset = Operand::Value(value);
+                        reductions += 1;
+                    }
+                }
             }
         }
     }
@@ -5953,6 +6000,285 @@ mod tests {
             "the original subtraction is now used only by its dead cast"
         );
         assert_eq!(use_count(&func, Value(4)), 0, "old sign-extension is dead");
+    }
+
+    #[test]
+    fn reverse_affine_direct_gep_offset_handles_scale_one() {
+        let mut func = reverse_affine_fixture(false);
+        // A byte-element GEP has no explicit I64 multiply/shift. Its offset is
+        // the sign-extended cast itself, which should still share the I64 IV.
+        assert!(matches!(
+            func.blocks[2].instructions.remove(2),
+            Instruction::BinOp {
+                op: IrBinOp::Shl,
+                ..
+            }
+        ));
+        if let Instruction::GetElementPtr { offset, ty, .. } = &mut func.blocks[2].instructions[2] {
+            *offset = Operand::Value(Value(4));
+            *ty = IrType::I8;
+        } else {
+            panic!("fixture address must be a GEP");
+        }
+        if let Instruction::Load { ty, .. } = &mut func.blocks[2].instructions[3] {
+            *ty = IrType::I8;
+        } else {
+            panic!("fixture byte access must be a load");
+        }
+        assert!(ivsr_function(&mut func) > 0);
+
+        let reverse_value = func.blocks[1]
+            .instructions
+            .iter()
+            .find_map(|inst| match inst {
+                Instruction::Phi {
+                    dest,
+                    ty: IrType::I64,
+                    ..
+                } => Some(*dest),
+                _ => None,
+            })
+            .expect("scale-one reverse-index recurrence");
+        assert!(func.blocks[2].instructions.iter().any(|inst| matches!(
+            inst,
+            Instruction::GetElementPtr {
+                offset: Operand::Value(offset),
+                ..
+            } if *offset == reverse_value
+        )));
+        assert_eq!(use_count(&func, Value(4)), 0, "old sign extension is dead");
+    }
+
+    #[test]
+    fn reverse_affine_rejects_cast_with_non_address_use() {
+        let mut func = reverse_affine_fixture(false);
+        func.blocks[2].instructions.remove(2);
+        if let Instruction::GetElementPtr { offset, ty, .. } = &mut func.blocks[2].instructions[2] {
+            *offset = Operand::Value(Value(4));
+            *ty = IrType::I8;
+        } else {
+            panic!("fixture address must be a GEP");
+        }
+        func.blocks[2].instructions.insert(
+            2,
+            Instruction::Copy {
+                dest: Value(11),
+                src: Operand::Value(Value(4)),
+            },
+        );
+        func.next_value_id = 12;
+
+        ivsr_function(&mut func);
+        assert!(
+            !func.blocks[1].instructions.iter().any(|inst| matches!(
+                inst,
+                Instruction::Phi {
+                    ty: IrType::I64,
+                    ..
+                }
+            )),
+            "the sign extension must remain when its value is observed outside an address"
+        );
+    }
+
+    #[test]
+    fn reverse_affine_accepts_all_sib_scale_encodings() {
+        for shift in 0..=3 {
+            let mut func = reverse_affine_fixture(false);
+            let Instruction::BinOp { rhs, .. } = &mut func.blocks[2].instructions[2] else {
+                panic!("fixture scale must be an I64 shift");
+            };
+            *rhs = Operand::Const(IrConst::I64(shift));
+            assert!(ivsr_function(&mut func) > 0, "SIB shift {shift}");
+            assert_eq!(use_count(&func, Value(4)), 0, "shift {shift}");
+        }
+
+        for factor in [1, 2, 4, 8] {
+            for source_on_lhs in [true, false] {
+                let mut func = reverse_affine_fixture(false);
+                func.blocks[2].instructions[2] = Instruction::BinOp {
+                    dest: Value(5),
+                    op: IrBinOp::Mul,
+                    lhs: if source_on_lhs {
+                        Operand::Value(Value(4))
+                    } else {
+                        Operand::Const(IrConst::I64(factor))
+                    },
+                    rhs: if source_on_lhs {
+                        Operand::Const(IrConst::I64(factor))
+                    } else {
+                        Operand::Value(Value(4))
+                    },
+                    ty: IrType::I64,
+                };
+                assert!(
+                    ivsr_function(&mut func) > 0,
+                    "SIB multiply {factor}, source_on_lhs={source_on_lhs}"
+                );
+                let reverse_value = func.blocks[1]
+                    .instructions
+                    .iter()
+                    .find_map(|inst| match inst {
+                        Instruction::Phi {
+                            dest,
+                            ty: IrType::I64,
+                            ..
+                        } => Some(*dest),
+                        _ => None,
+                    })
+                    .expect("scaled reverse-index recurrence");
+                assert!(func.blocks[2].instructions.iter().any(|inst| matches!(
+                    inst,
+                    Instruction::BinOp {
+                        dest: Value(5),
+                        op: IrBinOp::Mul,
+                        lhs,
+                        rhs,
+                        ..
+                    } if if source_on_lhs {
+                        *lhs == Operand::Value(reverse_value)
+                            && *rhs == Operand::Const(IrConst::I64(factor))
+                    } else {
+                        *lhs == Operand::Const(IrConst::I64(factor))
+                            && *rhs == Operand::Value(reverse_value)
+                    }
+                )));
+                assert_eq!(use_count(&func, Value(4)), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_affine_rejects_non_sib_scale() {
+        for scale in [
+            Instruction::BinOp {
+                dest: Value(5),
+                op: IrBinOp::Shl,
+                lhs: Operand::Value(Value(4)),
+                rhs: Operand::Const(IrConst::I64(4)),
+                ty: IrType::I64,
+            },
+            Instruction::BinOp {
+                dest: Value(5),
+                op: IrBinOp::Mul,
+                lhs: Operand::Value(Value(4)),
+                rhs: Operand::Const(IrConst::I64(3)),
+                ty: IrType::I64,
+            },
+        ] {
+            let mut func = reverse_affine_fixture(false);
+            func.blocks[2].instructions[2] = scale;
+            ivsr_function(&mut func);
+            assert_eq!(
+                func.blocks[1]
+                    .instructions
+                    .iter()
+                    .filter(|inst| matches!(
+                        inst,
+                        Instruction::Phi {
+                            ty: IrType::I64,
+                            ..
+                        }
+                    ))
+                    .count(),
+                0,
+                "only legal x86 SIB scales are admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn reverse_affine_rejects_narrow_value_with_non_address_use() {
+        let mut func = reverse_affine_fixture(false);
+        func.blocks[2].instructions.insert(
+            1,
+            Instruction::Copy {
+                dest: Value(11),
+                src: Operand::Value(Value(3)),
+            },
+        );
+        func.next_value_id = 12;
+        ivsr_function(&mut func);
+        assert_eq!(
+            func.blocks[1]
+                .instructions
+                .iter()
+                .filter(|inst| matches!(
+                    inst,
+                    Instruction::Phi {
+                        ty: IrType::I64,
+                        ..
+                    }
+                ))
+                .count(),
+            0,
+            "the recurrence must not replace a subtraction also observed as I32"
+        );
+    }
+
+    #[test]
+    fn reverse_affine_requires_zero_start_unit_step() {
+        let mut nonzero_start = reverse_affine_fixture(false);
+        if let Instruction::Phi { incoming, .. } = &mut nonzero_start.blocks[1].instructions[0] {
+            incoming[0].0 = Operand::Const(IrConst::I32(1));
+        } else {
+            panic!("fixture induction variable must start with a phi");
+        }
+        ivsr_function(&mut nonzero_start);
+        assert!(
+            !nonzero_start.blocks[1]
+                .instructions
+                .iter()
+                .any(|inst| matches!(
+                    inst,
+                    Instruction::Phi {
+                        ty: IrType::I64,
+                        ..
+                    }
+                ))
+        );
+
+        let mut non_unit_step = reverse_affine_fixture(false);
+        if let Instruction::BinOp { rhs, .. } = &mut non_unit_step.blocks[2].instructions[5] {
+            *rhs = Operand::Const(IrConst::I32(2));
+        } else {
+            panic!("fixture induction update must be a binary operation");
+        }
+        ivsr_function(&mut non_unit_step);
+        assert!(
+            !non_unit_step.blocks[1]
+                .instructions
+                .iter()
+                .any(|inst| matches!(
+                    inst,
+                    Instruction::Phi {
+                        ty: IrType::I64,
+                        ..
+                    }
+                ))
+        );
+    }
+
+    #[test]
+    fn reverse_affine_value_id_exhaustion_declines_without_wrapping() {
+        let mut func = reverse_affine_fixture(false);
+        func.next_value_id = u32::MAX - 2;
+        ivsr_function(&mut func);
+        assert_eq!(
+            func.blocks[1]
+                .instructions
+                .iter()
+                .filter(|inst| matches!(
+                    inst,
+                    Instruction::Phi {
+                        ty: IrType::I64,
+                        ..
+                    }
+                ))
+                .count(),
+            0,
+            "a recurrence must not wrap the 32-bit SSA value-ID counter"
+        );
     }
 
     #[test]

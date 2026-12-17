@@ -179,7 +179,11 @@ class RegistryTests(unittest.TestCase):
                             hashlib.sha256(json.dumps(original[section][key][value], sort_keys=True).encode()).digest()
                             for key in identity["compilers"]])
                 counters = [group for group in decoded[1:] if isinstance(group, dict)]
-                self.assertEqual(len(counters), 3 if with_screen else 0)
+                # The publisher chunks screened-workload metrics to fit the
+                # Checks API payload limit. The number of groups is a function
+                # of the current corpus size, not a stable contract; verify
+                # presence here and exact workload/value coverage below.
+                self.assertEqual(bool(counters), with_screen)
                 if with_screen:
                     flat = [row for group in counters for row in group["rows"]]
                     self.assertCountEqual([row[0] for row in flat], [row["name"] for row in rows])

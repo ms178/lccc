@@ -2137,6 +2137,9 @@ gate "licm-acquire-backedge-contract" fast python3 scripts/check_licm_ordering.p
 gate "ivsr-signed-affine-step" fast \
     env CCC="$LCCC" bash tests/regression/check_ivsr_signed_affine_step.sh
 
+gate "ivsr-reverse-affine" fast \
+    env CCC="$LCCC" GCC=gcc-16 bash tests/regression/check_ivsr_reverse_affine.sh
+
 gate "ivsr-vecaddr-struct-walk" fast \
     env CCC="$LCCC" bash tests/regression/check_ivsr_vecaddr_struct_walk.sh
 
