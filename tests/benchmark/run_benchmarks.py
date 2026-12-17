@@ -135,6 +135,12 @@ BENCHMARKS: tuple[Benchmark, ...] = (
     Benchmark("loop_patterns", "scalar loop transforms",
               ("loop_patterns.c",), ("synthetic", "loop", "integer"),
               extra_flags=("-fwrapv",)),
+    # The Callgrind corpus otherwise forces -fwrapv on every workload; keep
+    # this defined, non-overflowing loop in the strict-overflow path so the
+    # measurement exercises the reverse-affine transform.
+    Benchmark("ivsr_reverse_affine", "reverse-prefix walk / signed affine address IV",
+              ("ivsr_reverse_affine.c",), ("synthetic", "loop", "integer", "memory", "ivsr"),
+              timeout_s=120, extra_flags=("-DPASSES=32768U", "-fno-wrapv")),
     Benchmark("fannkuch", "Fannkuch-Redux / permutations",
               ("fannkuch.c",), ("synthetic", "integer", "branch"), 180),
     Benchmark("ackermann", "Ackermann / deep recursion",

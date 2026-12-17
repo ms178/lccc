@@ -1970,7 +1970,7 @@
     "frontend-a": {
       "group": "frontend",
       "mode": "steps",
-      "predicted_gate_seconds": 363.64,
+      "predicted_gate_seconds": 364.64,
       "shards": 3,
       "steps": [
         {
@@ -2116,6 +2116,10 @@
         {
           "measured_s": 8.0,
           "name": "Signed affine-step and signed index home contracts"
+        },
+        {
+          "measured_s": 1.0,
+          "name": "Reverse-affine address recurrence (default, opt-in, wrapv, i686)"
         },
         {
           "measured_s": 1.0,
