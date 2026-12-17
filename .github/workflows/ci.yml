@@ -5282,6 +5282,7 @@ jobs:
           llvm_scalar_facts,
           llvm_word_counts,
           loop_patterns,
+          ivsr_reverse_affine,
           lz4_match_extend,
           mandelbrot,
           sieve,

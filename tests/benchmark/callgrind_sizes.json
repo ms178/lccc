@@ -19,6 +19,7 @@
   "switch_dispatch": "-DN=20000",
   "struct_copy": "-DN=2000",
   "loop_patterns": "-DSIZE=16384",
+  "ivsr_reverse_affine": "-DPASSES=4",
   "fannkuch": "-DFANNKUCH_N=7",
   "ackermann": "-DACK_N=6",
   "constant_recursion": "-DACK_N=6",
