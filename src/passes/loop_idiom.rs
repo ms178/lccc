@@ -75,7 +75,11 @@ pub(crate) fn run_function(
     capabilities: Capabilities,
     target: crate::backend::Target,
 ) -> usize {
-    recognize_idioms(func, symbol_facts, capabilities, target)
+    if !pass_enabled() {
+        return 0;
+    }
+    let triangular = crate::passes::triangular_reduce::run(func, target);
+    triangular + recognize_idioms(func, symbol_facts, capabilities, target)
 }
 
 /// Maximum loops rewritten per function per fixpoint run. Each rewrite

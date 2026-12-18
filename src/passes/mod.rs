@@ -120,6 +120,7 @@ pub(crate) mod store_load_forward;
 pub(crate) mod switch_lut;
 pub(crate) mod tail_call_elim;
 mod tie_order;
+pub(crate) mod triangular_reduce;
 pub(crate) mod univsr;
 pub(crate) mod use_def;
 pub(crate) mod vec_addr_fold;
