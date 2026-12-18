@@ -153,9 +153,7 @@ fn try_fold_guarded_invariant_sum(
     if lp.body.contains(&exit) {
         return false;
     }
-    let Some((guard, bound)) =
-        guarded_nonzero_bound(func, cfg, pre, pre_label, exit_label)
-    else {
+    let Some((guard, bound)) = guarded_nonzero_bound(func, cfg, pre, pre_label, exit_label) else {
         return false;
     };
     let pre_defs: FxHashMap<u32, &Instruction> = func.blocks[pre]
