@@ -1392,7 +1392,7 @@ fn reduce_loop(
         cfg,
         x86_sib_cost,
     );
-    reductions += apply_reverse_affine_exprs(
+    let reverse_affine_reductions = apply_reverse_affine_exprs(
         func,
         &reverse_affine,
         header,
@@ -1400,6 +1400,19 @@ fn reduce_loop(
         back_blocks[0],
         &mut next_id,
     );
+    reductions += reverse_affine_reductions;
+    if reverse_affine_reductions > 0 && x86_sib_cost {
+        reductions += exit_test::replace_reverse_affine_counter_exit_test(
+            func,
+            natural_loop,
+            cfg,
+            preheader,
+            back_blocks[0],
+            &basic_ivs,
+            &reverse_affine,
+            dbg,
+        );
+    }
 
     if reductions > 0 {
         func.next_value_id = next_id;
@@ -5923,6 +5936,31 @@ mod tests {
         func
     }
 
+    fn reverse_affine_exit_fixture(wrap_signed_overflow: bool) -> IrFunction {
+        let mut func = reverse_affine_fixture(wrap_signed_overflow);
+        // Model `anchor = bound - 1` in the preheader, with the exact SSA value
+        // also used by the I32 signed loop test.
+        func.blocks[0].instructions.push(Instruction::BinOp {
+            dest: Value(11),
+            op: IrBinOp::Sub,
+            lhs: Operand::Value(Value(9)),
+            rhs: Operand::Const(IrConst::I32(1)),
+            ty: IrType::I32,
+        });
+        if let Instruction::Cmp { rhs, .. } = &mut func.blocks[1].instructions[1] {
+            *rhs = Operand::Value(Value(9));
+        } else {
+            panic!("fixture exit test must be a compare");
+        }
+        if let Instruction::BinOp { lhs, .. } = &mut func.blocks[2].instructions[0] {
+            *lhs = Operand::Value(Value(11));
+        } else {
+            panic!("fixture reverse address must start with a subtraction");
+        }
+        func.next_value_id = 12;
+        func
+    }
+
     fn use_count(func: &IrFunction, value: Value) -> usize {
         let mut count = 0;
         for block in &func.blocks {
@@ -6000,6 +6038,181 @@ mod tests {
             "the original subtraction is now used only by its dead cast"
         );
         assert_eq!(use_count(&func, Value(4)), 0, "old sign-extension is dead");
+    }
+
+    #[test]
+    fn reverse_affine_fuses_exact_signed_unit_count_exit() {
+        let mut func = reverse_affine_exit_fixture(false);
+        assert_eq!(
+            ivsr_function(&mut func),
+            2,
+            "one address recurrence plus one counter-exit fusion"
+        );
+
+        let index = func.blocks[1]
+            .instructions
+            .iter()
+            .find_map(|inst| match inst {
+                Instruction::Phi {
+                    dest,
+                    ty: IrType::I64,
+                    ..
+                } => Some(*dest),
+                _ => None,
+            })
+            .expect("reverse-affine I64 index phi remains");
+        assert_eq!(
+            func.blocks[1]
+                .instructions
+                .iter()
+                .filter(|inst| matches!(inst, Instruction::Phi { .. }))
+                .count(),
+            1,
+            "the unused I32 trip-counter phi is retired"
+        );
+        assert!(func.blocks[1].instructions.iter().any(|inst| matches!(
+            inst,
+            Instruction::Cmp {
+                dest: Value(2),
+                op: IrCmpOp::Sge,
+                lhs: Operand::Value(value),
+                rhs: Operand::Const(IrConst::I64(0)),
+                ty: IrType::I64,
+            } if *value == index
+        )));
+        assert!(!func.blocks[1].instructions.iter().any(|inst| matches!(
+            inst,
+            Instruction::Phi {
+                ty: IrType::I32,
+                ..
+            }
+        )));
+        assert!(
+            !func.blocks[2]
+                .instructions
+                .iter()
+                .any(|inst| inst.dest() == Some(Value(8)))
+        );
+        assert!(
+            !func.blocks[2]
+                .instructions
+                .iter()
+                .any(|inst| matches!(inst, Instruction::BinOp { dest: Value(3), .. }))
+        );
+        assert!(
+            !func.blocks[2]
+                .instructions
+                .iter()
+                .any(|inst| matches!(inst, Instruction::Cast { dest: Value(4), .. }))
+        );
+        assert!(func.blocks[2].instructions.iter().any(|inst| matches!(
+            inst,
+            Instruction::BinOp {
+                op: IrBinOp::Sub,
+                lhs: Operand::Value(value),
+                rhs: Operand::Const(IrConst::I64(1)),
+                ty: IrType::I64,
+                ..
+            } if *value == index
+        )));
+    }
+
+    #[test]
+    fn reverse_affine_exit_fusion_preserves_inverted_branch_sense() {
+        let mut func = reverse_affine_exit_fixture(false);
+        if let Instruction::Cmp { op, .. } = &mut func.blocks[1].instructions[1] {
+            *op = IrCmpOp::Sge;
+        }
+        if let Terminator::CondBranch {
+            true_label,
+            false_label,
+            ..
+        } = &mut func.blocks[1].terminator
+        {
+            *true_label = BlockId(3);
+            *false_label = BlockId(2);
+        } else {
+            panic!("fixture header must have a conditional branch");
+        }
+
+        assert_eq!(ivsr_function(&mut func), 2);
+        assert!(
+            func.blocks[1].instructions.iter().any(|inst| matches!(
+                inst,
+                Instruction::Cmp {
+                    dest: Value(2),
+                    op: IrCmpOp::Slt,
+                    lhs: Operand::Value(_),
+                    rhs: Operand::Const(IrConst::I64(0)),
+                    ty: IrType::I64,
+                }
+            )),
+            "negative index is true on the original exit edge"
+        );
+    }
+
+    #[test]
+    fn reverse_affine_exit_fusion_declines_unproved_or_observed_counters() {
+        let mut wrong_anchor = reverse_affine_exit_fixture(false);
+        if let Instruction::BinOp { rhs, .. } = wrong_anchor.blocks[0]
+            .instructions
+            .last_mut()
+            .expect("anchor subtraction")
+        {
+            *rhs = Operand::Const(IrConst::I32(2));
+        }
+        assert_eq!(ivsr_function(&mut wrong_anchor), 1);
+        assert!(
+            wrong_anchor.blocks[1]
+                .instructions
+                .iter()
+                .any(|inst| matches!(
+                    inst,
+                    Instruction::Phi {
+                        ty: IrType::I32,
+                        ..
+                    }
+                ))
+        );
+        assert!(
+            wrong_anchor.blocks[1]
+                .instructions
+                .iter()
+                .any(|inst| matches!(
+                    inst,
+                    Instruction::Cmp {
+                        dest: Value(2),
+                        op: IrCmpOp::Slt,
+                        lhs: Operand::Value(Value(1)),
+                        rhs: Operand::Value(Value(9)),
+                        ty: IrType::I32,
+                    }
+                ))
+        );
+
+        let mut inclusive = reverse_affine_exit_fixture(false);
+        if let Instruction::Cmp { op, .. } = &mut inclusive.blocks[1].instructions[1] {
+            *op = IrCmpOp::Sle;
+        }
+        assert_eq!(ivsr_function(&mut inclusive), 1);
+        assert!(inclusive.blocks[1].instructions.iter().any(|inst| matches!(
+            inst,
+            Instruction::Phi {
+                ty: IrType::I32,
+                ..
+            }
+        )));
+
+        let mut observed = reverse_affine_exit_fixture(false);
+        observed.blocks[3].terminator = Terminator::Return(Some(Operand::Value(Value(1))));
+        assert_eq!(ivsr_function(&mut observed), 1);
+        assert!(observed.blocks[1].instructions.iter().any(|inst| matches!(
+            inst,
+            Instruction::Phi {
+                ty: IrType::I32,
+                ..
+            }
+        )));
     }
 
     #[test]
