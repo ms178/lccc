@@ -153,77 +153,9 @@ fn try_fold_guarded_invariant_sum(
     if lp.body.contains(&exit) {
         return false;
     }
-    // The loop's preheader must be reached only through a guard which proves
-    // `bound != 0` and sends the zero-trip path directly to the same exit.
-    // This is what keeps a possibly trapping invariant contribution (notably
-    // division) unevaluated when the original loop executes zero times.
-    if cfg.preds.row(pre).len() != 1 {
-        return false;
-    }
-    let guard = cfg.preds.row(pre)[0] as usize;
-    if !matches!(func.blocks[guard].terminator, Terminator::CondBranch { .. }) {
-        return false;
-    }
-    let Terminator::CondBranch {
-        cond: Operand::Value(guard_cond),
-        true_label: guard_true,
-        false_label: guard_false,
-    } = func.blocks[guard].terminator
+    let Some((guard, bound)) =
+        guarded_nonzero_bound(func, cfg, pre, pre_label, exit_label)
     else {
-        return false;
-    };
-    // The accepted predicates are true exactly for a nonzero bound; the
-    // zero path must bypass the trapping contribution in the preheader.
-    if guard_true != pre_label || guard_false != exit_label {
-        return false;
-    }
-    let guard_cmp = func.blocks[guard]
-        .instructions
-        .iter()
-        .find(|inst| inst.dest() == Some(guard_cond));
-    let Some(Instruction::Cmp {
-        op: guard_op,
-        lhs,
-        rhs,
-        ty: guard_ty,
-        ..
-    }) = guard_cmp
-    else {
-        return false;
-    };
-    let guard_defs: FxHashMap<u32, &Instruction> = func.blocks[guard]
-        .instructions
-        .iter()
-        .filter_map(|inst| inst.dest().map(|dest| (dest.0, inst)))
-        .collect();
-    let resolve_guard_operand = |mut operand: Operand| {
-        for _ in 0..16 {
-            let Operand::Value(v) = operand else { break };
-            let Some(Instruction::Copy { src, .. }) = guard_defs.get(&v.0) else {
-                break;
-            };
-            operand = *src;
-        }
-        operand
-    };
-    let lhs = resolve_guard_operand(*lhs);
-    let rhs = resolve_guard_operand(*rhs);
-    let zero = |operand: Operand| matches!(operand, Operand::Const(c) if c.to_i64() == Some(0));
-    let bound_operand = match guard_op {
-        IrCmpOp::Ne if zero(lhs) => rhs,
-        IrCmpOp::Ne if zero(rhs) => lhs,
-        IrCmpOp::Ult
-            if zero(lhs)
-                && matches!(
-                    guard_ty,
-                    IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64
-                ) =>
-        {
-            rhs
-        }
-        _ => return false,
-    };
-    let Operand::Value(bound) = bound_operand else {
         return false;
     };
     let pre_defs: FxHashMap<u32, &Instruction> = func.blocks[pre]
@@ -375,43 +307,17 @@ fn try_fold_guarded_invariant_sum(
             return false;
         }
     }
-    // Only the accumulator update and induction update may flow from the loop
-    // to the exit. Other escaped loop values require a more general SSA rewrite.
-    let mut sum_exit = false;
-    for (bi, block) in func.blocks.iter().enumerate() {
-        if lp.body.contains(&bi) || bi == pre || bi == guard {
-            continue;
-        }
-        for inst in &block.instructions {
-            if let Instruction::Phi { incoming, .. } = inst {
-                for (op, from) in incoming {
-                    if let Operand::Value(v) = op
-                        && loop_defs.contains(&v.0)
-                    {
-                        if *from != header_label {
-                            return false;
-                        }
-                        if *v == sum_next {
-                            sum_exit = true;
-                        } else if *v != iv_next {
-                            return false;
-                        }
-                    }
-                }
-            } else if inst.used_values().iter().any(|v| loop_defs.contains(v)) {
-                return false;
-            }
-        }
-        if block
-            .terminator
-            .used_values()
-            .iter()
-            .any(|v| loop_defs.contains(&v))
-        {
-            return false;
-        }
-    }
-    if !sum_exit {
+    // Only the accumulator and induction values may escape the loop.
+    if !loop_values_are_confined(
+        func,
+        lp,
+        pre,
+        guard,
+        header_label,
+        sum_next,
+        iv_next,
+        &loop_defs,
+    ) {
         return false;
     }
     let Some(next_id) = func.sound_next_value_id().checked_add(1) else {
@@ -447,6 +353,132 @@ fn try_fold_guarded_invariant_sum(
     }
     func.blocks[pre].terminator = Terminator::Branch(exit_label);
     true
+}
+
+fn guarded_nonzero_bound(
+    func: &IrFunction,
+    cfg: &CfgAnalysis,
+    pre: usize,
+    pre_label: BlockId,
+    exit_label: BlockId,
+) -> Option<(usize, Value)> {
+    if cfg.preds.row(pre).len() != 1 {
+        return None;
+    }
+    let guard = cfg.preds.row(pre)[0] as usize;
+    if !matches!(func.blocks[guard].terminator, Terminator::CondBranch { .. }) {
+        return None;
+    }
+    let Terminator::CondBranch {
+        cond: Operand::Value(guard_cond),
+        true_label: guard_true,
+        false_label: guard_false,
+    } = func.blocks[guard].terminator
+    else {
+        return None;
+    };
+    // The accepted predicates are true exactly for a nonzero bound; the
+    // zero path must bypass the trapping contribution in the preheader.
+    if guard_true != pre_label || guard_false != exit_label {
+        return None;
+    }
+    let guard_cmp = func.blocks[guard]
+        .instructions
+        .iter()
+        .find(|inst| inst.dest() == Some(guard_cond));
+    let Some(Instruction::Cmp {
+        op: guard_op,
+        lhs,
+        rhs,
+        ty: guard_ty,
+        ..
+    }) = guard_cmp
+    else {
+        return None;
+    };
+    let guard_defs: FxHashMap<u32, &Instruction> = func.blocks[guard]
+        .instructions
+        .iter()
+        .filter_map(|inst| inst.dest().map(|dest| (dest.0, inst)))
+        .collect();
+    let resolve_guard_operand = |mut operand: Operand| {
+        for _ in 0..16 {
+            let Operand::Value(v) = operand else { break };
+            let Some(Instruction::Copy { src, .. }) = guard_defs.get(&v.0) else {
+                break;
+            };
+            operand = *src;
+        }
+        operand
+    };
+    let lhs = resolve_guard_operand(*lhs);
+    let rhs = resolve_guard_operand(*rhs);
+    let zero = |operand: Operand| matches!(operand, Operand::Const(c) if c.to_i64() == Some(0));
+    let bound_operand = match guard_op {
+        IrCmpOp::Ne if zero(lhs) => rhs,
+        IrCmpOp::Ne if zero(rhs) => lhs,
+        IrCmpOp::Ult
+            if zero(lhs)
+                && matches!(
+                    guard_ty,
+                    IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64
+                ) =>
+        {
+            rhs
+        }
+        _ => return None,
+    };
+    let Operand::Value(bound) = bound_operand else {
+        return None;
+    };
+    Some((guard, bound))
+}
+
+fn loop_values_are_confined(
+    func: &IrFunction,
+    lp: &NaturalLoop,
+    pre: usize,
+    guard: usize,
+    header_label: BlockId,
+    sum_next: Value,
+    iv_next: Value,
+    loop_defs: &FxHashSet<u32>,
+) -> bool {
+    let mut sum_exit = false;
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if lp.body.contains(&bi) || bi == pre || bi == guard {
+            continue;
+        }
+        for inst in &block.instructions {
+            if let Instruction::Phi { incoming, .. } = inst {
+                for (op, from) in incoming {
+                    if let Operand::Value(v) = op
+                        && loop_defs.contains(&v.0)
+                    {
+                        if *from != header_label {
+                            return false;
+                        }
+                        if *v == sum_next {
+                            sum_exit = true;
+                        } else if *v != iv_next {
+                            return false;
+                        }
+                    }
+                }
+            } else if inst.used_values().iter().any(|v| loop_defs.contains(v)) {
+                return false;
+            }
+        }
+        if block
+            .terminator
+            .used_values()
+            .iter()
+            .any(|v| loop_defs.contains(&v))
+        {
+            return false;
+        }
+    }
+    sum_exit
 }
 
 fn int_bits(ty: IrType) -> Option<u32> {
