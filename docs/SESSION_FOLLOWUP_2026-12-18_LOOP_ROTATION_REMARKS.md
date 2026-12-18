@@ -34,8 +34,9 @@ Cost/behavior: one thread-local boolean read per candidate pass (existing debug 
 
 ## Validation and limits
 
-- `git diff --check`: pending at authoring; run before landing.
-- Focused Rust tests could not run in this environment: `cargo` is not installed (`bash: cargo: command not found`). This is an environment blocker, not a passing test claim.
+- `git diff --check`: passed before snapshot.
+- `scripts/ci_local.sh --fast`: attempted; stopped at the build gate because both `rustc` and `cargo` are absent. Earlier gates passed (conflict markers, archived-bulk checks, rootfs policy, script imports, swap reuse, volatile-destructuring, generated-header sync); `ci-workflow-shell` also could not run because PyYAML is unavailable. This is not a green CI claim.
+- Focused Rust tests could not run for the same missing Rust toolchain; no compiler/test pass is claimed.
 - Hardware PMU/performance claims are intentionally absent. This diagnostics-only change has no intended generated-code impact; verify assembly/output parity when the Rust toolchain is available.
 
 ## Follow-up backlog (priority order)
