@@ -261,10 +261,20 @@ for shape in plain small reg; do
 done
 # The three are left alone for three reasons, and each is the one meant.
 trace "$work/plain.c"
-if [[ -z $traced ]]; then
-  ok "plain: never a candidate (no trial rotation)"
+if says 'not rotated: no guarded LICM, memory-promotion, or loop-carried-forwarding opportunity'; then
+  ok "plain: debug trace explains the absence of a guarded-motion opportunity"
 else
-  bad "plain: the pass tried a loop nothing can leave"
+  bad "plain: missing no-opportunity explanation: ${traced##*$'\\n'}"
+fi
+quiet_log=$work/plain.quiet.log
+if env -u CCC_DEBUG_LOOP_ROTATE "$CCC" -O2 -S "$work/plain.c" -o /dev/null 2>"$quiet_log"; then
+  if grep -qF '[ROT]' "$quiet_log"; then
+    bad "plain: rotation diagnostics leaked with CCC_DEBUG_LOOP_ROTATE unset"
+  else
+    ok "plain: rotation diagnostics remain silent by default"
+  fi
+else
+  bad "plain: compiler failed while checking default diagnostic silence"
 fi
 trace "$work/small.c"
 if says 'does not pay: 1 load left the loop, worth 1 of a trip of'; then

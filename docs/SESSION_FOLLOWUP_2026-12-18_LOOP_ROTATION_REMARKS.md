@@ -34,10 +34,13 @@ Red-team performance correction: initially moving legality analysis before the c
 
 ## Validation and limits
 
-- `git diff --check`: passed before snapshot.
-- `scripts/ci_local.sh --fast`: attempted; stopped at the build gate because both `rustc` and `cargo` are absent. Earlier gates passed (conflict markers, archived-bulk checks, rootfs policy, script imports, swap reuse, volatile-destructuring, generated-header sync); `ci-workflow-shell` also could not run because PyYAML is unavailable. This is not a green CI claim.
-- Focused Rust tests could not run for the same missing Rust toolchain; no compiler/test pass is claimed.
-- Hardware PMU/performance claims are intentionally absent. This diagnostics-only change has no intended generated-code impact; verify assembly/output parity when the Rust toolchain is available.
+- Tooling was recovered from the repository's hash-verified `harness-cache-9` release cache (Rust 1.99.1, GCC 16.2.0, Clang 23.1.7, GDB 18.1, binutils 2.47). The provisioned 8 GiB swap file was confirmed active in `/proc/swaps`.
+- `scripts/build_lccc_fast.sh`: passed; fastbuild profile, `-O1`, one build job under the memory policy, no compiler warnings in the build output.
+- Focused `cargo test --profile fastbuild --lib passes::loop_rotate::tests -- --nocapture`: passed, 37/37 tests.
+- `tests/regression/check_loop_rotate_profit.sh`: initially failed because its former “no trace” expectation contradicted the intentional new actionable diagnostic. Updated that regression to assert the specific no-opportunity explanation; rerun passed, including comparisons proving generated assembly is unchanged for the rotation-off/default plain-loop controls.
+- `git diff --check`: passed.
+- The prior full `ci_local.sh --fast` attempt remains a historical failure due to missing tools at that time; it was not rerun, per targeted-validation-only instruction. No assertion that all CI gates pass. GitHub CI status is to be checked after pushing.
+- Hardware PMU/performance claims are intentionally absent. This is a diagnostics-only change; the targeted codegen regression exercises output parity, not runtime speedups. GDB/objtool/pahole are not relevant to the changed Rust-level diagnostic path; no binary-layout or kernel-object claim is made.
 
 ## Follow-up backlog (priority order)
 
