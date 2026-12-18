@@ -78,7 +78,8 @@ pub(crate) fn run_function(
     if !pass_enabled() {
         return 0;
     }
-    let triangular = crate::passes::triangular_reduce::run(func, target);
+    let debug = debug_enabled();
+    let triangular = crate::passes::triangular_reduce::run(func, target, debug);
     triangular + recognize_idioms(func, symbol_facts, capabilities, target)
 }
 

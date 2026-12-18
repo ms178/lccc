@@ -15,6 +15,7 @@ static int8_t values8[N];
 static int16_t values16[N];
 static int32_t values32[N];
 static int64_t values64[N];
+static volatile int triangular_latch_ticks;
 
 #if defined(__GNUC__)
 #define NOINLINE __attribute__((noinline))
@@ -27,6 +28,19 @@ reverse_prefix_sum(const int *array, int n)
 {
   int sum = 0;
   for (int k = 1; k <= n; ++k) {
+    int anchor = k - 1;
+    for (int i = 0; i < k; ++i)
+      sum += array[anchor - i];
+  }
+  return sum;
+}
+
+/* A volatile side effect in the outer latch must prevent nest deletion. */
+NOINLINE static int
+reverse_prefix_sum_with_latch_effect(const int *array, int n)
+{
+  int sum = 0;
+  for (int k = 1; k <= n; ++k, ++triangular_latch_ticks) {
     int anchor = k - 1;
     for (int i = 0; i < k; ++i)
       sum += array[anchor - i];
@@ -94,6 +108,10 @@ main(void)
     }
     if ((long long)reverse_prefix_sum(values, n) != expected)
       return n + 1;
+    triangular_latch_ticks = 0;
+    if ((long long)reverse_prefix_sum_with_latch_effect(values, n) != expected
+        || triangular_latch_ticks != n)
+      return 2 * N + n + 1;
     if (reverse_sum_and_count(values, n) != plain_sum + n)
       return N + n + 1;
   }
@@ -102,6 +120,10 @@ main(void)
   if (reverse_prefix_sum(values, -1) != 0
       || reverse_prefix_sum(values, INT_MIN) != 0)
     return 100;
+  triangular_latch_ticks = 0;
+  if (reverse_prefix_sum_with_latch_effect(values, -1) != 0
+      || triangular_latch_ticks != 0)
+    return 105;
   for (int count = -N; count <= N; ++count) {
     int expected = 0;
     for (int i = 0; i < count; ++i)

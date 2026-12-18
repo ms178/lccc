@@ -43,15 +43,9 @@ struct Candidate {
     bound: Value,
 }
 
-fn debug_enabled() -> bool {
-    static DEBUG: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("CCC_DEBUG_TRIANGULAR_REDUCE").is_some());
-    *DEBUG
-}
-
 macro_rules! reject_nest {
-    () => {{
-        if debug_enabled() {
+    ($debug:expr) => {{
+        if $debug {
             lccc::cli::stderr_line(format_args!(
                 "[TRI-REDUCE] rejected candidate at line {}",
                 line!()
@@ -62,7 +56,7 @@ macro_rules! reject_nest {
 }
 
 /// Rewrite one qualifying nest, if present.
-pub(crate) fn run(func: &mut IrFunction, target: crate::backend::Target) -> usize {
+pub(crate) fn run(func: &mut IrFunction, target: crate::backend::Target, debug: bool) -> usize {
     // The x86-64 implementation uses an I64 prefix and U32 modular result,
     // both native scalar types. Do not reassociate an explicitly wrapping
     // signed program: its defined per-operation wrap is not encoded in BinOp,
@@ -75,7 +69,7 @@ pub(crate) fn run(func: &mut IrFunction, target: crate::backend::Target) -> usiz
         || func.params[1].ty != IrType::I32
         || func.blocks.len() < 5
     {
-        if debug_enabled() {
+        if debug {
             lccc::cli::stderr_line(format_args!(
                 "[TRI-REDUCE] skip {} target={target:?} wrap={} ret={:?} params={} blocks={}",
                 func.name,
@@ -106,14 +100,14 @@ pub(crate) fn run(func: &mut IrFunction, target: crate::backend::Target) -> usiz
             if inner.body.len() != 2 || !inner.is_subloop_of(outer) {
                 continue;
             }
-            if debug_enabled() {
+            if debug {
                 lccc::cli::stderr_line(format_args!(
                     "[TRI-REDUCE] test {} outer={} inner={}",
                     func.name, outer.header, inner.header
                 ));
             }
-            let Some(candidate) = match_nest(func, &cfg, outer, inner) else {
-                if debug_enabled() {
+            let Some(candidate) = match_nest(func, &cfg, outer, inner, debug) else {
+                if debug {
                     lccc::cli::stderr_line(format_args!(
                         "[TRI-REDUCE] no match {} outer={} inner={}",
                         func.name, outer.header, inner.header
@@ -122,7 +116,7 @@ pub(crate) fn run(func: &mut IrFunction, target: crate::backend::Target) -> usiz
                 continue;
             };
             if rewrite(func, candidate) {
-                if debug_enabled() {
+                if debug {
                     lccc::cli::stderr_line(format_args!(
                         "[TRI-REDUCE] collapsed {} outer={} inner={}",
                         func.name, outer.header, inner.header
@@ -140,6 +134,7 @@ fn match_nest(
     cfg: &CfgAnalysis,
     outer: &NaturalLoop,
     inner: &NaturalLoop,
+    debug: bool,
 ) -> Option<Candidate> {
     let labels = crate::ir::analysis::build_label_map(func);
     let outer_header = outer.header;
@@ -147,13 +142,13 @@ fn match_nest(
     let outer_latch = outer.single_latch(&cfg.preds)?;
     let inner_body = inner.single_latch(&cfg.preds)?;
     if inner_body == inner_header || !inner.body.contains(&inner_body) {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let preheader = outer.find_preheader(&cfg.preds)?;
     if outer.body.contains(&preheader)
         || branch_target(&func.blocks[preheader].terminator)? != func.blocks[outer_header].label
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     // The outer test's true arm enters a one-block setup which initializes the
@@ -175,7 +170,7 @@ fn match_nest(
         || inner.header == outer_header
         || !inner.body.contains(&inner_header)
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     // Exact control-flow shape; this excludes extra exits, side entries,
@@ -184,7 +179,7 @@ fn match_nest(
         || branch_target(&func.blocks[inner_body].terminator)? != func.blocks[inner_header].label
         || branch_target(&func.blocks[outer_latch].terminator)? != func.blocks[outer_header].label
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let (inner_cond, inner_body_label, inner_exit_label) =
         match &func.blocks[inner_header].terminator {
@@ -199,7 +194,7 @@ fn match_nest(
         || inner_exit_label != func.blocks[outer_latch].label
         || exit == body
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     let expected_outer: FxHashSet<usize> =
@@ -208,7 +203,7 @@ fn match_nest(
             .collect();
     let expected_inner: FxHashSet<usize> = [inner_header, inner_body].into_iter().collect();
     if outer.body != expected_outer || inner.body != expected_inner {
-        reject_nest!();
+        reject_nest!(debug);
     }
     if !row_is(&cfg.succs, outer_header, &[body, exit])
         || !row_is(&cfg.succs, body, &[inner_header])
@@ -223,7 +218,7 @@ fn match_nest(
         || !row_is(&cfg.preds, outer_latch, &[inner_header])
         || !row_is(&cfg.preds, exit, &[outer_header])
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     let array = param_ref(func, 0, IrType::Ptr)?;
@@ -233,11 +228,11 @@ fn match_nest(
     let outer_block = &func.blocks[outer_header];
     let inner_block = &func.blocks[inner_header];
     if outer_block.instructions.len() != 3 || inner_block.instructions.len() != 3 {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let (outer_index, outer_bound) = compare_operands(outer_block, outer_cond, IrCmpOp::Sle)?;
     if outer_bound != bound {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let (outer_phi_a, outer_phi_b) = two_i32_phis(outer_block)?;
     let outer_sum = if outer_phi_a == outer_index {
@@ -245,11 +240,11 @@ fn match_nest(
     } else if outer_phi_b == outer_index {
         outer_phi_a
     } else {
-        reject_nest!();
+        reject_nest!(debug);
     };
     let (inner_index, inner_bound) = compare_operands(inner_block, inner_cond, IrCmpOp::Slt)?;
     if inner_bound != outer_index {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let (inner_phi_a, inner_phi_b) = two_i32_phis(inner_block)?;
     let inner_sum = if inner_phi_a == inner_index {
@@ -257,7 +252,7 @@ fn match_nest(
     } else if inner_phi_b == inner_index {
         inner_phi_a
     } else {
-        reject_nest!();
+        reject_nest!(debug);
     };
 
     let pre_label = func.blocks[preheader].label;
@@ -275,16 +270,22 @@ fn match_nest(
         || !is_phi_const_from(&outer_index_incoming, pre_label, 1)
         || !is_phi_const_from(&outer_sum_incoming, pre_label, 0)
     {
-        reject_nest!();
+        reject_nest!(debug);
+    }
+    // The latch is removed by the rewrite, so it must contain only the
+    // induction update: a call, volatile access, or any other instruction
+    // would be an observable effect that cannot be discarded.
+    if func.blocks[outer_latch].instructions.len() != 1 {
+        reject_nest!(debug);
     }
     let outer_next = add_one_def(func, outer_latch, outer_index)?;
     if phi_value_from(&outer_index_incoming, outer_latch_label)? != outer_next {
-        reject_nest!();
+        reject_nest!(debug);
     }
     if !func.blocks[exit].instructions.is_empty()
         || !matches!(&func.blocks[exit].terminator, Terminator::Return(Some(Operand::Value(v))) if *v == outer_sum)
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     // Inner i starts at zero; the inner accumulator starts from the current
@@ -297,7 +298,7 @@ fn match_nest(
         || phi_value_from(&inner_sum_incoming, body_block_label)? != outer_sum
         || phi_value_from(&outer_sum_incoming, outer_latch_label)? != inner_sum
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     // The setup computes anchor = k - 1.  The body reads exactly
@@ -306,11 +307,11 @@ fn match_nest(
     let anchor = sub_one_def(func, body, outer_index)?;
     if func.blocks[body].instructions.len() != 1 || func.blocks[inner_body].instructions.len() != 7
     {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let inner_next = add_one_def(func, inner_body, inner_index)?;
     if phi_value_from(&inner_index_incoming, inner_body_label)? != inner_next {
-        reject_nest!();
+        reject_nest!(debug);
     }
     let load = func.blocks[inner_body]
         .instructions
@@ -369,13 +370,36 @@ fn match_nest(
     }
     let sum_next = accumulator_add(func, inner_body, inner_sum, load_value)?;
     if phi_value_from(&inner_sum_incoming, inner_body_label)? != sum_next {
-        reject_nest!();
+        reject_nest!(debug);
     }
 
     // A removed loop label or SSA value must not be observable elsewhere (in
     // particular through computed goto or an out-of-loop use of an induction
-    // value).  The sole allowed use at the exit is the return checked above.
+    // value). The sole allowed use at the exit is the return checked above.
     let removed = [inner_header, inner_body, outer_latch];
+    if !no_escaping_references(func, outer, exit, &removed) {
+        reject_nest!(debug);
+    }
+
+    Some(Candidate {
+        preheader,
+        outer_header,
+        body,
+        inner_header,
+        inner_body,
+        outer_latch,
+        exit,
+        array,
+        bound,
+    })
+}
+
+fn no_escaping_references(
+    func: &IrFunction,
+    outer: &NaturalLoop,
+    exit: usize,
+    removed: &[usize],
+) -> bool {
     let removed_labels: FxHashSet<BlockId> = removed
         .iter()
         .map(|&block| func.blocks[block].label)
@@ -385,7 +409,7 @@ fn match_nest(
         .iter()
         .any(|label| removed_labels.contains(label))
     {
-        reject_nest!();
+        return false;
     }
     for (block_index, block) in func.blocks.iter().enumerate() {
         if outer.body.contains(&block_index) || block_index == exit {
@@ -394,14 +418,14 @@ fn match_nest(
         for inst in &block.instructions {
             match inst {
                 Instruction::LabelAddr { label, .. } if removed_labels.contains(label) => {
-                    reject_nest!();
+                    return false;
                 }
                 Instruction::InlineAsm { goto_labels, .. }
                     if goto_labels
                         .iter()
                         .any(|(_, label)| removed_labels.contains(label)) =>
                 {
-                    reject_nest!();
+                    return false;
                 }
                 _ => {}
             }
@@ -411,7 +435,7 @@ fn match_nest(
             bad_target |= removed_labels.contains(&label);
         });
         if bad_target {
-            reject_nest!();
+            return false;
         }
     }
     let old_values: FxHashSet<u32> = outer
@@ -435,21 +459,10 @@ fn match_nest(
             .iter()
             .any(|value| old_values.contains(value))
         {
-            reject_nest!();
+            return false;
         }
     }
-
-    Some(Candidate {
-        preheader,
-        outer_header,
-        body,
-        inner_header,
-        inner_body,
-        outer_latch,
-        exit,
-        array,
-        bound,
-    })
+    true
 }
 
 fn rewrite(func: &mut IrFunction, candidate: Candidate) -> bool {
