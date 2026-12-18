@@ -1,0 +1,4154 @@
+{
+  "adler32": {
+    "_builds": [
+      {
+        "arm": "lccc",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_adler32.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.lccc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.lccc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/adler32.lccc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_adler32.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.lccc-alt.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {
+          "CCC_NO_LOOP_ROTATE": "1"
+        },
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.lccc-alt.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/adler32.lccc-alt",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-c",
+          "/home/user/lccc/tests/bench/k_adler32.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.gcc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.gcc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/adler32.gcc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "clang",
+          "-c",
+          "/home/user/lccc/tests/bench/k_adler32.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.clang.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_adler32.clang.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/adler32.clang",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ],
+    "_hash_clang": "b4016b8b4e2b5405",
+    "_hash_gcc": "37941ff6991e60d0",
+    "_hash_lccc": "fe6d3313ccc424bd",
+    "_hash_lccc-alt": "fe6d3313ccc424bd",
+    "_samples": [
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.006683995,
+        "stdout_sha256": "45e051cab7d51955508b5da899fc1e1106f4d99c038232cb498ca91a9ba2e6ed"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.006697859,
+        "stdout_sha256": "5569f11d08d7147be85ad9362c1e1d9fc83bb1a3b14610083918a87e1adcc38f"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.005668005,
+        "stdout_sha256": "1ca2bbe5667b4586bd23dd87ca2beb05c8006e7cfea9c3ea5b2788c3bd3aff57"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.003908351,
+        "stdout_sha256": "30c0835eda403e5fb11696eebfb7bafb4f306f02bc990db6621e7d7e5b0ce70c"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.004045511,
+        "stdout_sha256": "729e9b64b8ad9f266e519a051efb291a805e3bf3398f624e7296f5f385510211"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.005715821,
+        "stdout_sha256": "fb9aa424820ac69c69735a915b2723e15c39f364ffb7ec46f49155dbf2af0539"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.006649402,
+        "stdout_sha256": "ea795619da727b1b840d465c817607dd655eb0c79e4f087206b4d5c3a2cc17e9"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.006812692,
+        "stdout_sha256": "b99bbcb0f849dd66ae0279d630f54ee9df3f4f5b58355ba0ae40064fb8988740"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.006582379,
+        "stdout_sha256": "202466f07b72380e8c9d03218506a9850da98a6918e601c280245639e2980d90"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.005613257,
+        "stdout_sha256": "fa57d22d75a252db651008c2f51f2b3ae19b2479f95b9479a0fa028c0eecefcd"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.004018196,
+        "stdout_sha256": "fb36c3d12cfc64a449847d7c66c4f8f7e65b6d612c638949f97bddd4978091f0"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.006621766,
+        "stdout_sha256": "15bb75c6b33130226743ac8f7babf3ca14823b76e5158c4936775ce9da448e8d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.006697036,
+        "stdout_sha256": "8c54958b0dee5151ad6b56ebe45dadd61052d64021ac7265a04e994ba70b6208"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.004047033,
+        "stdout_sha256": "a48a6760f1112e6b7dd3b09d173e280886fad80eb9369da45b2f95caf115d7a9"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.005589947,
+        "stdout_sha256": "7737d8f20d857c70d6e35618997b50387258d84aac09fff1b57183c4c22eacf8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.006693075,
+        "stdout_sha256": "2b24bf201ed02b4d48674c151b3074513a695f4c5e6b0f6d6337b4cf8a13df34"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.006040954,
+        "stdout_sha256": "28495e8c5478a854ba7b73b5d5885ea2b5a79dee19de1f1910c9e837338b07ee"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.004348785,
+        "stdout_sha256": "ce5ca257e9b93a1f10ba5b412efd3a893e962c11c884b8ce86d5ee4eea807128"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.006776189,
+        "stdout_sha256": "081bbb255d5335938c69b5a4a114afcdb74ca0ed154eb670685ca5cc90a752b8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.006628195,
+        "stdout_sha256": "632033c7fc2749b45104c19af7d017440de97bdfbd50276b6ff2a8abeb1cfe34"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.006692862,
+        "stdout_sha256": "f49e38ff152deac5722672aebd4d1169261a1db8d82286c5777fd2b6adf3801b"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.006800014,
+        "stdout_sha256": "5bd7336dd3573008a5bc87844d6350feca2db13eb07e06a191f515aa3c11a890"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.003980402,
+        "stdout_sha256": "2a53259f5696a21dea008ba3dec9618ececa1ec8162ec273960c18f8f1f16d5d"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.005784042,
+        "stdout_sha256": "f2e49f268ebaacbc21c21006940343c9a67f8a4b33488ccc260f31bf7328121b"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.003954533,
+        "stdout_sha256": "4159a89749eae997d4b38020697a0bb51c558ea778d40240389b377c72359711"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.006764802,
+        "stdout_sha256": "fb44a36911354d75a7689ed300331d46b4c408a12637ab55b50829620faa96af"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.006723626,
+        "stdout_sha256": "8e368e98da3c54b0b6374692d158c0b87e3067d43b33bf5b840708c8c02b2f7d"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.005692872,
+        "stdout_sha256": "5f587a070ec58aab963a4f705d39efcb09bf9c7e5e0070cff617cddcca836b97"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.005619377,
+        "stdout_sha256": "274ec776e45614afd8f3dcec52e2ed76d1d60712fa5f44cc4f7ac6f008d32019"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.006595844,
+        "stdout_sha256": "40aea3652fe569bf032a56a8878a6549613fdca3024a7addb16325f6c8d7df5f"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.006724971,
+        "stdout_sha256": "aff123406c2f84beaf1f1c166c94150123d74334ca61e0439b92d220d0b0fa5d"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.003966872,
+        "stdout_sha256": "a117d8fa1e74dfee56c4ff1dbd156a6ba853a3c8b7b9306c5dd346ebb56f9efb"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.006677188,
+        "stdout_sha256": "90a2ca2618cad71d1802d719f0d59b702c5e1787ec8b2874fa61fc5408e068cd"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.006680459,
+        "stdout_sha256": "cf54f6be09efed4712e12738529a6f0b1fe8e082112893b59f058364b0b176dc"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.00566643,
+        "stdout_sha256": "e99c5bc16b395853cd72a6124d942d8bf2d9ac8523c6ec7af6712f176654feee"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.003961654,
+        "stdout_sha256": "61172b8d8ba5616ddb1d35f79d6097d3417ca4a737d781c76f85ea51c0200493"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.003933228,
+        "stdout_sha256": "d9d3c3447fe4a8ab22d9056649411e9dadbd88178a0dc85f668a1681d0bba671"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.005609237,
+        "stdout_sha256": "7d8452b95df0af3d6b14fd706cfe2b612e35551e96342fc497b4c1924ac10634"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.00661891,
+        "stdout_sha256": "626243e28dca57420ceb2d04e21f58f5393163b536558a12638f65669210640d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.006623344,
+        "stdout_sha256": "f774e21568477f50aec7bc3cf5a581b0bef96d945a5e93561b92ea907944a5ce"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.006576092,
+        "stdout_sha256": "fabdfafabfcca2f859fe75cc620a82c80314f1f11b59fc605ba2573f7b012b88"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.005623316,
+        "stdout_sha256": "ab8eca9f6a121e4a86e16b15c775a7fce66e93698228ebc11d4aa8b6159cc3fd"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.003902403,
+        "stdout_sha256": "9d940a8676ea65d81b5a10b4fa8d86d7e53f09f093a1a21071e342f54d83d366"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.006570446,
+        "stdout_sha256": "586504460e3304ba06a377524d56c961bfa2a96b5b7a3e450bed72a7da854826"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.006656951,
+        "stdout_sha256": "d777d28a0fbbcb0b1a02a1caea569bbf8a127ff363d06bd68cad751532da6034"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.003939223,
+        "stdout_sha256": "c19b9883dead440b9a186bfaff285bbe771f5e5ce493fa3b0718e140407906b0"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.005604861,
+        "stdout_sha256": "541d56d78164f346426a90f2d622d10e655b810f911c80accbcab4e715979e34"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.006583516,
+        "stdout_sha256": "8eab274c80fe272152cd1a5966378ce80c32bf310d9fd22fa075fe3674839932"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.005626915,
+        "stdout_sha256": "0240d77b40783a1282baa48352d0a57af5502f3a0736719de095684aebf6b5d4"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.003910074,
+        "stdout_sha256": "48305fdfb461603c367f64125d1985091c27109747f71345a2e33614e0e405d5"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.006591331,
+        "stdout_sha256": "e1c664fc458cfbea613d611a425a0ad3f82435acdadbce6293d5f5759f8c0a40"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.006695141,
+        "stdout_sha256": "17442f4a8e92f7d6b004d3cceb909d0136356136650e9ae416c3b95726fb15e4"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.006664152,
+        "stdout_sha256": "8280b3b6a3faed6e77d8e58f40240a5d59f0c4e44e82d7733b1068b8d17c11b5"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.006669619,
+        "stdout_sha256": "de4e7a7d751e749a22e33a309babc60fc8e9bd6aa73a8ccaa68f41b158c98c01"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.003877174,
+        "stdout_sha256": "e47a66b97334bdf275297f5e359b721241a3178c9e70236b9f6f6c31f0bc7ff1"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.005747942,
+        "stdout_sha256": "850e41493f04ec4d039d9dcf11d98082ea0c70de1c73b60b9e6bcd677f5ed291"
+      },
+      {
+        "arm": "clang",
+        "checksum": "1442703678000",
+        "order": 0,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.003977412,
+        "stdout_sha256": "c6cd9e6924b1b582277f9a8b26b2c8f85504e42e1fe1cfaf98a48197e93d7090"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "1442703678000",
+        "order": 1,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.006594407,
+        "stdout_sha256": "f134dff1843cd6d57c82dd3d1f03e3a478a6a88876b2fb26f07106344cb37f21"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "1442703678000",
+        "order": 2,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.006699835,
+        "stdout_sha256": "a7d1549f8a24dc8b9d85ac508b731fffbc62778762f1ba810046e3b249944bbc"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "1442703678000",
+        "order": 3,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.005573161,
+        "stdout_sha256": "43d78af649e6e959e6f6fe35170d71fdcde6e8bdd39deb9be8c2566d8d7afee9"
+      }
+    ],
+    "clang": 0.003877174,
+    "gcc": 0.005573161,
+    "lccc": 0.006570446,
+    "lccc-alt": 0.006576092
+  },
+  "matchlen": {
+    "_builds": [
+      {
+        "arm": "lccc",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_matchlen.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.lccc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.lccc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/matchlen.lccc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_matchlen.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.lccc-alt.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {
+          "CCC_NO_LOOP_ROTATE": "1"
+        },
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.lccc-alt.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/matchlen.lccc-alt",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-c",
+          "/home/user/lccc/tests/bench/k_matchlen.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.gcc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.gcc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/matchlen.gcc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "clang",
+          "-c",
+          "/home/user/lccc/tests/bench/k_matchlen.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.clang.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_matchlen.clang.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/matchlen.clang",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ],
+    "_hash_clang": "a24ed95b112f64dc",
+    "_hash_gcc": "73b2ef37fc468e0d",
+    "_hash_lccc": "8b4e848b8f6971f3",
+    "_hash_lccc-alt": "8b4e848b8f6971f3",
+    "_samples": [
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.218474673,
+        "stdout_sha256": "f4aef5790d124593834b0633478da59d2c1cbc93ee8a92039593499ba6a1576b"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.228140319,
+        "stdout_sha256": "7269bd408e1ffe42fc685f8a8817c08c2e0ca340166102a2a0690a2de2852523"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.271797533,
+        "stdout_sha256": "88503969a8c0f3ca6e1f3f7dd926a7122542f37070660e6da9141b84d708a782"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.319157255,
+        "stdout_sha256": "37e850cc29431844046480875bc717d2a0112f04c77159ac20b6f3278936e2c0"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.310913455,
+        "stdout_sha256": "ee82d5b21cc45982a98ae0b06e89c0a116fdbdb671bd74bc57598fb0ebcd90da"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.263514544,
+        "stdout_sha256": "3afb2cce6a291ede299d1adeb50363995801fe488807d7eac21325299a16025c"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.214115278,
+        "stdout_sha256": "069f1138affe5962635e9429f4d2968c6bd54b0f773fa3613cc6780c5b32194d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.212288002,
+        "stdout_sha256": "74a0d72e6b62a48847b0bdf09f629aaed209f765d2d58425d44e0ba47e5e33a8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.211894341,
+        "stdout_sha256": "60ee30af648923b676e7b327e6d37c471f66434684f5de390596293dce7f5eb4"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.258036978,
+        "stdout_sha256": "04ce9de0c284d7aa0b7e07be97e394feeddd16825bab089b102f3a97be94046d"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.31031799,
+        "stdout_sha256": "5ad2bd0e0775815fd62175cb2ecf4e1f27a55f679f2d8306332a78a4635c3a9c"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.209165762,
+        "stdout_sha256": "6372c02c3748c9bb2d377b4c1646c0c0d68fbbacea2eecbe5f41eb44ce193fc8"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.208962265,
+        "stdout_sha256": "a235295b0b5d45c1c57b2b3b3c3c739850a2852988ff495aa5f55b8e0f319cb4"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.309489624,
+        "stdout_sha256": "975297af48dda7b0ea79d78801f7b3e4e3fc68c12f97b16639b6d7e42b4304da"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.257867454,
+        "stdout_sha256": "a8c4cf4e38aec0083a05de62fe8b2ce590676ce41e239f6970f2d0b16432d921"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.210852727,
+        "stdout_sha256": "2728655fb7b3a7835b3e4e15089ba4a22ac3c20792517275c7b10c25d9fd8c56"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.258527775,
+        "stdout_sha256": "c152d40d2e242f9f6b23ca378aa1a3e459b8d7854c45ed518d31b1524368d9a5"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.307129298,
+        "stdout_sha256": "c59e0b8484135551bdff44e83b57c0874a20e6f3b3983ce360c4d992f064467d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.210913101,
+        "stdout_sha256": "e550bc8694950a78534b614a046beaae63737900960862198a8f8bae8396a46f"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.212881929,
+        "stdout_sha256": "86231968a249ff939f73c25cd66b0ffb70bd9b048d0c494e90088444a712074e"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.211175738,
+        "stdout_sha256": "510d7e83e955568fd9962fc0c213bae6767d68420b5a7fca408e9e1e6d8923c1"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.21135013,
+        "stdout_sha256": "02d55741f0a02b751fb084ed2d552698ca304966cfe6252854111dc992ad068a"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.310459749,
+        "stdout_sha256": "cbe5fae0aa0b5f57e54291fc0bd81a8a0c8dab7738fd59ff32d5f79bd0c12538"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.258834758,
+        "stdout_sha256": "3c0e00c342c10c3fa09474fa770fb825d8d4bb8b4acbe9400c1986916debee05"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.310040794,
+        "stdout_sha256": "84e9d6ba567df1ec7fc2b698f74832902c6e9ede1ffd6bf2d4e55db49d73a98d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.211439219,
+        "stdout_sha256": "d2ee72f0665164a99fdb55c5cbc5f8d213e94ad90cabdc874b5417833bbb690f"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.212148934,
+        "stdout_sha256": "95e13f08bd54b4fd80ad9f89ba433c4ca4af8938123994c6b658f5dd4275ffdc"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.257083541,
+        "stdout_sha256": "cc1a0a72d2ca6448866cd535bea363c6e296021a6de22f4fc343b02ae166e7db"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.257902036,
+        "stdout_sha256": "4a00a9c270325869d03c9749cc1ebac95fd460c6d7d4e463967b6d89b4c7c48f"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.210955797,
+        "stdout_sha256": "9efcd5d293d3a57b902ae481eb179b116701d237425e59d1a393320f0cdc4891"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.210793097,
+        "stdout_sha256": "bdb1071f97d847017ecc27f3fee69031d6a275cb7decc2b9fbad068186a50de0"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.309678463,
+        "stdout_sha256": "5805d33b1793f3b7b946fbf8bec760d4a6e4e54d489cc7bf8c1573004885b87a"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.211207052,
+        "stdout_sha256": "7bc8d63cd4ae42bb99b4db285bbf2250b03eeab83b10221209416bb5e6713a6b"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.211356399,
+        "stdout_sha256": "7e8b74ecb318dd1845a837ce39ceaf19166541eb789f52ae7ca9b49c2dab08f3"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.257465074,
+        "stdout_sha256": "b3d60cc54516facef1b2567a9a6e965e0435b769cb43147612c91baf5f4811eb"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.309619355,
+        "stdout_sha256": "19232080b9c116c95d6ead58f01c1b6181fce396cf2b06bc3f55b39f673eff20"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.308432953,
+        "stdout_sha256": "bcea327a24e84f3b19c9fb36afc5b1593320941f2bf8451d48e7a7828ed98be5"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.257165121,
+        "stdout_sha256": "20c897227123461a7c22e127f1ffc76f905df78cfe4d23ae1215d7a97f636d28"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.209999589,
+        "stdout_sha256": "e64d19d86569b588ae49f1755d399cc87d4756235659ab29f0a1f08b2cdf9434"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.213410085,
+        "stdout_sha256": "e199ed6ac769d3772e1bffb6eb400c5cb72311b63218ef40272286fb814b7535"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.211391517,
+        "stdout_sha256": "cb688dc08de03e4b2972e6476be7989ffc5fd7568eb8e710d2be0c4cae147644"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.257122364,
+        "stdout_sha256": "f75ad0b46e9c9b0734de56a1be01d7484f588906f830cc57d897dd3127578eaa"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.309866088,
+        "stdout_sha256": "6d425a2f52839ef2694a607996886a48892c8a930dab3bcfc38336c8919648be"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.212125519,
+        "stdout_sha256": "e83fccc6219db707ae57828ed71c2e4021e75d1aba9df93e2f8ece602c62504a"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.209628333,
+        "stdout_sha256": "9f16b94057bc5cf8466c6cfbacb19be98b69320619852fcab1e386fcfca8580a"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.309457521,
+        "stdout_sha256": "805dd2b23e0d55be731abec87b70bd6d94161b7fd7c069c2b872df455aa044d9"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.257597793,
+        "stdout_sha256": "f1573f5cd5d62dc438ca8de521a0b7b59d76fe61b4bed57f9ec12df41721bea3"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.210360149,
+        "stdout_sha256": "ad91f281b24d941d877e199962fa969004d540a931c3a4acc07218917d97dcc4"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.257248657,
+        "stdout_sha256": "55fdf7c6b94d4c68ad4f901d003f827098c971318a9bc2884f4e7fa12fb8d05b"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.308383967,
+        "stdout_sha256": "765be9b08a09e19ebbaa2ec6ebf0b68983a5e03f4714df6dd82998f990fb8e25"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.21064358,
+        "stdout_sha256": "e2ba322bb2f5088696a48db57b159c9fc061856fb69b3d2aab6044c897704581"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.210997344,
+        "stdout_sha256": "cf90862178f5cf1009c375db00ac26ed85ac48ed54166f2aa05920d73b6cedf5"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.208719943,
+        "stdout_sha256": "6b3114ed4a2d2fe47adc787145687fdad9eebbc93e4a12249f669ed1ad881688"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.209261369,
+        "stdout_sha256": "9dd4d50dc610d56a826437cf83834be8c5d8a91787b649d357aeea6a73b91db9"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.309441144,
+        "stdout_sha256": "cbf0fd66335b473fcb703f3a03a32a5749e5c798a6ecadbca83a1b38242435ff"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.257739843,
+        "stdout_sha256": "ef0342cc9d775c39975d9f794d4256d2299f81662680013b94fe1209fccc7102"
+      },
+      {
+        "arm": "clang",
+        "checksum": "611200000",
+        "order": 0,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.309297005,
+        "stdout_sha256": "bb7c2c0b11786cdf352e20b01031ec2fe5f36640c0f62f2c9494d9b46add2007"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "611200000",
+        "order": 1,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.211495989,
+        "stdout_sha256": "d75e82f4337e8bdcb6ab2c2858536941402140c109a62e3c1c53ec1dc929956a"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "611200000",
+        "order": 2,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.211080731,
+        "stdout_sha256": "d9f1087cad5131e9c18f0f9ce22b07a027a77364a80d606c75074b946becfacf"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "611200000",
+        "order": 3,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.257396464,
+        "stdout_sha256": "b633355c39b47cd4a32bc873f9cab488560eb1b6a09411d89fe27e4bf8b51b03"
+      }
+    ],
+    "clang": 0.307129298,
+    "gcc": 0.257083541,
+    "lccc": 0.208962265,
+    "lccc-alt": 0.208719943
+  },
+  "memchr": {
+    "_builds": [
+      {
+        "arm": "lccc",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_memchr.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.lccc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.lccc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/memchr.lccc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_memchr.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.lccc-alt.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {
+          "CCC_NO_LOOP_ROTATE": "1"
+        },
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.lccc-alt.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/memchr.lccc-alt",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-c",
+          "/home/user/lccc/tests/bench/k_memchr.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.gcc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.gcc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/memchr.gcc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "clang",
+          "-c",
+          "/home/user/lccc/tests/bench/k_memchr.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.clang.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_memchr.clang.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/memchr.clang",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ],
+    "_hash_clang": "84f75777edfbd89e",
+    "_hash_gcc": "fce327e9f4f100c3",
+    "_hash_lccc": "d74b80d05db63ff1",
+    "_hash_lccc-alt": "d74b80d05db63ff1",
+    "_samples": [
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000426016,
+        "stdout_sha256": "ab75aa7165136cccf2b4bb37051bac06270cead958449752dbbfec760a9f95d7"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000334427,
+        "stdout_sha256": "c3e9e342eb35a0a402a785ebe4f870e8a49623f750c25f36d8c86c006550b3b5"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000606452,
+        "stdout_sha256": "f4178ed18e826a37bd25478b4169e3224b158fd24bb8b871944528ae244455cb"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000400668,
+        "stdout_sha256": "8813e2056d52932943310f9fd55cbceaea68d4f3c86d913f413c4161fce03a85"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.00041306,
+        "stdout_sha256": "2553909e8c18846e689b802bfdce16e5027402d7f5ef7dccac2c6b613dafd817"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.0006191,
+        "stdout_sha256": "9c7676c17553eb2ca4c96c9d1a8188653cf685ae439d3156e387fb27d831deb9"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.000343909,
+        "stdout_sha256": "0cc577d5dad1d9723a4e17d60eacd87e67cdd4704497b1f6c7cc61ac9327addb"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.000784068,
+        "stdout_sha256": "988b5be419cd75ef9bf062314a2b98aaa1221446be8b05e66cc0b51fca3f7930"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.000409891,
+        "stdout_sha256": "f63487d34069086d745bb102291ab6eee3dba3a7268be3082c295a855459cd9e"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.000744034,
+        "stdout_sha256": "fa4faf1d5d267375f54ce39f2fe5c9d10b29fa8b64d1a3c6a0da84a2ed682016"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.000373946,
+        "stdout_sha256": "4781a2888eabe579e7b72c101f29620e73c872982aa29650022a7054160885e8"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.00030355,
+        "stdout_sha256": "f377f26bcf81c492834e236b9f0877999846ce1f557944003df5273f639d4f39"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000443035,
+        "stdout_sha256": "baa5b46fc40002385bb855be029513a24d01c2cb867138361f88398d3743a214"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000384958,
+        "stdout_sha256": "27c0008bfc5d95df025165b16250e681f749375165c2a8a7b61813e5d616bec8"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000763147,
+        "stdout_sha256": "ea975ef66c04dccc67fead77c6c90ce6ba062f0011e534c96abac05730c7ce25"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000288052,
+        "stdout_sha256": "dae60b902274ea80605badb59b60e9aff3864f7f5d96b49240176f5b48261f98"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.000620596,
+        "stdout_sha256": "03bb68c1616c945668cadd349ade9834e4bee9198dfbc54fbc4f8dd01c5451f4"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.001391322,
+        "stdout_sha256": "794893a6ac3b2547d5e2533d389e7112f7c82c2b35fc18bece1268ce43ebefc0"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.000518858,
+        "stdout_sha256": "4dba47ea38fdcb342a41e0ce60a7c6d10cc95866fde395041d34d23dfbb5a184"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.000787171,
+        "stdout_sha256": "b41636646a6db2d32350383ea161558d9d8e8586340a907ef3797955279714f8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.000261642,
+        "stdout_sha256": "112ce75bcf81b79e8102d1499db04c8fecf6ef6287a410d3d75598fba44833a8"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.000351355,
+        "stdout_sha256": "90ec5c546d762c3b6ce9f44a11472e3670f81f09d6d786c05e9b26d16f529d5a"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.000694699,
+        "stdout_sha256": "385821c83174c06cf5e783d7d7264471a0921113c7e5d55d4c1326caedc883b2"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.000685697,
+        "stdout_sha256": "33bff784c1df0207d48fea8c5f00b11886c5b65cbc051b475de8a3a30e1fb222"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000410266,
+        "stdout_sha256": "2116bc1e33d84e2881ffb905bee8a772bbafa0da312c65c6d599acd8074d9087"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000267909,
+        "stdout_sha256": "2f871472efb9314f92b6dbb68205636aac1e4a073836d6d5f71c01af014a07b0"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000806428,
+        "stdout_sha256": "d7e2724f1de247eb09050cfe509be7507383ce6166225fa8dbed34ec15d893c2"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000582948,
+        "stdout_sha256": "d41c02f1dcd6238c560ddc3cb5051c970ca729b3c06ba92cae7007d623a94b73"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.001125543,
+        "stdout_sha256": "d015d51de95f91bde7d2238b58011e3bb350b9247f32a83feb004598224b0d27"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.000383582,
+        "stdout_sha256": "fbdd154f39821905dfc47c87d96709720247a051766ebbdf151216dc54cffd61"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.000367088,
+        "stdout_sha256": "d994ba2f5b03c5da9baa6079cfa21e74af7243fe08ec1a16f0def49292cedfd2"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.000351013,
+        "stdout_sha256": "30e003cd775872516c99ca4f327cef28f01a384054214f162097de5243613302"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.000809636,
+        "stdout_sha256": "5aeb2e81f4ba26857dab79e9d33ca5ba87adb36e6126cccf1ad8616555907bb5"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.000302219,
+        "stdout_sha256": "f59c3727fa72c998cac1b705d30a5a55085622fc62c5c89e56f3af263fbae084"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.000627915,
+        "stdout_sha256": "4bc6cdd9ff38124acd23a3bd3656452377093a902d6092a00b94880f74eeae07"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.001039298,
+        "stdout_sha256": "e89dff6a951bfcdf09a1c21c3fa277064b5c3c74bf5b8ad2ce0ea1de6b227516"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.000357373,
+        "stdout_sha256": "50f4f132fb385f06f52c4444fcfac091f62ded5176e0c58eda4fb234912aaca9"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.001794565,
+        "stdout_sha256": "ecaf758401a5842c7693f00f2961c7602be4054a9a7609f7b14d40cb28a9504c"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.000273255,
+        "stdout_sha256": "225068961008c87bdcb65e64784d1e48d032cc9669a351bdd73ad0f04dd041c8"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.000276203,
+        "stdout_sha256": "fdb00826c20eb7151b2626615b2dd471d82c143394a545bc0554685d2fcdad4e"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.000317498,
+        "stdout_sha256": "8f0a054a10ae3461fc11c897e0f8b168fb5b60544589da1f37e7542395aada46"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.000678185,
+        "stdout_sha256": "fb2420de453fe1102f46781a4327920e998d5afc20f440e9f7361faaf3152d95"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.000548206,
+        "stdout_sha256": "944f47680c3f0c979c22a91606ea58c298f64c4f2e9b849ea79747d2c671632e"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.000700338,
+        "stdout_sha256": "e2249ca3290f1b8e43637500b7448eeb759b6138f1f4379966d8f7dcac806141"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.000284679,
+        "stdout_sha256": "a906b6d2b67d979dab3732e200ce6bae2ba8aa61d7ef8958654df73b54e78106"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.000400602,
+        "stdout_sha256": "b8f321c0661d45bacbce87bcc26bf5768aecf12593d666208bfea60495241f36"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.000616902,
+        "stdout_sha256": "c33a97ea7d7eed278d4cb796293a9c5ff77b7dfc12ba2330955cbff39c30aa32"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.000848351,
+        "stdout_sha256": "2a1a9ab1fb0621efcb0ca2f71bf095cd696ddef315fc7aa684b64f1816ef2707"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.000661779,
+        "stdout_sha256": "329754acebf39f633fdc66780afb725b50d87de21c8aa95aae3d773c1e0bf72b"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.001202216,
+        "stdout_sha256": "98701f9cf7b8564d76dc40620c5e26b9a0c56a0162914271e6004ade268c7881"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.000373616,
+        "stdout_sha256": "e99216c3048558ae6881b10556cf168cf3c7cd9fa02bf1b542519b1fb18e44e3"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.000549189,
+        "stdout_sha256": "5706941f18f1a792ea45cb24fcaadc5f8b563af39c1d672785745e5b5459c187"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.0008418,
+        "stdout_sha256": "ca969db0c11d56db987ed0f8ad43a8f2a3cdd1bb6d8027655900319a1dd60d38"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.000554192,
+        "stdout_sha256": "0e63c25553bb6d46092c9c891b144f7f106386512d26fcda15f5349ae0624aaa"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.000524704,
+        "stdout_sha256": "08b4800bfe85a976a710a3a4e66b7cb0cce68a0036a58d38fa85aea483ff08b2"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.00097011,
+        "stdout_sha256": "a2219a10623d3ac17396ec02129a456c6092380d0f3fc573fcd28a2850c3cc4d"
+      },
+      {
+        "arm": "clang",
+        "checksum": "24525000",
+        "order": 0,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.000581234,
+        "stdout_sha256": "5edae93379c5217565b02f53e0be55f542e94e252e3b4bf96ec040f3cea26c10"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "24525000",
+        "order": 1,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.000322604,
+        "stdout_sha256": "b997a9468ccc1f5c6a31ccca0e3fc7d9e178cdea76e2702539f176d9e5198e17"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "24525000",
+        "order": 2,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.000616962,
+        "stdout_sha256": "d01ed5770d9ddc5c444cb1c3e348802b0c50964c272ebf6053dd98fee83db608"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "24525000",
+        "order": 3,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.000591955,
+        "stdout_sha256": "cac2ecf679755a3272b2d3e60fdec270550a90f7581d7ecd47ef47311351d302"
+      }
+    ],
+    "clang": 0.000351013,
+    "gcc": 0.000582948,
+    "lccc": 0.000267909,
+    "lccc-alt": 0.000261642
+  },
+  "namechars": {
+    "_builds": [
+      {
+        "arm": "lccc",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_namechars.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.lccc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.lccc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/namechars.lccc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_namechars.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.lccc-alt.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {
+          "CCC_NO_LOOP_ROTATE": "1"
+        },
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.lccc-alt.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/namechars.lccc-alt",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-c",
+          "/home/user/lccc/tests/bench/k_namechars.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.gcc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.gcc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/namechars.gcc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "clang",
+          "-c",
+          "/home/user/lccc/tests/bench/k_namechars.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.clang.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_namechars.clang.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/namechars.clang",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ],
+    "_hash_clang": "acd56d516a836fe4",
+    "_hash_gcc": "088482ea43a98b5e",
+    "_hash_lccc": "622252bd073ef3c3",
+    "_hash_lccc-alt": "622252bd073ef3c3",
+    "_samples": [
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000696309,
+        "stdout_sha256": "d80b09ddc182f14f79b044c67397b7404ead2db367f7d77974ec19211f1eca9f"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000741285,
+        "stdout_sha256": "32a343fdbcd1f2721c69cbdc5ab03ccb211e2d96e6c22361cc136824c1935860"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.002588399,
+        "stdout_sha256": "19b3b186f5688db3ef6a9924b1f03d1ee630cab419cbd11a9206fdfbb7a514a5"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.006550344,
+        "stdout_sha256": "d7f1f835f0951ce53d27a23d83afccc5873831ae0069e6df7e3c226b1c9895bd"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.007060493,
+        "stdout_sha256": "bb37cc93afc7aba9b4e5f4fd848b8fb98d4d8473f24bd0a589eee0198fd82af0"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.002714413,
+        "stdout_sha256": "6ee5d3d200900f59f98cf9bf16aa3941ef5c78cbd3827ad7169b7ddb7371b816"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.000778836,
+        "stdout_sha256": "115ee6c125dcd27cd77dc06b68ef73771f097abaea1616ce9959b2d3e2974368"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.000738569,
+        "stdout_sha256": "fbb5388bea877e0d569a80fc69c7acd0b81b2027f6fde911b4cd8ab8639ae9ed"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.000713957,
+        "stdout_sha256": "76129980be60a357c460d73b87e4bec0721796b4c2ddc6c69f19908f215edee5"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.002714178,
+        "stdout_sha256": "2f338a247000dfc7a7edae3ac6db86f1f0fd4fc6f9c26716cf8ea18a85194bbf"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.008241511,
+        "stdout_sha256": "8e3c8f93c744c0a5a472bff069276885de270f5ce250e6c6523694fde74d4864"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.002150558,
+        "stdout_sha256": "94674e188535e90e319da698087d9abdea4f892e80f4ac820913319e52d71bc2"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000712361,
+        "stdout_sha256": "5490b69e693f8853d877847c827e059524653909e201c0877c2ea9f2d134b813"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.006290089,
+        "stdout_sha256": "2fb360e029514d7e7b1be8c525b603eda63d5de4c1131ef4836c8250ac7e9d2a"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.002650528,
+        "stdout_sha256": "6082658bd3c25bcb7fc4e4770e21c2b7d896c8386127e50a6b94e515854baaa9"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000728722,
+        "stdout_sha256": "3ae25aeacf05d227d9f752953f5b264bbfe6117e21544aee6fefb7e504a25cd4"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.002592053,
+        "stdout_sha256": "8dea2d715d684873963d49dd57e5381489cd86c80200216c2b9670e7c29a2189"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.006647701,
+        "stdout_sha256": "80e797d3f332e426ddf1940734fede29ea56cb8e6ea154936cdb3c50ad16acde"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.000859164,
+        "stdout_sha256": "9c753aefd547a0c8eb0132143560fcb1a54f9b42030139d0d321901a0c58ed2d"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.000756335,
+        "stdout_sha256": "b017180b00e857ed287e6a55be83ece380861702c556bd27f92d641832f96e78"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.000783954,
+        "stdout_sha256": "3f3535e050bc0fe2c57e94a313ac6e37acad17d880d708cd218c05019c0b7694"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.00068938,
+        "stdout_sha256": "67eeb6ce6853be24173fd9c01ae79978476bf1bb5bd51e110cf6cfbbf8cff675"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.006495305,
+        "stdout_sha256": "53d6451ef8cc40059ca0aaa5ed862c5966d2cef9518f9c9439755eb8aaf122d7"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.003413037,
+        "stdout_sha256": "e1edbcfabecd24047f60381ee6563aea38f0dd11fe42ff42b2753fe7dc9ca631"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.006431474,
+        "stdout_sha256": "1e7597ef3975054d539ab48c985ed302deadb07c8fce40c77527dac43d09ca42"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000772777,
+        "stdout_sha256": "2a8ebc0b71512a8364180456f7e0e0bf4ff57a8ab5ce447598519b897e0a3dfe"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000735716,
+        "stdout_sha256": "c612d6213ecfc0452ad808af420330c2db9701453e3610241f7a912e592fd7f8"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.00267831,
+        "stdout_sha256": "aebb827c9203b1dca11326c17fe575b4e0f2b55f707d24cd1b64dd09445a957a"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.002589846,
+        "stdout_sha256": "8a6060d7ee8eab2f7cff67398dc0acec27e961c6446ac7a7a1a1022bf3e44099"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.000918876,
+        "stdout_sha256": "5d0b73e87924d3328bb1f23a3af59db4ba10b2d5d9c141c4018182824882451c"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.001322288,
+        "stdout_sha256": "b886293fd20981877dfe9ef315a19ac7f85025cf394ca1adf83450580dccf919"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.007851708,
+        "stdout_sha256": "5b57e54ddeb3c27a2e0b0396ee50720da94f011758188907768a5bc4427d686d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.000701218,
+        "stdout_sha256": "f42fd83b4425d69f3445b2a4744fb41fda60280ba6cfaafdeb7c30d61851645d"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.002347308,
+        "stdout_sha256": "87a946df73175318444d4905d382dfe61013d2027bfe2c3f132ea47ad0cff92f"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.002604707,
+        "stdout_sha256": "2455535933e1f4c86ef39bd464b25861a7749a3c1a782507bf2cac62db506014"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.006505502,
+        "stdout_sha256": "807e48124fab72c4ca61cb951a29b6992c6791ebaab73ff7bec31c7d21f65b1e"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.00648644,
+        "stdout_sha256": "34129a3105f66a3b1d662766ffd7fb2eb57546d94e75e33e3b0072eef13b4859"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.003060597,
+        "stdout_sha256": "65d670b984a1dca2895765264dabbeb80e4a6363f80944a351badc5668649d59"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.000754866,
+        "stdout_sha256": "3c45a08fba1634a3f962bdfdcee69d217630754865a2fb4fe48d72d834aa3225"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.00151776,
+        "stdout_sha256": "6d56e8daa92a5903d1651dc0df8088f4eb9a1633471f775d3e41c092adb16b62"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.000903792,
+        "stdout_sha256": "4da42cd7052f536f4cc0739373d522a9bd8cc3e3c3df05096e9ec1566b045c9c"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.002586764,
+        "stdout_sha256": "e6bb8e3ed505aa38914180ea1a80fa8233810bb1d44c988acaf02d831cfbeedb"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.006353477,
+        "stdout_sha256": "e61ab58d305c1ca9634e3d693cc3ba2ea92c820560a27eeadff7232aa3f0e431"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.001726531,
+        "stdout_sha256": "848b0f59161e1ac7d5a2e4510d7d70440cc73072fdb6ad92c0a2e54d87023ce4"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.000719898,
+        "stdout_sha256": "b1c9e709bc9fd6428904bdd7fc185f1b62b8b4b0da5ba876ef8f141afa06fa90"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.006190404,
+        "stdout_sha256": "85b13a601b1069858aa036fa5378c49d365a7837d6352e5d44bcec4d2d284762"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.002646368,
+        "stdout_sha256": "c6dbabea11566726fcf65f4dd5207bf61eb72a7963c99c86c6b99598a46730aa"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.001548306,
+        "stdout_sha256": "f3ee820281b5bc38249827bbd4c477654e5715871a0bd323c7be619f2ccf4339"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.002712426,
+        "stdout_sha256": "e0ae75b6065f875e8cb9d0cc49685a3fa9f1d2ad8687ba4b3ff7ebb7642b20ba"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.006768253,
+        "stdout_sha256": "ffd652afa601c55ad3b2bccbd3cdb9713ce4014d746d633a2c24a151197b12ec"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.002136255,
+        "stdout_sha256": "b8911198f657c8fd8f12294aaec20c89cc39e15ebcec760f8dc85c6af47cd8a5"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.001756945,
+        "stdout_sha256": "6107632df914db9c5aadd17a0b1fce8a9759f05c50c1da2c9fb445d2a72119be"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.000689029,
+        "stdout_sha256": "aed606a4b00bc17276b90c2e539d0c379c243d042319753f7a86f7c5a5e2a096"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.000696438,
+        "stdout_sha256": "cd37eeb59d2ec76264274a3c5b3b70df36aadad5c651a3c9e3c6267bf905f08a"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.00657261,
+        "stdout_sha256": "d89785a9f569764f9c65120d971bdbe652ad89dbaf8f11b08e3adadf5eddddac"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.002773085,
+        "stdout_sha256": "f0cadc3e64aaed741d7360b4beda2e4c59a892b07c5c966b1490712b119bcc73"
+      },
+      {
+        "arm": "clang",
+        "checksum": "7773000",
+        "order": 0,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.006427492,
+        "stdout_sha256": "757305f0a58837b2026fd7c6a649888396c8c60a34f0adb7fa38ed9708d4d169"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "7773000",
+        "order": 1,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.000726551,
+        "stdout_sha256": "8ae86ff798f406a40773009b803015143fb7b0ab378912937b7467e54f208af5"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "7773000",
+        "order": 2,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.001027472,
+        "stdout_sha256": "3b60443e370149135d7ca0ac7dac5350c3160cb2c2bb28897a541ff908b40ab7"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "7773000",
+        "order": 3,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.002762749,
+        "stdout_sha256": "4c321b8d04eb1b441ac465607b49688f12a33d157f4db2a897ce398dbd08308f"
+      }
+    ],
+    "clang": 0.006190404,
+    "gcc": 0.002586764,
+    "lccc": 0.00068938,
+    "lccc-alt": 0.000689029
+  },
+  "strlen_scan": {
+    "_builds": [
+      {
+        "arm": "lccc",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_strlen_scan.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.lccc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.lccc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/strlen_scan.lccc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_strlen_scan.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.lccc-alt.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {
+          "CCC_NO_LOOP_ROTATE": "1"
+        },
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.lccc-alt.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/strlen_scan.lccc-alt",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-c",
+          "/home/user/lccc/tests/bench/k_strlen_scan.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.gcc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.gcc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/strlen_scan.gcc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "clang",
+          "-c",
+          "/home/user/lccc/tests/bench/k_strlen_scan.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.clang.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_strlen_scan.clang.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/strlen_scan.clang",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ],
+    "_hash_clang": "2660c1b2aed7325b",
+    "_hash_gcc": "c449100f5a383483",
+    "_hash_lccc": "db435146c11d2301",
+    "_hash_lccc-alt": "db435146c11d2301",
+    "_samples": [
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.179710207,
+        "stdout_sha256": "3078bb338fb994470fd538b789c5c4e8d5fdb4027724b546a6c883ee66d67a64"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.182121046,
+        "stdout_sha256": "217ef6ff70d66c4633ade0c061a89b674535bee85ed68130711a25476f94c32f"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.176739083,
+        "stdout_sha256": "d18c3c88977b5b5c51258d9dff1fad2e9b967949fef781a3a67aa6af537f4fd4"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.000179715,
+        "stdout_sha256": "a4ca7a0b0c416c61303de954a0b467e5709a55f23ff104f6e0cc99e7f1e375a6"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.000304565,
+        "stdout_sha256": "514dc39bf5a13e0c4d8c170542c74ac07a76badc368b3c40efe71890e68e86ae"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.177781487,
+        "stdout_sha256": "dc72007d0e8c3063485bd9ed183a793aee7e0ce140d0aa2af08654a67051b765"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.182097967,
+        "stdout_sha256": "8b23d59256e5d20b9fdfecf5e78a0f63ebbd9e6f7aad86d440792387d28ef9fc"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.181618743,
+        "stdout_sha256": "8e2b97ab1e227c04260c030ca190a13fc97e5bdef67038657d31d58eda4af513"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.182153183,
+        "stdout_sha256": "938690a2950a0bc99e3366a9a06cb399839faad9910d47c70cff3799a54186ad"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.177300212,
+        "stdout_sha256": "f08f21babb7b495c8b4d34952b26dac9449061f8b31846b0191b98a82ef0a1b1"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.000199751,
+        "stdout_sha256": "89258327e649c76c0179054b25818233184b12a9765ee4adb1e1c757f1edcbba"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.183870926,
+        "stdout_sha256": "81a7f0a309cd14344ee60996518711f5a66feb29b0290b8b17b357b25f3ed5c2"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.1817771,
+        "stdout_sha256": "39e983d38259ae7f03f4e273611fcc9618055da34530dc551f4e7923906b2767"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.000160658,
+        "stdout_sha256": "ff77a8b04dea5ed3a91b1bd55dbd1a89752e17db0fbff011bec337f430b6592b"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.177172943,
+        "stdout_sha256": "ac99cd3f27d7abdfb0e843f9a3ed7caa4d8644fcb32ab0c338e02cef14b6d36e"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.180521813,
+        "stdout_sha256": "23da541aff8d5241408cfdaed08252daac6292b83cf197631f814f47e829bc14"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.178080422,
+        "stdout_sha256": "67de449e44cf687eefe2cdfa256e4e488b93ad80a7e52922878813cebc28d8a0"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.000155233,
+        "stdout_sha256": "b1469dfe4ec6884be1bcedd7450d0880bba3aa01b472b44b6c381113153851a0"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.178716878,
+        "stdout_sha256": "2790dbcec332d8f1b6d60a3224e8e21685923f846a6892c1a0e902f8aa29e0b8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.178667473,
+        "stdout_sha256": "d2d1462519a5888fb70bf6548275f547441ab05cef6005d36dfdb258ce23515a"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.178468109,
+        "stdout_sha256": "d49940530f8f4b6acc69ac055f2acd42c69b83a71e810f2380953d21ad295d93"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.178338727,
+        "stdout_sha256": "f36737f785181819a9a7abdb893200e1c309d2178704c1299766de6cb909d454"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.000250918,
+        "stdout_sha256": "ae1f3c784af0a6c5a7a357e70cabfa74a6537fb41787c0563faaa374b4a4553b"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.175119024,
+        "stdout_sha256": "10b4b65abe1c04070ceefac6a3c04ff9800bfe8ed2fc71c04effd1dd0d53de04"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.000200083,
+        "stdout_sha256": "21657ef6eab1473985e67687be956eb1730336278f8324a92320fbd531475977"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.178763786,
+        "stdout_sha256": "aaec5c4e6f1afc92441bf9ff37f4e3ec15a12b8d2d14d7a8943280f9ed52439b"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.178595135,
+        "stdout_sha256": "9193aeb082d2492e7102437d357364619675bd61b78e3b46cf78ab54a83252a7"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.175245635,
+        "stdout_sha256": "9ac2a2f9e3704ac0f0a6e80d2363004ea08b2a278bf7867517196d66325848a3"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.175310909,
+        "stdout_sha256": "cd24fb196d0aa3e916638b8fdaf021cdbf48c809d3dc4144594cd6b38206c770"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.178548769,
+        "stdout_sha256": "599c20428c777f72939cec50f4299d522573f089654474d0745f07e9044a738d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.178420224,
+        "stdout_sha256": "930118e9174f8bcb16f82370dd4304eefe9cac9044894f646beb94539e3d76c8"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.000183589,
+        "stdout_sha256": "2f937d8c4b937ca1bbe9ab98fdbb1b051edb2b94b5c6ee4da673cb07c421ebe4"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.178744657,
+        "stdout_sha256": "0513e332803b34f94bf51375b81723b7da0627679ea97c3e6a8ff3913ce7aae9"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.179988526,
+        "stdout_sha256": "447bab56aaef2766c55e750e3e82582059bbdb49e536ba8149e660b73d57f5b9"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.175246306,
+        "stdout_sha256": "9221facadc5e8fcddc5e6bf145249f4fb7621541aca747aafb4894caed43875f"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.000297893,
+        "stdout_sha256": "a9504b86a704ee90973c5c3e56912c9e54fa63022fde628ea18afba89c820f91"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.00034065,
+        "stdout_sha256": "c91604037fbbefbafb1838ee2d1b882be3bf9ba42de08c1341f03804c7e4c018"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.175408263,
+        "stdout_sha256": "17b7d61db83bfeb05482e28fc5e6b0a65995d1164d3d6e65a1b7977442d0156e"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.178662251,
+        "stdout_sha256": "59379801e8e02124494d6b1e3d47a96b3d37445c32f82a3b6e5e6bc3f0e99e1e"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.179373753,
+        "stdout_sha256": "5b8889d128ed731ff583db9806c6de54d3112c65d813895fa152dfcc6d50c0ec"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.178629475,
+        "stdout_sha256": "b61fa948f23726a6e95f739c8886b572aab7d18725d7af9c40a22f81554d7c5c"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.175509098,
+        "stdout_sha256": "2ad85e8778f42afa15b7e794031a38965f2092676bff8f11df9afe3fd3ad774a"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.000305115,
+        "stdout_sha256": "0ac3ab1dd5815442121a07f16abfab6d6fbb277debb52eb7d0738efb8e239fa3"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.180789924,
+        "stdout_sha256": "1d3f1d088e2177da9e1887651d19e19532a0f3deea50ae79c7f90c8db1a354c5"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.189327427,
+        "stdout_sha256": "ab16327f18adc268dc7575833b78ec63d875653b58d74a7dd59258fc1f93c074"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.000265275,
+        "stdout_sha256": "e3b5791927aef113eaef83f83fbf8ac82362f35fda330de85fd3fe40ef2cfc31"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.184460433,
+        "stdout_sha256": "cb7dd6e335e005fc523eaf4175731f29dfd578b034db9f354fd9445a3fd65560"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.184854198,
+        "stdout_sha256": "8c38f9fd9c4dde3b517e31cec6b21b3e9d9615555ceb2dd581823f9824f05deb"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.17957684,
+        "stdout_sha256": "67897da59bb7ad9a63d4ed9fca68a2252c9fe6ed1b7592711137f88ece101dcb"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.000306528,
+        "stdout_sha256": "cee554bd3d3276d1031c50969dac870b5f608b614cb588d0b27f511ad4075e28"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.182114458,
+        "stdout_sha256": "e1d9e40a84085bc4dc65a349038de262a7e30b59bf52f0a95920b327fffbe0d8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.182769163,
+        "stdout_sha256": "a4547b9473c9e71d57c089cc24e318e317cbf8fd0956bbed71e22deb9b2069c6"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.180077983,
+        "stdout_sha256": "8087f8a319ed81b0441aba75b43480c8402f776e09f4bfc904c760a30015eb6d"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.180590192,
+        "stdout_sha256": "4a77dc76a32d455026bffab016841fda2e757b83f72e02f99b182cbb4d5da160"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.000149745,
+        "stdout_sha256": "70d90d8348246b77ca8e2114cc85c0defc72e631bfed58c95aa59df2fe8c89e2"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.174895337,
+        "stdout_sha256": "8af9c254f32b2ca2dc2bb9692cd039559fe88ec46d3a9d8c771d74a0b40ef602"
+      },
+      {
+        "arm": "clang",
+        "checksum": "393120000",
+        "order": 0,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.000156582,
+        "stdout_sha256": "3c2c71df0409f1c96d80ee09570fc37cb284a84a5e0ac0b8dee82639c59d7151"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "393120000",
+        "order": 1,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.178035511,
+        "stdout_sha256": "6a9598db8c0778a4a4f4f845dc01768b15adc3bf49498ffe0b3d1df584415cea"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "393120000",
+        "order": 2,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.179452234,
+        "stdout_sha256": "a6cf92a3d9c9bb3e1a6bb286784d4a6fe4ee615ce1340e79cd3d18ec5e531792"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "393120000",
+        "order": 3,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.184810991,
+        "stdout_sha256": "e27d3da73b5d316fcfcd10d7dc4350e205cb066f781b38a67bfab3d797f8c4a1"
+      }
+    ],
+    "clang": 0.000149745,
+    "gcc": 0.174895337,
+    "lccc": 0.178035511,
+    "lccc-alt": 0.178468109
+  },
+  "utf8_validate": {
+    "_builds": [
+      {
+        "arm": "lccc",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_utf8_validate.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.lccc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.lccc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/utf8_validate.lccc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "target/fastbuild/lccc",
+          "-c",
+          "/home/user/lccc/tests/bench/k_utf8_validate.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.lccc-alt.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {
+          "CCC_NO_LOOP_ROTATE": "1"
+        },
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "lccc-alt",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.lccc-alt.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/utf8_validate.lccc-alt",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-c",
+          "/home/user/lccc/tests/bench/k_utf8_validate.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.gcc.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "gcc",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.gcc.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/utf8_validate.gcc",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "clang",
+          "-c",
+          "/home/user/lccc/tests/bench/k_utf8_validate.c",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.clang.o",
+          "-O2",
+          "-march=x86-64-v3"
+        ],
+        "env_overrides": {},
+        "phase": "compile",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      },
+      {
+        "arm": "clang",
+        "command": [
+          "gcc-16",
+          "-no-pie",
+          "/tmp/lccc-bench-w_su46nf/k_utf8_validate.clang.o",
+          "/tmp/lccc-bench-w_su46nf/driver.o",
+          "-o",
+          "/tmp/lccc-bench-w_su46nf/utf8_validate.clang",
+          "-lm"
+        ],
+        "env_overrides": {},
+        "phase": "link",
+        "returncode": 0,
+        "stderr": "",
+        "stdout": ""
+      }
+    ],
+    "_hash_clang": "f623c43d2a563a25",
+    "_hash_gcc": "9c1e3dc08c1501d7",
+    "_hash_lccc": "f623c43d2a563a25",
+    "_hash_lccc-alt": "f623c43d2a563a25",
+    "_samples": [
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.015677179,
+        "stdout_sha256": "f3a4694cab6ade2b6d122e3967bebd859a87466516254e3b9567bb428c68e47a"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.015624584,
+        "stdout_sha256": "f0f2a7b78bad35a789b288f369159a6878f1444cca922d6a012c92a8b475b6f6"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.0165391,
+        "stdout_sha256": "c9ec977e763a98fb4054b13fcd404c6bec033e1c779165632c413ed7ff542440"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 0,
+        "seconds": 0.019059482,
+        "stdout_sha256": "0b0d91951319475534a118723e1af45e8937d801f97e1478bc4e3154fb9f936a"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.019157657,
+        "stdout_sha256": "f85f59e2fd60e1746da2581a555326125959e3a657f738abf675f9cb4f297d1c"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.017088371,
+        "stdout_sha256": "080dab4fe38132b075a8a946b0cf8fc68b92b7b597f50e73a375f4cfbc9d2452"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.015716743,
+        "stdout_sha256": "c7fc3622dd839e5f870689f4d8e2de0c663b54da37fdf2218c61a492fc8f7999"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 1,
+        "seconds": 0.015548861,
+        "stdout_sha256": "3eeecd1101dfeb4c45ece2eaeb62b5659bcb04b84d20bc6176bef1e3cf40bec7"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.016051191,
+        "stdout_sha256": "b69e3f86d8599a8c9a42d695a7cb9da3a894c84cb4da5f47845e6e0a0b6b7e3b"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.016923653,
+        "stdout_sha256": "e59e56ba1efa0294422e90ca3c006553846e704876d5c49c86fcdb529dcc7161"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.019202463,
+        "stdout_sha256": "612b64f198d7a224ca860d42f0a0f503f417405a46f6cd5af1b3ef5e9e0c43fa"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 2,
+        "seconds": 0.015465133,
+        "stdout_sha256": "7722014d168d5e3fa3f6afc9bccfe677f43ee040467e1f94a65269e4286cbabb"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.015596271,
+        "stdout_sha256": "032fefcdc59cffd04a2f618f97f833fe5b9b617fe06a5320f39a2f3677be4c4f"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.019421744,
+        "stdout_sha256": "998be5ec168af19505e4c8ecfecbac6b5bfaa666bed0b143c23a5c96251861dd"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.016636639,
+        "stdout_sha256": "958ac205418f85d6075fc14b5522f95d1f711c7bd680fe12b25fc101cc02bd3c"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 3,
+        "seconds": 0.015501188,
+        "stdout_sha256": "a6de3d333de84eb6c829d27d8ee00ba69653403c69d139459861bc1c19fb0ee0"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.016649234,
+        "stdout_sha256": "29e69f6004f7b0d7c8236a91b334aaf197c7196e7d15c01e80c4fde0c4e45497"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.019157673,
+        "stdout_sha256": "93fa541bd8fe25c8c8b6b5a276402c258fcb9ab42af12516f1c2dbc1434439cb"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.015607777,
+        "stdout_sha256": "175bd104450934c3bedfc237f9a24362b35e625e70c480d870fb7a976f46b188"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 4,
+        "seconds": 0.015798899,
+        "stdout_sha256": "3a90a530facb04a24e8e8810a461ee868830d03bed972705bf2c91cb5e5d8584"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.015821049,
+        "stdout_sha256": "96a107ee4b09eb371165c3d4ec78287b9d97db1f21c38eba8d2c60ef76bc29f8"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.015573705,
+        "stdout_sha256": "fb4b1f4bd97c3cd41b4962ca5f7819040dd0ba1f40dedd34879cd4c1372779f3"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.019117557,
+        "stdout_sha256": "df569138cfdc4c0f40a6634890b89b714cbbd9ab632e45f5bcf103406034c14e"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 5,
+        "seconds": 0.016768991,
+        "stdout_sha256": "6ae52e6b76524984fd9020a755ef3529805bad6ada2c8bc450beccb7290d387e"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.019183022,
+        "stdout_sha256": "0d7ba40a4e557f8f4e86074501211fed1cd986beb6355038662938fbab3ccad3"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.015521249,
+        "stdout_sha256": "18f3fd2034124d443ad05bd8dbba4aa51064491b0294a524d17b601a1965fbb0"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.015633978,
+        "stdout_sha256": "016968de3df8ab87e65774d7e71831da6763976cb792b5c6bd38912a130cd6d1"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 6,
+        "seconds": 0.016679442,
+        "stdout_sha256": "655bffdfdaf830832481c9ee49b61ef3bf1395733ca81cf5ff78daa26922833c"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.016631931,
+        "stdout_sha256": "f8dee48ddd6df6d7f397e2d2640d1c1e753f035d296239854448d97ed2507fe5"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.015730678,
+        "stdout_sha256": "d3c8b274fe83ffc883388490e182e78a82b0b615c1cb2ae010eda6710bf0db25"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.01544525,
+        "stdout_sha256": "cdecc610b62689e581db7da92611e6e86c5d3be4cb3067484900eccd4b15c4b0"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 7,
+        "seconds": 0.019273149,
+        "stdout_sha256": "df7d2721b98bba302a2afe6f3e25abe495c593cb14cbdcd6797df30800aa5ae0"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.015531337,
+        "stdout_sha256": "6cc05f1af5d11edce7929e88e66ef3ae9c6e4d3abdeed1e666c6eb6518ff38d8"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.015511161,
+        "stdout_sha256": "5b6a519248818d5f6fcec5a3898a82b4e517a9d0312519e220f87507ef94a00d"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.016781907,
+        "stdout_sha256": "4cfd0f310ee1cd7cdaf87848d9370e15761516c58fee2e847add3208934d5ec5"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 8,
+        "seconds": 0.019097062,
+        "stdout_sha256": "62855ceb05268c2ab0247f8e319deaa8cab4b69d4691fc5976b0070adf276056"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.019146527,
+        "stdout_sha256": "5a7621b41cd0c4c78668d0202a4f1bca75be6b324476de3986eb9a081d42756a"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.016857844,
+        "stdout_sha256": "d58ac388a255561cc6add0f8f247022c3e14666cd86b087027e64d92cb9c2f20"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.015762998,
+        "stdout_sha256": "e71b3072f0b2a7f4bd99dede4aa41bd9b1212d265901303240e4949f1c18e5ee"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 9,
+        "seconds": 0.015559232,
+        "stdout_sha256": "0dd2d759c257e43685767f01d79990d7a356cf867b4f3bcc32eeec643bd52e3b"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.01560799,
+        "stdout_sha256": "f1849c327abcc2d616407d914cf568d2da9891eaac6a6097bda9e8934e485603"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.016911838,
+        "stdout_sha256": "1cfbe3db6c7d511d7f3e7c18dcfd8512bc7c3c54a1a9110ea66be9a0c9214130"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.019171093,
+        "stdout_sha256": "30c97a9094496a94ae48b50bea5c238070b6b5679ea6ff270def37efef8f9bc7"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 10,
+        "seconds": 0.015703295,
+        "stdout_sha256": "ca3dac7a1d80136332e2a8c70dcfee2d640f6e1a4b9c93854672e2ec9c3eda32"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.016339144,
+        "stdout_sha256": "a647f52f530bb85e71565f1b19a9e03b65fd69b70509514dca05868cc91db479"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.019572362,
+        "stdout_sha256": "bd9811943498b69ce8df376ec32f9b202d0b5ac6f73350488497178a293bcc01"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.016781019,
+        "stdout_sha256": "84caadd728d3686a167b4bb9bf6d33b723d5d64f4563310b2d51a4ff384b67de"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 11,
+        "seconds": 0.015645709,
+        "stdout_sha256": "78e0dea746685bd1e132f6beea332fca7a9c99407192775cd2028fce6fd7c7e2"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.016688721,
+        "stdout_sha256": "be162bd1084ed49431be975b29bcabe0529bea00f963de1101536e7d36ceb341"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.019117317,
+        "stdout_sha256": "e6b976ea0cc01db28dd5bba4e8ea3c2cf22174ab8578d86eab2038b872841a5a"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.016088092,
+        "stdout_sha256": "539f628c02b23e6c207315e4efd78a896afa36572b72cc8acf9f95032cfcded1"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 12,
+        "seconds": 0.015912879,
+        "stdout_sha256": "786d8cc16487d06821e9f8d14049e3c17a012fd9c76ba751da75160dec364ceb"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.015667127,
+        "stdout_sha256": "1cf6689a182ec5a16a1dcd5a357897499460c4116362c5b2418ef5b7d657760c"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.015477,
+        "stdout_sha256": "703397a849367dc524489a01677138103bf968f2f80da4ec55a7701300b86d99"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.019330546,
+        "stdout_sha256": "ebc376f7841de8bc978bdd271e186c4cfd8a2a7390b1d63d6c00470aad290127"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 13,
+        "seconds": 0.016830804,
+        "stdout_sha256": "7c0b1173a705c6db7491b594c9461e7ef16b3e81fb16d03b8d92d2a4f9f3bfb1"
+      },
+      {
+        "arm": "clang",
+        "checksum": "16262337642000",
+        "order": 0,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.019793871,
+        "stdout_sha256": "bc6e3f278e1a7ff7bc6a4fd50d9894c99b642a1920b26cec4cdb01a0e2c6cfff"
+      },
+      {
+        "arm": "lccc",
+        "checksum": "16262337642000",
+        "order": 1,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.016241329,
+        "stdout_sha256": "b44460b453f94fd7c5a7edc37cf377fe73f8e52f2d9b632f38bb29665e3ae561"
+      },
+      {
+        "arm": "lccc-alt",
+        "checksum": "16262337642000",
+        "order": 2,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.015514818,
+        "stdout_sha256": "7b5b35dadaba86d25a751cca08277fae3ee1049dcc2197ce2ec879b89649b1b1"
+      },
+      {
+        "arm": "gcc",
+        "checksum": "16262337642000",
+        "order": 3,
+        "rc": 0,
+        "round": 14,
+        "seconds": 0.016892015,
+        "stdout_sha256": "91e85e9933d101bf8cbf4f7d8920b658002c24014086557329afb9776734b5a8"
+      }
+    ],
+    "clang": 0.019059482,
+    "gcc": 0.0165391,
+    "lccc": 0.01544525,
+    "lccc-alt": 0.015501188
+  }
+}

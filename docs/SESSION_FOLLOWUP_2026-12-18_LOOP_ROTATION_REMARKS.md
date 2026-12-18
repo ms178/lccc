@@ -42,10 +42,10 @@ Red-team performance correction: initially moving legality analysis before the c
 - The prior full `ci_local.sh --fast` attempt remains a historical failure due to missing tools at that time; it was not rerun, per targeted-validation-only instruction. No assertion that all CI gates pass. GitHub CI status is to be checked after pushing.
 - Hardware PMU/performance claims are intentionally absent. This is a diagnostics-only change; the targeted codegen regression exercises output parity, not runtime speedups. GDB/objtool/pahole are not relevant to the changed Rust-level diagnostic path; no binary-layout or kernel-object claim is made.
 
-## Follow-up backlog (priority order)
+## Follow-up backlog and runtime evidence
 
-1. Install/select repository-pinned Rust toolchain and run focused `cargo test` for `passes::loop_rotate`, then the prescribed `ci_local.sh --fast` gate; fix any regressions before snapshotting.
-2. Add a deterministic harness test that compiles a loop with `CCC_DEBUG_LOOP_ROTATE=1`, asserts the Profit-policy structural and no-opportunity reasons, and proves stderr is empty when disabled. Prefer existing regression harness conventions; avoid fragile exact source spans.
-3. Consider a stable machine-readable decision output only after specifying schema/versioning, one-record-per-loop semantics, deterministic identifiers, source-location fallback, suppression behavior, and strict no-op when disabled.
-4. Use representative real code (zlib-ng, gzip, expat) to test the *existing* profitability policy and inspect assembly/runtime separately; diagnostic coverage is not evidence that rotation improves those workloads.
-5. Keep fixed header-size advice out until a target-aware cost/profitability experiment establishes that it is actionable across workloads.
+1. **Runtime remains the objective.** A paired screen on 15 and 31 samples using six representative hot kernels and six candidate-heavy kernels found no reliable broad runtime benefit from switching the whole rotation pass on/off (geomean about 1.00x). Retained raw results, compiler commands, and caveats are in `engineering/evidence/2026-12-18-loop-rotation-runtime/`. This is a VM Xeon screening result, not an i7-14700KF conclusion; PMU `perf` is absent.
+2. Do not relax the profitability filter, rotate memory-dependent headers, or pursue blanket rotation based on these data. The full-off arm changes more than one rotation site, and its observed small per-kernel deltas are not causal evidence. Use a future per-site A/B plus hot-loop-only timing, then PMU counters on Raptor Lake.
+3. The known hot byte-walk opportunity should be tested as a loop unroll/vectorization experiment, not as memory-header rotation; prior controlled evidence in `SESSION_FOLLOWUP_S21_LOOP_ROTATION.md` shows rotation there regressed by 15.9%.
+4. The diagnostic follow-up is complete for the current patch: `tests/regression/check_loop_rotate_profit.sh` checks actionable opt-in reporting and default silence. A stable machine-readable diagnostics protocol remains unjustified without a consumer and does not itself improve runtime.
+5. Source-build, focused unit, formatting, profit regression and full PR CI have now passed on the session branch; continue to keep diagnostics observational and never represent them as a performance optimization.
