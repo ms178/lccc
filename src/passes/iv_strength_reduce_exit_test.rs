@@ -915,6 +915,325 @@ fn apply_exit_test(
     }
 }
 
+/// Everything proved before replacing the scalar trip counter with the
+/// reverse-affine I64 index itself.
+struct ReverseIndexExitPlan {
+    header: usize,
+    continue_on_true: bool,
+    cond: Value,
+    index: Value,
+    doomed: FxHashSet<(usize, usize)>,
+}
+
+/// Match the exact x86 reverse-affine form for which `index >= 0` is the same
+/// top-tested exit condition as `counter < bound`:
+///
+/// * `counter = phi(0, counter + 1)`, tested with signed `< bound`;
+/// * `anchor` is exactly `bound - 1` in I32;
+/// * the address recurrence is `index = phi(sext(anchor), index - 1)` in I64.
+///
+/// For a defined signed execution, a positive bound therefore visits indices
+/// `bound-1` through zero, then reaches -1; a non-positive bound starts below
+/// zero and executes no iterations. `bound == INT_MIN` makes the source
+/// `bound - 1` undefined, and wrap-signed mode is explicitly excluded by the
+/// caller. No trip-count arithmetic or pointer-end construction is needed.
+fn match_reverse_index_exit_test(
+    func: &IrFunction,
+    natural_loop: &NaturalLoop,
+    cfg: &crate::ir::analysis::CfgAnalysis,
+    preheader: usize,
+    back_block: usize,
+    basic_ivs: &[BasicIV],
+    expr: &super::ReverseAffineExpr,
+) -> Result<ReverseIndexExitPlan, &'static str> {
+    if func.pass_policy.wrap_signed_overflow {
+        return Err("signed-wrap mode retains the original counter");
+    }
+    if crate::common::types::target_ptr_size() != 8 {
+        return Err("not an LP64 target");
+    }
+    let header = natural_loop.header;
+    if !loop_shape(func, natural_loop, back_block)? {
+        return Err("not a top-tested reverse-index loop");
+    }
+    if expr.uses.is_empty() {
+        return Err("the reverse index has no address uses");
+    }
+    let iv = basic_ivs
+        .get(expr.iv_index)
+        .ok_or("the reverse-affine IV is missing")?;
+    if iv.ty != IrType::I32 || iv.step != 1 || !matches!(iv.init, Operand::Const(IrConst::I32(0))) {
+        return Err("the reverse-affine counter is not I32 phi(0, +1)");
+    }
+
+    let latch_label = func.blocks[back_block].label;
+    let compare = exit_compare(func, natural_loop, latch_label)?;
+    if compare.ty != IrType::I32 {
+        return Err("the exit compare is not I32");
+    }
+    let (counter, i_next, rel, bound) = find_counter(
+        func,
+        header,
+        latch_label,
+        true,
+        basic_ivs,
+        (compare.op, &compare.lhs, &compare.rhs, compare.ty),
+    )
+    .ok_or("the reverse-affine counter is not tested in the header")?;
+    if counter.phi_dest != iv.phi_dest || rel != IrCmpOp::Slt || counter.step != 1 {
+        return Err("the exit is not the matching signed counter < bound test");
+    }
+    let Operand::Value(bound_value) = bound else {
+        return Err("the reverse-affine bound is not an SSA value");
+    };
+    if !is_loop_invariant(bound_value.0, &natural_loop.body, func) {
+        return Err("the reverse-affine bound is loop-variant");
+    }
+
+    // Do not infer a relation from numerical similarity: require the actual
+    // I32 subtraction feeding the reverse address recurrence to be precisely
+    // `bound - 1`, and prove its definition is available at the preheader.
+    let anchor_def = func
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(bi, block)| {
+            block.instructions.iter().find_map(|inst| match inst {
+                Instruction::BinOp {
+                    dest,
+                    op: IrBinOp::Sub,
+                    lhs: Operand::Value(lhs),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                } if *dest == expr.anchor && *lhs == bound_value => Some(bi),
+                _ => None,
+            })
+        })
+        .ok_or("the reverse-affine anchor is not exactly bound - 1")?;
+    if natural_loop.contains(anchor_def)
+        || !crate::ir::analysis::dominates_idom(&cfg.idom, anchor_def, preheader)
+    {
+        return Err("the reverse-affine anchor is not available before the loop");
+    }
+
+    // Find the new sign-extended I64 recurrence installed by IVSR. Matching
+    // both incoming edges and the exact decrement keeps unrelated I64 phis out
+    // of the exit rewrite.
+    let preheader_label = func.blocks[preheader].label;
+    let index = func.blocks[header]
+        .instructions
+        .iter()
+        .find_map(|inst| {
+            let Instruction::Phi {
+                dest,
+                ty: IrType::I64,
+                incoming,
+            } = inst
+            else {
+                return None;
+            };
+            if incoming.len() != 2 {
+                return None;
+            }
+            let index_phi = *dest;
+            let init = incoming
+                .iter()
+                .find_map(|(value, block)| (*block == preheader_label).then_some(*value));
+            let next = incoming.iter().find_map(|(value, block)| match value {
+                Operand::Value(value) if *block == latch_label => Some(*value),
+                _ => None,
+            });
+            let (Some(Operand::Value(init)), Some(next)) = (init, next) else {
+                return None;
+            };
+            let sign_extends_anchor = func.blocks[preheader].instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Cast {
+                        dest,
+                        src: Operand::Value(anchor),
+                        from_ty: IrType::I32,
+                        to_ty: IrType::I64,
+                    } if *dest == init && *anchor == expr.anchor
+                )
+            });
+            let decrements_by_one = func.blocks[back_block].instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    Instruction::BinOp {
+                        dest: update_dest,
+                        op: IrBinOp::Sub,
+                        lhs: Operand::Value(current),
+                        rhs: Operand::Const(IrConst::I64(1)),
+                        ty: IrType::I64,
+                    } if *update_dest == next && *current == index_phi
+                )
+            });
+            (sign_extends_anchor && decrements_by_one).then_some(index_phi)
+        })
+        .ok_or("the generated reverse-index recurrence is missing")?;
+
+    let phi_idx = func.blocks[header]
+        .instructions
+        .iter()
+        .position(|inst| inst.dest() == Some(counter.phi_dest))
+        .ok_or("the scalar counter phi is missing")?;
+    let inc_idx = func.blocks[back_block]
+        .instructions
+        .iter()
+        .position(|inst| inst.dest() == Some(i_next))
+        .ok_or("the scalar counter increment is missing")?;
+    if !matches!(
+        func.blocks[back_block].instructions.get(inc_idx),
+        Some(Instruction::BinOp {
+            op: IrBinOp::Add,
+            ..
+        })
+    ) {
+        return Err("the scalar counter update is not a direct add");
+    }
+
+    // Keep the old counter only if every remaining read is the header test,
+    // its increment, or address arithmetic already made dead by the reverse
+    // recurrence. In particular, an observed counter result must never be
+    // silently discarded.
+    let (users, in_terminator) = users(func);
+    let loop_blocks: Vec<usize> = natural_loop.body.iter().copied().collect();
+    let dead = dead_loop_instructions(func, &loop_blocks, &users, &in_terminator);
+    let live_users = |value: Value| -> Vec<(usize, usize)> {
+        let mut result: Vec<(usize, usize)> = users
+            .get(&value.0)
+            .map(|uses| {
+                uses.iter()
+                    .copied()
+                    .filter(|use_| !dead.contains(use_))
+                    .collect()
+            })
+            .unwrap_or_default();
+        result.sort_unstable();
+        result
+    };
+    let mut cond_terminator_uses = 0usize;
+    for block in &func.blocks {
+        block.terminator.for_each_used_value(|value| {
+            cond_terminator_uses += usize::from(value == compare.cond.0)
+        });
+    }
+    let mut want_phi = vec![(back_block, inc_idx), (header, compare.cmp_idx)];
+    let mut want_next = vec![(header, phi_idx)];
+    want_phi.sort_unstable();
+    want_next.sort_unstable();
+    if in_terminator.contains(&counter.phi_dest.0)
+        || in_terminator.contains(&i_next.0)
+        || cond_terminator_uses != 1
+        || !live_users(compare.cond).is_empty()
+        || live_users(counter.phi_dest) != want_phi
+        || live_users(i_next) != want_next
+    {
+        return Err("the scalar counter or exit condition has other uses");
+    }
+
+    let doomed = doomed_instructions(
+        func,
+        &dead,
+        [
+            (header, phi_idx),
+            (back_block, inc_idx),
+            (header, compare.cmp_idx),
+        ],
+        [counter.phi_dest.0, i_next.0, compare.cond.0],
+    );
+    Ok(ReverseIndexExitPlan {
+        header,
+        continue_on_true: compare.continue_on_true,
+        cond: compare.cond,
+        index,
+        doomed,
+    })
+}
+
+fn apply_reverse_index_exit_test(func: &mut IrFunction, plan: &ReverseIndexExitPlan) {
+    let mut by_block: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+    for &(bi, ii) in &plan.doomed {
+        by_block.entry(bi).or_default().push(ii);
+    }
+    for (bi, mut idxs) in by_block {
+        idxs.sort_unstable_by(|a, b| b.cmp(a));
+        let block = &mut func.blocks[bi];
+        for ii in idxs {
+            block.remove_inst(ii);
+        }
+    }
+    let block = &mut func.blocks[plan.header];
+    block.instructions.push(Instruction::Cmp {
+        dest: plan.cond,
+        op: if plan.continue_on_true {
+            IrCmpOp::Sge
+        } else {
+            IrCmpOp::Slt
+        },
+        lhs: Operand::Value(plan.index),
+        rhs: Operand::Const(IrConst::I64(0)),
+        ty: IrType::I64,
+    });
+    if !block.source_spans.is_empty() {
+        block.source_spans.push(Span::dummy());
+    }
+    if !block.source_inline_ids.is_empty() {
+        block
+            .source_inline_ids
+            .push(crate::ir::instruction::NO_INLINE_INSTANCE);
+    }
+}
+
+/// Replace the count test by a sign test of the reverse-affine index when the
+/// exact `index = (bound - 1) - counter` relation is proven. This retains the
+/// scaled integer index needed by x86 SIB while retiring the otherwise-unused
+/// scalar trip counter. This narrow form is independent of the AArch64/RISC-V
+/// pointer-end `lftr` gate.
+pub(super) fn replace_reverse_affine_counter_exit_test(
+    func: &mut IrFunction,
+    natural_loop: &NaturalLoop,
+    cfg: &crate::ir::analysis::CfgAnalysis,
+    preheader: usize,
+    back_block: usize,
+    basic_ivs: &[BasicIV],
+    exprs: &[super::ReverseAffineExpr],
+    dbg: bool,
+) -> usize {
+    for expr in exprs {
+        let plan = match match_reverse_index_exit_test(
+            func,
+            natural_loop,
+            cfg,
+            preheader,
+            back_block,
+            basic_ivs,
+            expr,
+        ) {
+            Ok(plan) => plan,
+            Err(why) => {
+                if dbg {
+                    lccc::cli::stderr_line(format_args!(
+                        "[IVSR-LFTR] header={} reverse-index keep: {why}",
+                        natural_loop.header
+                    ));
+                }
+                continue;
+            }
+        };
+        if dbg {
+            lccc::cli::stderr_line(format_args!(
+                "[IVSR-LFTR] header={} reverse-index exit test counter=v{} index=v{}",
+                natural_loop.header, basic_ivs[expr.iv_index].phi_dest.0, plan.index.0
+            ));
+        }
+        apply_reverse_index_exit_test(func, &plan);
+        return 1;
+    }
+    0
+}
+
 /// Replace the counter-based exit test of a loop by a test of a dereferenced
 /// pointer recurrence (see the module docs).  Two shapes: the top-tested
 /// loop the frontend builds (`header: test i; latch: i + s, branch back`,

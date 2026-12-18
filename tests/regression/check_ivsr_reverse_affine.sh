@@ -8,6 +8,24 @@ td=$(mktemp -d)
 trap 'rm -rf "$td"' EXIT
 inc=$("$gcc" -print-file-name=include)
 
+# The regression's `anchor = k - 1; i < k; array[anchor - i]` loop is the
+# measured x86 case for the reverse-index exit-test fusion. Verify the pass
+# actually selects it, in addition to checking the program's output below.
+if [[ $(uname -m) == x86_64 ]]; then
+    if ! env CCC_IVSR_DEBUG=1 "$ccc" -I"$inc" -O2 -S "$source" \
+        -o "$td/reverse-index-fusion.s" 2>"$td/reverse-index-fusion.log"; then
+        cat "$td/reverse-index-fusion.log" >&2
+        echo "reverse affine: failed to inspect the x86-64 IVSR exit-test fusion" >&2
+        exit 1
+    fi
+    if ! grep -Fq 'reverse-index exit test' "$td/reverse-index-fusion.log"; then
+        cat "$td/reverse-index-fusion.log" >&2
+        echo "reverse affine: expected reverse-index exit-test fusion did not fire" >&2
+        exit 1
+    fi
+    echo "reverse affine: x86-64 reverse-index exit-test fusion observed"
+fi
+
 run_case() {
     local name=$1
     shift
