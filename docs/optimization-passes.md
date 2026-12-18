@@ -289,6 +289,20 @@ passes; the backend peepholes are documented per backend
 
   One kind of loop is rotated for its branch and not for what can leave it:
   a loop whose header computes a value that is read outside the header,
+  Once a profitable rotation has put a trapping invariant contribution
+  behind its nonzero-trip guard, `fold_guarded_invariant_sums` in
+  `loop_closed_form.rs` recognizes the narrow one-block unsigned form
+  `sum += invariant; i++` with `i` starting at zero and `i < bound`. It
+  replaces the repeated modular additions with `sum = invariant * bound` in
+  the guarded preheader. The fold requires the guard to branch around that
+  preheader when `bound == 0`, so a zero-trip division remains unevaluated;
+  it refuses other exit tests, types, CFG shapes, live-outs, or side effects.
+  This composes rotation's legality proof with an exact `2^w` arithmetic
+  identity, and removes the scalar loop rather than just hoisting one
+  instruction from it.
+
+  One kind of loop is rotated for its branch and not for what can leave it:
+  a loop whose header computes a value that is read outside the header,
   `while (n--) use(n);` (`rotate_fed_loops`, late, behind every pass that
   matches the shape of a loop). `loop_invert` copies the header into the
   latch after phi elimination and cannot hand the body the latch's copy of

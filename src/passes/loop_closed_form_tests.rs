@@ -650,3 +650,138 @@ fn variable_trip_counts_are_not_guessed() {
     }
     refuses(bound);
 }
+
+fn guarded_runtime_sum_fixture() -> IrFunction {
+    let block = |label, instructions, terminator| BasicBlock {
+        label: BlockId(label),
+        instructions,
+        terminator,
+        source_spans: Vec::new(),
+        source_inline_ids: Vec::new(),
+    };
+    let mut func = IrFunction::new("guarded_sum".to_string(), IrType::U32, vec![], false);
+    func.blocks = vec![
+        block(
+            0,
+            vec![
+                Instruction::GlobalAddr {
+                    dest: Value(0),
+                    name: "bound".into(),
+                },
+                Instruction::Load {
+                    dest: Value(1),
+                    ptr: Value(0),
+                    ty: IrType::U32,
+                    seg_override: Default::default(),
+                    volatile: false,
+                },
+                Instruction::Cmp {
+                    dest: Value(2),
+                    op: IrCmpOp::Ne,
+                    lhs: Operand::Value(Value(1)),
+                    rhs: Operand::Const(IrConst::I64(0)),
+                    ty: IrType::U32,
+                },
+            ],
+            Terminator::CondBranch {
+                cond: Operand::Value(Value(2)),
+                true_label: BlockId(1),
+                false_label: BlockId(3),
+            },
+        ),
+        block(
+            1,
+            vec![Instruction::Copy {
+                dest: Value(3),
+                src: Operand::Const(IrConst::I64(142_857)),
+            }],
+            Terminator::Branch(BlockId(2)),
+        ),
+        block(
+            2,
+            vec![
+                Instruction::Phi {
+                    dest: Value(4),
+                    ty: IrType::U32,
+                    incoming: vec![
+                        (Operand::Const(IrConst::I64(0)), BlockId(1)),
+                        (Operand::Value(Value(6)), BlockId(2)),
+                    ],
+                },
+                Instruction::Phi {
+                    dest: Value(5),
+                    ty: IrType::U32,
+                    incoming: vec![
+                        (Operand::Const(IrConst::I64(0)), BlockId(1)),
+                        (Operand::Value(Value(7)), BlockId(2)),
+                    ],
+                },
+                Instruction::BinOp {
+                    dest: Value(6),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(4)),
+                    rhs: Operand::Value(Value(3)),
+                    ty: IrType::U32,
+                },
+                Instruction::BinOp {
+                    dest: Value(7),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(5)),
+                    rhs: Operand::Const(IrConst::I64(1)),
+                    ty: IrType::U32,
+                },
+                Instruction::Cmp {
+                    dest: Value(8),
+                    op: IrCmpOp::Ult,
+                    lhs: Operand::Value(Value(7)),
+                    rhs: Operand::Value(Value(1)),
+                    ty: IrType::U32,
+                },
+            ],
+            Terminator::CondBranch {
+                cond: Operand::Value(Value(8)),
+                true_label: BlockId(2),
+                false_label: BlockId(3),
+            },
+        ),
+        block(
+            3,
+            vec![Instruction::Phi {
+                dest: Value(9),
+                ty: IrType::U32,
+                incoming: vec![
+                    (Operand::Const(IrConst::I64(0)), BlockId(0)),
+                    (Operand::Value(Value(6)), BlockId(2)),
+                ],
+            }],
+            Terminator::Return(Some(Operand::Value(Value(9)))),
+        ),
+    ];
+    func.next_value_id = 10;
+
+    func
+}
+
+#[test]
+fn guarded_runtime_bound_sum_collapses_after_rotation() {
+    let mut func = guarded_runtime_sum_fixture();
+    assert_eq!(fold_guarded_invariant_sums(&mut func), 1);
+    assert!(matches!(
+        func.blocks[1].terminator,
+        Terminator::Branch(BlockId(3))
+    ));
+    assert!(matches!(
+        func.blocks[1].instructions.last(),
+        Some(Instruction::BinOp {
+            op: IrBinOp::Mul,
+            lhs: Operand::Value(Value(3)),
+            rhs: Operand::Value(Value(1)),
+            ty: IrType::U32,
+            ..
+        })
+    ));
+    assert!(
+        matches!(func.blocks[3].instructions[0], Instruction::Phi { ref incoming, .. }
+        if incoming[1].0 == Operand::Value(Value(10)) && incoming[1].1 == BlockId(1))
+    );
+}

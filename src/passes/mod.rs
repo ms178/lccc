@@ -900,6 +900,17 @@ fn run_gvn_licm_ivsr_shared(
             });
             if done.loops > 0 {
                 verify::verify_after_func_pass(func, "loop_rotate");
+                // Rotation can put a trapping invariant contribution behind
+                // the nonzero-trip guard. Once there, a pure unsigned
+                // accumulator recurrence has an exact dynamic closed form;
+                // collapsing it avoids retaining a scalar add/branch loop.
+                let reduced = loop_closed_form::fold_guarded_invariant_sums(func);
+                if reduced > 0 {
+                    verify::verify_after_func_pass(func, "guarded_loop_reduction");
+                    if i < changed.len() {
+                        changed[i] = true;
+                    }
+                }
                 licm_total += done.moved;
                 if i < changed.len() {
                     changed[i] = true;
