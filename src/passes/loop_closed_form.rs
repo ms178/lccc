@@ -83,6 +83,402 @@ pub(crate) fn run_function(func: &mut IrFunction) -> usize {
     rewrites
 }
 
+/// Replace a rotated, guarded reduction loop whose exact trip count is a
+/// runtime unsigned bound. Loop rotation has already moved any trapping,
+/// loop-invariant contribution into the nonzero guard's true arm; the loop may
+/// then be reduced to `contribution * bound` modulo the accumulator width.
+/// This is deliberately narrow: one-block loop, zero-based unit IV, unsigned
+/// `iv_next < bound`, an invariant accumulator addend, and a matching
+/// nonzero preheader guard. All other shapes remain with their ordinary
+/// optimizer pipeline.
+pub(crate) fn fold_guarded_invariant_sums(func: &mut IrFunction) -> usize {
+    if func.is_declaration || func.blocks.len() < 3 {
+        return 0;
+    }
+    let cfg = CfgAnalysis::build(func);
+    let loops = loop_analysis::merge_loops_by_header(loop_analysis::find_natural_loops(
+        cfg.num_blocks,
+        &cfg.preds,
+        &cfg.succs,
+        &cfg.idom,
+    ));
+    for lp in &loops {
+        if try_fold_guarded_invariant_sum(func, lp, &cfg) {
+            return 1;
+        }
+    }
+    0
+}
+
+fn try_fold_guarded_invariant_sum(
+    func: &mut IrFunction,
+    lp: &NaturalLoop,
+    cfg: &CfgAnalysis,
+) -> bool {
+    if lp.body.len() != 1 {
+        return false;
+    }
+    let h = lp.header;
+    let Some(pre) = loop_analysis::find_preheader(h, &lp.body, &cfg.preds) else {
+        return false;
+    };
+    let header_label = func.blocks[h].label;
+    let pre_label = func.blocks[pre].label;
+    if !matches!(func.blocks[pre].terminator, Terminator::Branch(to) if to == header_label) {
+        return false;
+    }
+    let Terminator::CondBranch {
+        cond: Operand::Value(cond),
+        true_label,
+        false_label,
+    } = func.blocks[h].terminator
+    else {
+        return false;
+    };
+    let exit_label = if true_label == header_label {
+        false_label
+    } else if false_label == header_label {
+        true_label
+    } else {
+        return false;
+    };
+    // Keep this transform to the common canonical form emitted after loop
+    // rotation: the body continues on an unsigned less-than test.
+    if true_label != header_label {
+        return false;
+    }
+    let Some(exit) = func.blocks.iter().position(|b| b.label == exit_label) else {
+        return false;
+    };
+    if lp.body.contains(&exit) {
+        return false;
+    }
+    let Some((guard, bound)) = guarded_nonzero_bound(func, cfg, pre, pre_label, exit_label) else {
+        return false;
+    };
+    let pre_defs: FxHashMap<u32, &Instruction> = func.blocks[pre]
+        .instructions
+        .iter()
+        .chain(func.blocks[guard].instructions.iter())
+        .filter_map(|inst| inst.dest().map(|dest| (dest.0, inst)))
+        .collect();
+    let resolve_pre_operand = |mut operand: Operand| {
+        for _ in 0..16 {
+            let Operand::Value(v) = operand else { break };
+            let Some(Instruction::Copy { src, .. }) = pre_defs.get(&v.0) else {
+                break;
+            };
+            operand = *src;
+        }
+        operand
+    };
+    let header = &func.blocks[h];
+    let mut iv_phi = None;
+    let mut sum_phi = None;
+    let mut sum_next = None;
+    let mut iv_next = None;
+    let mut cmp_seen = false;
+    let mut loop_defs = FxHashSet::default();
+    for inst in &header.instructions {
+        if let Some(dest) = inst.dest() {
+            if !loop_defs.insert(dest.0) {
+                return false;
+            }
+        }
+    }
+    for inst in &header.instructions {
+        if let Instruction::Phi { dest, ty, incoming } = inst {
+            if incoming.len() != 2 {
+                return false;
+            }
+            let init = incoming.iter().find(|(_, from)| *from == pre_label);
+            let back = incoming.iter().find(|(_, from)| *from == header_label);
+            let (Some((init, _)), Some((Operand::Value(back), _))) = (init, back) else {
+                return false;
+            };
+            let resolved_init = resolve_pre_operand(*init);
+            if !matches!(resolved_init, Operand::Const(c) if c.to_i64() == Some(0))
+                || !matches!(ty, IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64)
+            {
+                return false;
+            }
+            let update = header
+                .instructions
+                .iter()
+                .find(|candidate| candidate.dest() == Some(*back));
+            let Some(Instruction::BinOp {
+                op: IrBinOp::Add,
+                lhs,
+                rhs,
+                ty: update_ty,
+                ..
+            }) = update
+            else {
+                return false;
+            };
+            if update_ty != ty {
+                return false;
+            }
+            if (*lhs == Operand::Value(*dest) && *rhs == Operand::Const(IrConst::I64(1)))
+                || (*rhs == Operand::Value(*dest) && *lhs == Operand::Const(IrConst::I64(1)))
+            {
+                if iv_phi.replace((*dest, *ty, *back)).is_some() {
+                    return false;
+                }
+                iv_next = Some(*back);
+            } else if *lhs == Operand::Value(*dest) {
+                let contribution = *rhs;
+                if matches!(contribution, Operand::Value(v) if loop_defs.contains(&v.0)) {
+                    return false;
+                }
+                if sum_phi.replace((*dest, *ty, *back, contribution)).is_some() {
+                    return false;
+                }
+                sum_next = Some(*back);
+            } else if *rhs == Operand::Value(*dest) {
+                let contribution = *lhs;
+                if matches!(contribution, Operand::Value(v) if loop_defs.contains(&v.0)) {
+                    return false;
+                }
+                if sum_phi.replace((*dest, *ty, *back, contribution)).is_some() {
+                    return false;
+                }
+                sum_next = Some(*back);
+            } else {
+                return false;
+            }
+        } else if let Instruction::BinOp { .. } = inst {
+            // The two phi updates above are the only permitted operations.
+            continue;
+        } else if let Instruction::Cmp {
+            dest,
+            op: IrCmpOp::Ult,
+            lhs: Operand::Value(left),
+            rhs: Operand::Value(right),
+            ty,
+            ..
+        } = inst
+        {
+            let Some((_iv, iv_ty, next)) = iv_phi else {
+                return false;
+            };
+            if *dest != cond || *left != next || *right != bound || *ty != iv_ty {
+                return false;
+            }
+            cmp_seen = true;
+        } else {
+            return false;
+        }
+    }
+    let (Some((_iv, iv_ty, iv_back)), Some((_sum, sum_ty, sum_back, contribution))) =
+        (iv_phi, sum_phi)
+    else {
+        return false;
+    };
+    let (Some(iv_next), Some(sum_next)) = (iv_next, sum_next) else {
+        return false;
+    };
+    if !cmp_seen || iv_back != iv_next || sum_back != sum_next || iv_ty != sum_ty {
+        return false;
+    }
+    let update_count = header
+        .instructions
+        .iter()
+        .filter(|inst| {
+            matches!(
+                inst,
+                Instruction::BinOp {
+                    op: IrBinOp::Add,
+                    ..
+                }
+            )
+        })
+        .count();
+    if header.instructions.len() != 5 || update_count != 2 {
+        return false;
+    }
+    if !matches!(contribution, Operand::Const(_) | Operand::Value(_)) {
+        return false;
+    }
+    if let Operand::Value(value) = contribution {
+        if loop_defs.contains(&value.0) {
+            return false;
+        }
+    }
+    // Only the accumulator and induction values may escape the loop.
+    if !loop_values_are_confined(
+        func,
+        lp,
+        pre,
+        guard,
+        header_label,
+        sum_next,
+        iv_next,
+        &loop_defs,
+    ) {
+        return false;
+    }
+    let Some(next_id) = func.sound_next_value_id().checked_add(1) else {
+        return false;
+    };
+    let product = Value(next_id - 1);
+    let insert_at = func.blocks[pre].instructions.len();
+    func.blocks[pre].insert_insts(
+        insert_at,
+        vec![Instruction::BinOp {
+            dest: product,
+            op: IrBinOp::Mul,
+            lhs: contribution,
+            rhs: Operand::Value(bound),
+            ty: sum_ty,
+        }],
+        Span::dummy(),
+    );
+    func.next_value_id = next_id;
+    for inst in &mut func.blocks[exit].instructions {
+        if let Instruction::Phi { incoming, .. } = inst {
+            for (op, from) in incoming {
+                if *from == header_label {
+                    if *op == Operand::Value(sum_next) {
+                        *op = Operand::Value(product);
+                    } else if *op == Operand::Value(iv_next) {
+                        *op = Operand::Value(bound);
+                    }
+                    *from = pre_label;
+                }
+            }
+        }
+    }
+    func.blocks[pre].terminator = Terminator::Branch(exit_label);
+    true
+}
+
+fn guarded_nonzero_bound(
+    func: &IrFunction,
+    cfg: &CfgAnalysis,
+    pre: usize,
+    pre_label: BlockId,
+    exit_label: BlockId,
+) -> Option<(usize, Value)> {
+    if cfg.preds.row(pre).len() != 1 {
+        return None;
+    }
+    let guard = cfg.preds.row(pre)[0] as usize;
+    if !matches!(func.blocks[guard].terminator, Terminator::CondBranch { .. }) {
+        return None;
+    }
+    let Terminator::CondBranch {
+        cond: Operand::Value(guard_cond),
+        true_label: guard_true,
+        false_label: guard_false,
+    } = func.blocks[guard].terminator
+    else {
+        return None;
+    };
+    // The accepted predicates are true exactly for a nonzero bound; the
+    // zero path must bypass the trapping contribution in the preheader.
+    if guard_true != pre_label || guard_false != exit_label {
+        return None;
+    }
+    let guard_cmp = func.blocks[guard]
+        .instructions
+        .iter()
+        .find(|inst| inst.dest() == Some(guard_cond));
+    let Some(Instruction::Cmp {
+        op: guard_op,
+        lhs,
+        rhs,
+        ty: guard_ty,
+        ..
+    }) = guard_cmp
+    else {
+        return None;
+    };
+    let guard_defs: FxHashMap<u32, &Instruction> = func.blocks[guard]
+        .instructions
+        .iter()
+        .filter_map(|inst| inst.dest().map(|dest| (dest.0, inst)))
+        .collect();
+    let resolve_guard_operand = |mut operand: Operand| {
+        for _ in 0..16 {
+            let Operand::Value(v) = operand else { break };
+            let Some(Instruction::Copy { src, .. }) = guard_defs.get(&v.0) else {
+                break;
+            };
+            operand = *src;
+        }
+        operand
+    };
+    let lhs = resolve_guard_operand(*lhs);
+    let rhs = resolve_guard_operand(*rhs);
+    let zero = |operand: Operand| matches!(operand, Operand::Const(c) if c.to_i64() == Some(0));
+    let bound_operand = match guard_op {
+        IrCmpOp::Ne if zero(lhs) => rhs,
+        IrCmpOp::Ne if zero(rhs) => lhs,
+        IrCmpOp::Ult
+            if zero(lhs)
+                && matches!(
+                    guard_ty,
+                    IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64
+                ) =>
+        {
+            rhs
+        }
+        _ => return None,
+    };
+    let Operand::Value(bound) = bound_operand else {
+        return None;
+    };
+    Some((guard, bound))
+}
+
+fn loop_values_are_confined(
+    func: &IrFunction,
+    lp: &NaturalLoop,
+    pre: usize,
+    guard: usize,
+    header_label: BlockId,
+    sum_next: Value,
+    iv_next: Value,
+    loop_defs: &FxHashSet<u32>,
+) -> bool {
+    let mut sum_exit = false;
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if lp.body.contains(&bi) || bi == pre || bi == guard {
+            continue;
+        }
+        for inst in &block.instructions {
+            if let Instruction::Phi { incoming, .. } = inst {
+                for (op, from) in incoming {
+                    if let Operand::Value(v) = op
+                        && loop_defs.contains(&v.0)
+                    {
+                        if *from != header_label {
+                            return false;
+                        }
+                        if *v == sum_next {
+                            sum_exit = true;
+                        } else if *v != iv_next {
+                            return false;
+                        }
+                    }
+                }
+            } else if inst.used_values().iter().any(|v| loop_defs.contains(v)) {
+                return false;
+            }
+        }
+        if block
+            .terminator
+            .used_values()
+            .iter()
+            .any(|v| loop_defs.contains(&v))
+        {
+            return false;
+        }
+    }
+    sum_exit
+}
+
 fn int_bits(ty: IrType) -> Option<u32> {
     match ty {
         IrType::I8 | IrType::U8 => Some(8),
