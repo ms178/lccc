@@ -2095,10 +2095,18 @@ pub(crate) fn rotate_for_hoisting(
                 if set_aside.contains(&label) {
                     continue;
                 }
+                let has_hoist = has_guarded_hoist_candidate(func, &cfg, lp);
+                // Preserve the old hot-path short circuit: in normal builds,
+                // loops with no guarded-motion opportunity never pay for the
+                // full legality analysis. Debug mode intentionally evaluates
+                // legality first so it can explain structural rejection too.
+                if !has_hoist && !shape.debug {
+                    continue;
+                }
                 if plan_rotation(func, lp, &shape).is_none() {
                     continue;
                 }
-                if !has_guarded_hoist_candidate(func, &cfg, lp) {
+                if !has_hoist {
                     trace!(
                         shape.debug,
                         "{}: header .LBB{}: not rotated: no guarded LICM, memory-promotion, or loop-carried-forwarding opportunity",
