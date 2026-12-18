@@ -1,0 +1,47 @@
+# Loop-rotation diagnostics follow-up — 2026-12-18
+
+## Scope and source review
+
+Audited LLVM PRs [#253571](https://github.com/llvm/llvm-project/pull/253571) and [#253667](https://github.com/llvm/llvm-project/pull/253667), including the complete #253571 diff (API plumbing, missed-remark gates, YAML/text tests, silent-mode tests) and #253667 implementation and tests. Reviewed the corresponding LCCC `src/passes/loop_rotate.rs`, pipeline integration in `src/passes/mod.rs`, and existing rotation design/performance notes in `docs/optimization-passes.md` and `docs/SESSION_FOLLOWUP_S21_LOOP_ROTATION.md`.
+
+## Fair assessment of the LLVM design
+
+The LLVM change is useful and intentionally scoped: it names one major refusal (header-size limit), gives an actionable threshold hint, and reports a successful rotation at the test's source location. Its tests cover text and YAML, no-op output equivalence, disabled/minimal reporting, debug-location fallback, and a tuned threshold.
+
+Red-team risks / limitations to avoid copying:
+
+1. **The missed reason is only one refusal class.** A caller may see no remark for legality, absent preheader/dedicated exits, profitability, or transformations suppressed by mode. A silent absence is ambiguous.
+2. **A threshold hint is not a performance recommendation.** Raising the cap says only that the current gate would be crossed. It does not establish legality under a different configuration, profitability, reduced runtime, or acceptable code size. LCCC must not present an unqualified “do this” recommendation.
+3. **Header instruction count is a proxy, not a cost model.** It misses target instruction expansion, profile frequency, register pressure, code size, and downstream pass interactions. LCCC's measured rotate/hoist/compare profitability policy is stronger and should remain authoritative.
+4. **Successful remarks can be noisy.** Rotation can occur in nested loops and repeated pipeline stages. Logging once per decision is useful; one line per internal block mutation is not.
+5. **Debug locations can be absent or misleading after cloning.** Diagnostics must degrade gracefully and remain independent of source information; block labels/function names provide a fallback.
+6. **Instrumentation must not perturb optimization.** Reporting must be gated and observational only; no analysis, plan, clone, or output change should depend on whether diagnostics are enabled.
+
+## Alternatives weighed
+
+| Design | Advantages | Costs / risks | Judgment |
+|---|---|---|---|
+| LLVM-style pass remarks + configurable header cap | Familiar, machine-readable, easy to consume | Adds option/API surface; threshold hint may be mistaken for a profitable recommendation; reports only narrow subset | Do not transplant directly |
+| Always-on diagnostic stream | Complete observability | Build-log spam, runtime/output stability concerns | Reject |
+| Keep LCCC's `CCC_DEBUG_LOOP_ROTATE=1` decision trace and fill its default-policy visibility gap | No new CLI/API, already reports concrete refusal reasons and accepted rotations, zero output by default, preserves measured policy | Text is currently a debug channel rather than stable structured schema | Best low-risk step now; structured format can be designed separately if a consumer is identified |
+| Stable JSON/YAML decision protocol | Strong automation and durable fields | Schema/versioning, source spans, buffering, output destination, compatibility and test burden; premature without a consumer | Follow-up research, not justified in this change |
+
+## Implemented
+
+The profitability preflight previously built `Shape` with diagnostics disabled. That meant ordinary/default `Profit` mode could hide the precise structural reason a loop was ineligible, even while the later transformation path had detailed refusal traces. It now uses the already-resolved opt-in debug setting and reports the positive-but-not-profitable classification (“no guarded LICM, memory-promotion, or loop-carried-forwarding opportunity”). The existing `plan_rotation` refusal vocabulary remains the source of truth for structural constraints, and the existing post-transform trial remains the source of truth for profitability. No header-size threshold hint was added: LCCC's default policy tests real downstream motion on a cloned function rather than treating a fixed instruction count as advice.
+
+Cost/behavior: one thread-local boolean read per candidate pass (existing debug mechanism); formatting and stderr output occur only when explicitly enabled. No new CFG analysis, cloned function, or codegen cost in normal builds. The code change does not alter candidate selection, transform order, or generated code.
+
+## Validation and limits
+
+- `git diff --check`: pending at authoring; run before landing.
+- Focused Rust tests could not run in this environment: `cargo` is not installed (`bash: cargo: command not found`). This is an environment blocker, not a passing test claim.
+- Hardware PMU/performance claims are intentionally absent. This diagnostics-only change has no intended generated-code impact; verify assembly/output parity when the Rust toolchain is available.
+
+## Follow-up backlog (priority order)
+
+1. Install/select repository-pinned Rust toolchain and run focused `cargo test` for `passes::loop_rotate`, then the prescribed `ci_local.sh --fast` gate; fix any regressions before snapshotting.
+2. Add a deterministic harness test that compiles a loop with `CCC_DEBUG_LOOP_ROTATE=1`, asserts the Profit-policy structural and no-opportunity reasons, and proves stderr is empty when disabled. Prefer existing regression harness conventions; avoid fragile exact source spans.
+3. Consider a stable machine-readable decision output only after specifying schema/versioning, one-record-per-loop semantics, deterministic identifiers, source-location fallback, suppression behavior, and strict no-op when disabled.
+4. Use representative real code (zlib-ng, gzip, expat) to test the *existing* profitability policy and inspect assembly/runtime separately; diagnostic coverage is not evidence that rotation improves those workloads.
+5. Keep fixed header-size advice out until a target-aware cost/profitability experiment establishes that it is actionable across workloads.

@@ -2084,14 +2084,27 @@ pub(crate) fn rotate_for_hoisting(
         let mut candidates: FxHashMap<BlockId, Guarded> = FxHashMap::default();
         {
             let (cfg, loops) = loops_innermost_first(func);
-            let shape = Shape::of(func, &cfg, false);
+            // Reuse the pass' opt-in decision trace here as well as in the
+            // transform itself. Previously the profitability preflight used
+            // `debug=false`, hiding structural rejection reasons for the
+            // default policy (the most important mode to diagnose).
+            let shape = Shape::of(func, &cfg, rotate_debug());
             let depth = loop_depths(func.blocks.len(), &loops);
             for lp in &loops {
                 let label = func.blocks[lp.header].label;
-                if set_aside.contains(&label)
-                    || !has_guarded_hoist_candidate(func, &cfg, lp)
-                    || plan_rotation(func, lp, &shape).is_none()
-                {
+                if set_aside.contains(&label) {
+                    continue;
+                }
+                if plan_rotation(func, lp, &shape).is_none() {
+                    continue;
+                }
+                if !has_guarded_hoist_candidate(func, &cfg, lp) {
+                    trace!(
+                        shape.debug,
+                        "{}: header .LBB{}: not rotated: no guarded LICM, memory-promotion, or loop-carried-forwarding opportunity",
+                        func.name,
+                        label.0
+                    );
                     continue;
                 }
                 // The loop's own blocks are as deep as its header.
