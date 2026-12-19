@@ -130,20 +130,33 @@ body's block-local work, in admission order:
    materializations fold into the spill slot.
 2. **Admission cap** (`loop_span_reserve`, 0 disables). When spans
    outnumber the registers left after the reserve, a span is demoted at
-   admission iff it is cheap to demote: `!span_recurrence`,
+   admission iff it passes the shared demotion core plus the two
+   admission-only gates. The **core** is `!span_recurrence`, folded in-loop
+   reads stay homed (`span_exposed_uses >= span_in_loop_uses`; spilling
+   destroys the memory-operand fold and stages the base before every use),
+   and under structural auto-arming the remaining weighted cost is
+   `<= MAX_SPAN_REMCOST` (100). The admission-only gates are
    `span_exposed_uses <= 2` (latency-exposed in-loop reads per pass —
-   memory-operand folding removes the instruction but not the
-   store-to-load forwarding latency), and remaining weighted use below the
-   bar built from the loop's shorts. Under the cap a span may take a free
+   memory-operand folding removes the instruction but not the store-to-load
+   forwarding latency) and remaining weighted use below the bar built from
+   the loop's shorts (`span_cost_bar`). Under the cap a span may take a free
    register but never evicts.
 3. **Span-pressure valve** (RA-PRESSURE-2, knob-independent). When a
    *non-span* range arrives at an exhausted pool, it may evict an active
-   span that is steal-safe, not recurrence-carried, and has at most
-   `MAX_VALVE_SPAN_FUTURE_USES` (2) remaining use points — fewest future
-   uses first, ties to the farthest next use (Braun–Hack MIN). This is the
-   position-aware form of the cap: spans are demoted exactly where
-   short-range pressure is real, never wholesale, and the eviction stops
-   itself once the freed registers reach steady-state turnover.
+   span that is steal-safe, passes the same demotion core at the incoming's
+   start (`!span_recurrence`, folded in-loop reads keep their home,
+   structural-auto-arming remaining cost `<= MAX_SPAN_REMCOST`), and has at
+   most `MAX_VALVE_SPAN_FUTURE_USES` (2) remaining use points — fewest
+   future uses first, ties to the farthest next use (Braun–Hack MIN). The
+   valve does **not** reapply the admission-only exposed-read ceiling or
+   cost bar: both were measured as perturbations on `zlib_ng_huffman_heap`
+   (full parity: 2.10 % slower, p=1.94e-05, `huffman_merge` 210/61 ->
+   213/59; the exposed-cap variant `fcm`: 2.48 % slower, p=0.00022; the
+   bar-only variant `fmb`: 0.61 % slower, p=0.029) with no hot stack
+   reduction. This is the position-aware form of the cap: spans are demoted
+   exactly where short-range pressure is real, never wholesale, and the
+   eviction stops itself once the freed registers reach steady-state
+   turnover.
 
 **Recurrence** (`span_recurrence`) is the discriminator that separates the
 shapes the cap and valve may demote: a web is recurrence-carried when some

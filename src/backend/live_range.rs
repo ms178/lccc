@@ -1381,8 +1381,8 @@ fn values_carried_round_loop(
 }
 
 /// Ceiling on latency-exposed in-loop reads per pass for a span to be
-/// demotable at admission (see the admission-cap comment in
-/// `allocate_range`).
+/// demoted at admission (see `span_admission_demotion_allowed`). The
+/// valve relies on its position-specific future-use ceiling instead.
 const MAX_SPAN_EXPOSED_USES: u32 = 2;
 
 /// Ceiling on a span's remaining weighted cost for it to be demotable
@@ -2353,6 +2353,51 @@ impl LinearScanAllocator {
         best_idx
     }
 
+    /// Demotion rules shared by the admission cap and the span-pressure
+    /// valve at a scan position whose remaining weighted cost is
+    /// `remaining`:
+    ///
+    /// * recurrence-carried webs keep their home (demoting them puts the
+    ///   spill store→reload on the carried dependence chain);
+    /// * folded in-loop reads (`span_in_loop_uses > span_exposed_uses`)
+    ///   keep their home: spilling destroys the memory-operand fold and
+    ///   stages the base in a register before every use (PERF-01);
+    /// * under structural auto-arming the remaining cost must be trivial
+    ///   (`MAX_SPAN_REMCOST`); the explicit reserve knob keeps the
+    ///   bar-only contract.
+    fn span_demotion_core_allowed(&self, range: &LiveRange, remaining: u64) -> bool {
+        let structural_arm = self.ra_config.loop_span_reserve == 0;
+        !range.span_recurrence
+            && range.span_exposed_uses >= range.span_in_loop_uses
+            && (!structural_arm || remaining <= MAX_SPAN_REMCOST)
+    }
+
+    /// Admission-cap eligibility: the shared core plus the two
+    /// admission-specific policy gates — the per-pass exposed-use ceiling
+    /// (`MAX_SPAN_EXPOSED_USES`) and the span's value relative to the
+    /// loop's short ranges (`span_cost_bar`).
+    fn span_admission_demotion_allowed(&self, range: &LiveRange) -> bool {
+        let remaining = range.remaining_cost(range.start);
+        self.span_demotion_core_allowed(range, remaining)
+            && range.span_exposed_uses <= MAX_SPAN_EXPOSED_USES
+            && (range.span_cost_bar == 0 || remaining < range.span_cost_bar)
+    }
+
+    /// Valve eligibility: the shared core evaluated at the incoming
+    /// range's start. The admission-only exposed-use cap and cost bar
+    /// are intentionally not reapplied here. The valve already bounds
+    /// the victim's remaining future uses
+    /// (`MIN/MAX_VALVE_SPAN_FUTURE_USES`) and remaining weighted cost;
+    /// repeating the whole-loop admission policy at an eviction point
+    /// over-protects spans at real short-range pressure (measured: the
+    /// exposed cap alone slowed `zlib_ng_huffman_heap` by 2.5%, the
+    /// combined admission-only gates by 2.1%, while removing no hot
+    /// stack traffic, and the bar gate perturbed the same register
+    /// layout without a win).
+    fn span_valve_demotion_allowed(&self, range: &LiveRange, pos: u32) -> bool {
+        self.span_demotion_core_allowed(range, range.remaining_cost(pos))
+    }
+
     /// Allocate one range: expire → hint/free register → evict or spill.
     pub fn allocate_range(&mut self, range: LiveRange) {
         self.expire_old_intervals(range.start);
@@ -2576,22 +2621,14 @@ impl LinearScanAllocator {
             // auto-arming (no explicit knob) a span is demotable only
             // when its whole remaining weighted cost is trivial; the
             // explicit knob keeps the bar-only contract.
-            let structural_arm = self.ra_config.loop_span_reserve == 0;
-            let absolute_remcost_ok =
-                !structural_arm || range.remaining_cost(range.start) <= MAX_SPAN_REMCOST;
-            let worth_capping = !range.span_recurrence
-                && range.span_exposed_uses <= MAX_SPAN_EXPOSED_USES
-                // A FOLDED in-loop read (in-loop use count above the
-                // exposed count) must keep its register: spilling does
-                // not produce a priced reload, it DESTROYS the memory-
-                // operand fold and stages the base into a register
-                // before every use — unpriced, per-iteration cost. This
-                // is the adler32 marching-pointer lesson from the valve
-                // experiments, applied at admission where it belongs.
-                && range.span_exposed_uses >= range.span_in_loop_uses
-                && absolute_remcost_ok
-                && (range.span_cost_bar == 0
-                    || range.remaining_cost(range.start) < range.span_cost_bar);
+            // A FOLDED in-loop read (in-loop use count above the
+            // exposed count) must keep its register: spilling does not
+            // produce a priced reload, it DESTROYS the memory-operand
+            // fold and stages the base into a register before every use
+            // — unpriced, per-iteration cost. This is the adler32
+            // marching-pointer lesson from the valve experiments, applied
+            // at admission where it belongs.
+            let worth_capping = self.span_admission_demotion_allowed(&range);
             if self.total_spans > allowed && worth_capping {
                 if self.loop_spanned_register_count() >= allowed {
                     if self.ra_config.trace_alloc {
@@ -2832,24 +2869,27 @@ impl LinearScanAllocator {
         !self.active.is_empty() && self.active.iter().all(|a| a.range.spans_loop)
     }
 
-    /// Span-pressure valve victim: the active, steal-safe, non-recurrence
-    /// loop-spanning range with the fewest future use points at the
-    /// incoming's start, provided that count is within
-    /// `MIN_VALVE_SPAN_FUTURE_USES..=MAX_VALVE_SPAN_FUTURE_USES`. Ties
-    /// break to the farthest next use (Braun–Hack MIN: the victim whose
-    /// register is least urgently needed). Falls through to the ordinary
-    /// eviction when no span qualifies — today's behavior for every loop
-    /// whose spans carry recurrences or still have reads to serve
-    /// (sha256's schedule, fannkuch's counters, matmul's base pointers).
+    /// Span-pressure valve victim: the active, steal-safe loop-spanning
+    /// range with the fewest future use points at the incoming's start,
+    /// provided that count is within
+    /// `MIN_VALVE_SPAN_FUTURE_USES..=MAX_VALVE_SPAN_FUTURE_USES` and the
+    /// span passes the shared demotion core
+    /// (`span_valve_demotion_allowed`). Ties break to the farthest next
+    /// use (Braun–Hack MIN: the victim whose register is least urgently
+    /// needed). Falls through to the ordinary eviction when no span
+    /// qualifies — today's behavior for every loop whose spans carry
+    /// recurrences or still have reads to serve (sha256's schedule,
+    /// fannkuch's counters, matmul's base pointers).
     fn find_span_valve_victim(&self, incoming: &LiveRange) -> Option<usize> {
         let mut best_idx: Option<usize> = None;
         let mut best_future = u32::MAX;
         let mut best_next_use = 0u32;
         for (idx, interval) in self.active.iter().enumerate() {
-            if !interval.range.spans_loop || interval.range.span_recurrence {
-                continue;
-            }
-            if !self.register_steal_is_safe(interval.range.value_id, incoming) {
+            let victim = &interval.range;
+            if !victim.spans_loop
+                || !self.span_valve_demotion_allowed(victim, incoming.start)
+                || !self.register_steal_is_safe(victim.value_id, incoming)
+            {
                 continue;
             }
             // The valve must not break the admission cap's accounting: a
@@ -2858,11 +2898,11 @@ impl LinearScanAllocator {
             // under the cap is ever evicted BY a span (the cap forbids
             // span-vs-span eviction); the valve only ever hands a span's
             // register to a non-span.
-            let fut = Self::future_uses(&interval.range, incoming.start);
+            let fut = Self::future_uses(victim, incoming.start);
             if fut < MIN_VALVE_SPAN_FUTURE_USES || fut > MAX_VALVE_SPAN_FUTURE_USES {
                 continue;
             }
-            let nxt = next_use_after(&interval.range, incoming.start);
+            let nxt = next_use_after(victim, incoming.start);
             if fut < best_future || (fut == best_future && nxt > best_next_use) {
                 best_idx = Some(idx);
                 best_future = fut;
@@ -4411,6 +4451,125 @@ mod tests {
             "carried span keeps its home"
         );
         assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_allows_equal_exposed_and_in_loop_uses() {
+        // One exposed in-loop read and no folded reads: the admission
+        // contract's fold guard must not block a legitimately sparse span.
+        let mut span = valve_span(1, vec![100, 900]);
+        span.span_in_loop_uses = 1;
+        span.span_exposed_uses = 1;
+        let ranges = vec![span, lr(2, 120, 130, vec![125], 20)];
+        let mut alloc = LinearScanAllocator::new_with_config(
+            ranges,
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            !alloc.assignments.contains_key(&1),
+            "eligible sparse span is evicted by the valve"
+        );
+        assert!(alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_respects_folded_in_loop_read_guard() {
+        // PERF-01 shape: a folded in-loop read (in-loop uses above the
+        // exposed count) must keep its register against the valve too.
+        // Evicting it destroys the memory-operand fold and stages the base
+        // before every use; the admission cap already refuses this.
+        let mut span = valve_span(1, vec![100, 900]);
+        span.span_in_loop_uses = 3;
+        span.span_exposed_uses = 1;
+        let ranges = vec![span, lr(2, 120, 130, vec![125], 20)];
+        let mut alloc = LinearScanAllocator::new_with_config(
+            ranges,
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            alloc.assignments.contains_key(&1),
+            "span with a folded in-loop read keeps its home"
+        );
+        assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_does_not_reapply_admission_exposed_read_cap() {
+        // More latency-exposed in-loop reads than MAX_SPAN_EXPOSED_USES
+        // keeps a span homed at admission, but at a valve eviction point
+        // only its remaining future uses matter: the valve's own
+        // future-use bound already limits the eviction cost, and the
+        // exposed cap here measured a 2.1% zlib_ng_huffman_heap regression.
+        let mut span = valve_span(1, vec![100, 900]);
+        span.span_in_loop_uses = 3;
+        span.span_exposed_uses = 3;
+        let ranges = vec![span, lr(2, 120, 130, vec![125], 20)];
+        let mut alloc = LinearScanAllocator::new_with_config(
+            ranges,
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            !alloc.assignments.contains_key(&1),
+            "valve evicts the position-sparse span despite three exposed reads"
+        );
+        assert!(alloc.assignments.contains_key(&2));
+        assert!(alloc.spill_slots.contains_key(&1));
+    }
+
+    #[test]
+    fn valve_respects_structural_remcost_cap() {
+        // Under structural auto-arming a span whose remaining weighted
+        // cost exceeds MAX_SPAN_REMCOST must not be evicted by the valve.
+        // Two future uses weight 120 > 100; every other valve and
+        // admission predicate passes, so only the remcost guard can keep
+        // the span homed.
+        let mut span = valve_span(1, vec![100, 300, 900]);
+        span.set_uses_weighted(vec![100, 300, 900], vec![10, 60, 60]);
+        span.span_in_loop_uses = 2;
+        span.span_exposed_uses = 2;
+        let ranges = vec![span, lr(2, 120, 130, vec![125], 20)];
+        let mut alloc = LinearScanAllocator::new_with_config(
+            ranges,
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            alloc.assignments.contains_key(&1),
+            "span over MAX_SPAN_REMCOST keeps its home under auto-arming"
+        );
+        assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_does_not_reapply_admission_span_cost_bar() {
+        // The admission bar protects a span from wholesale demotion at
+        // definition. At the valve's pressure point the position-specific
+        // remaining-cost ceiling is the governing gate; reapplying the
+        // admission bar perturbed zlib_ng_huffman_heap's register layout
+        // without reducing instructions or stack traffic.
+        let mut span = valve_span(1, vec![100, 900]);
+        span.span_in_loop_uses = 1;
+        span.span_exposed_uses = 1;
+        span.span_cost_bar = 1;
+        let ranges = vec![span, lr(2, 120, 130, vec![125], 20)];
+        let mut alloc = LinearScanAllocator::new_with_config(
+            ranges,
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            !alloc.assignments.contains_key(&1),
+            "valve uses position remaining cost, not the admission bar"
+        );
+        assert!(alloc.assignments.contains_key(&2));
     }
 
     #[test]
