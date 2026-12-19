@@ -41,6 +41,13 @@
 # a 32-bit slot, so the ET_DYN build read `0xaac8a202` and died; see
 # check_pie_link_execution.sh.)
 #
+# Row 6 pins the PERF-01 oracle-delta baseline for the RA-01 probe compiled at
+# `-O2 -march=x86-64-v3` (default PIE): the 2026-12-14 scheduled oracle gate
+# failed `ra01_global_match_probe` at stack 6 because the span-pressure valve
+# evicted a span with folded in-loop reads.  The probe's stack/insns/GOT/push
+# counts must stay inside the committed oracle tolerance and its stdout/exit
+# must match GCC.
+#
 # Usage: bash tests/regression/check_reg_off_sym_fold.sh
 #        CCC=/path/to/lccc bash tests/regression/check_reg_off_sym_fold.sh
 set -eu
@@ -267,6 +274,104 @@ if [ "$rc_fold" -eq 0 ] && [ "$out_fold" = "$out_nofold" ] && [ "$out_fold" = "$
     note PASS "live-\`Add\` kernel self-check agrees: fold = kill switch = gcc = -fpie = -fpie -pie (${out_fold#* })"
 else
     note FAIL "live-\`Add\` kernel self-check disagrees: rc=$rc_fold/$rc_nofold/$rc_pie/$rc_dyn/$rc_gcc fold='$out_fold' nofold='$out_nofold' pie='$out_pie' dyn='$out_dyn' gcc='$out_gcc'"
+    fail=1
+fi
+
+# ---- 6: PERF-01 RA-01 oracle probe stack traffic --------------------------
+# `scripts/oracle_delta_gate.py --strict` checks the committed baseline for
+# `engineering/evidence/godbolt/ra01_global_remat.c` at `-O2 -march=x86-64-v3`
+# (default PIE): insns 89 / stack 2 / got 0 / push 6, with limits insns <= 93,
+# stack <= 4, got <= 1, push <= 7.  In the 2026-12-14 regression the valve
+# evicted a span with folded in-loop reads and the probe came out at 74 insns
+# / 6 stack refs; this row must catch that shape without network or CE.
+ORACLE_PROBE=engineering/evidence/godbolt/ra01_global_remat.c
+"$CCC" -O2 -march=x86-64-v3 -S "$ORACLE_PROBE" -o "$TMP/oracle_probe.s"
+awk '
+    /^global_match_probe:/ { on = 1; next }
+    on && /^\.size[[:space:]]+global_match_probe/ { exit }
+    on { print }
+' "$TMP/oracle_probe.s" > "$TMP/oracle_body.s"
+if [ ! -s "$TMP/oracle_body.s" ]; then
+    note FAIL "RA-01 oracle probe body missing from assembly"
+    fail=1
+else
+    oracle_insns=$(awk '
+        { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line) }
+        line == "" || line ~ /^\./ || line ~ /^#/ || line ~ /:$/ { next }
+        { n++ }
+        END { print n + 0 }
+    ' "$TMP/oracle_body.s")
+    oracle_stack=$(grep -Ec '\(%r[sb]p\)|\(%r[sb]p,' "$TMP/oracle_body.s" || true)
+    oracle_got=$(grep -c 'GOTPCREL' "$TMP/oracle_body.s" || true)
+    oracle_push=$(grep -Ec '^[[:space:]]*push[lq]?[[:space:]]' "$TMP/oracle_body.s" || true)
+    if [ "$oracle_insns" -le 93 ]; then
+        note PASS "RA-01 oracle insns ${oracle_insns} <= 93 (baseline 89 + 5%)"
+    else
+        note FAIL "RA-01 oracle insns ${oracle_insns} > 93 (baseline 89 + 5%)"
+        fail=1
+    fi
+    if [ "$oracle_stack" -le 4 ]; then
+        note PASS "RA-01 oracle stack ${oracle_stack} <= 4 (baseline 2 + 2; regression was 6)"
+    else
+        note FAIL "RA-01 oracle stack ${oracle_stack} > 4 (baseline 2 + 2; regression was 6)"
+        fail=1
+    fi
+    if [ "$oracle_got" -le 1 ]; then
+        note PASS "RA-01 oracle got ${oracle_got} <= 1 (baseline 0 + 1)"
+    else
+        note FAIL "RA-01 oracle got ${oracle_got} > 1 (baseline 0 + 1)"
+        fail=1
+    fi
+    if [ "$oracle_push" -le 7 ]; then
+        note PASS "RA-01 oracle push ${oracle_push} <= 7 (baseline 6 + 1)"
+    else
+        note FAIL "RA-01 oracle push ${oracle_push} > 7 (baseline 6 + 1)"
+        fail=1
+    fi
+fi
+
+# Deterministic driver mirrored from the RA-01 workload: stdout and exit code
+# must agree between LCCC and GCC.
+cat > "$TMP/oracle_driver.c" <<'EOF'
+#include <stdio.h>
+typedef unsigned char u8;
+typedef unsigned short u16;
+extern u8 window[65536];
+extern u16 prev[32768];
+extern unsigned strstart, prev_length, max_chain_length, good_match, match_start;
+unsigned global_match_probe(unsigned cur_match);
+int main(void)
+{
+    unsigned i, iter;
+    unsigned long acc = 0;
+    for (i = 0; i < 65536; i++)
+        window[i] = (u8)((i * 37u) ^ (i >> 3) ^ (i & 0x3fu ? 0 : 0xa5u));
+    prev[0] = 0;
+    for (i = 1; i < 32768; i++)
+        prev[i] = (u16)(i >= 18 ? i - 1 - (i % 17) : 0);
+    max_chain_length = 64;
+    good_match = 24;
+    for (iter = 0; iter < 2000; iter++) {
+        unsigned start = 40000u + (iter % 24000u);
+        strstart = start;
+        prev_length = 3u + (iter % 6u);
+        match_start = 0;
+        acc += global_match_probe(prev[start & 32767]);
+        acc = acc * 31u + match_start;
+    }
+    printf("%lu\n", acc);
+    return 0;
+}
+EOF
+"$CCC" -O2 -march=x86-64-v3 "$ORACLE_PROBE" "$TMP/oracle_driver.c" -o "$TMP/oracle_lccc.bin"
+gcc -O2 -march=x86-64-v3 "$ORACLE_PROBE" "$TMP/oracle_driver.c" -o "$TMP/oracle_gcc.bin"
+rc_oracle_lccc=0; out_oracle_lccc=$("$TMP/oracle_lccc.bin") || rc_oracle_lccc=$?
+rc_oracle_gcc=0; out_oracle_gcc=$("$TMP/oracle_gcc.bin") || rc_oracle_gcc=$?
+if [ "$rc_oracle_lccc" -eq 0 ] && [ "$rc_oracle_gcc" -eq 0 ] \
+    && [ "$out_oracle_lccc" = "$out_oracle_gcc" ]; then
+    note PASS "RA-01 oracle probe stdout + exit agree with gcc (${out_oracle_lccc})"
+else
+    note FAIL "RA-01 oracle probe disagrees with gcc: lccc rc=$rc_oracle_lccc out='$out_oracle_lccc' gcc rc=$rc_oracle_gcc out='$out_oracle_gcc'"
     fail=1
 fi
 

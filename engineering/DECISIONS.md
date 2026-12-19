@@ -211,6 +211,30 @@ anyway (the bullet carries the *why*).
   dest liveness must be extended to the head before interval derivation;
   store order matters (`%eax` result into a `%edx` home destroys the
   remainder).
+- **[PERF-01, 2026-12-19]** `oracle_delta_gate.py --strict` found
+  `ra01_global_match_probe` at 74 insns / 6 stack refs vs baseline 89/2
+  (row tolerance stack <= 4). Root cause: the span-pressure valve
+  (`find_span_valve_victim`) lacked the admission cap's folded-read guard,
+  so at the probe's PIE scan it evicted a span with folded in-loop reads
+  (`inloop=3`, exposed=1), destroying the memory-operand fold and adding two
+  hot stack spills. Fix: one shared `span_demotion_core_allowed`
+  (`!span_recurrence`, `span_exposed_uses >= span_in_loop_uses`,
+  structural-auto-arming `remaining_cost <= MAX_SPAN_REMCOST`) called by
+  `span_admission_demotion_allowed` (plus admission-only exposed cap and
+  cost bar) and `span_valve_demotion_allowed`. Probe goes 74/6 -> 73/2
+  (identical to `CCC_NO_SPAN_VALVE=1`); `gzip_longest_match` 374/55 ->
+  366/50 stack-mem drops 55 -> 50 and paired A/B is 3.91 % faster
+  (31 rounds, p=3.0e-08; an earlier pair measured 4.27 %);
+  `zlib_ng_huffman_heap` stays byte-identical.
+  Deliberately **not** shipped: full admission-policy parity on the valve —
+  reapplying `MAX_SPAN_EXPOSED_USES`/`span_cost_bar` fixed the probe too but
+  slowed `zlib_ng_huffman_heap` 2.10 % (25 rounds, p=1.94e-05;
+  `huffman_merge` 210/61 -> 213/59). Fold-guard side effect: `fannkuch`
+  1.41 % slower (21 rounds, p=2.10e-05) from a `%r14d`/`%rbx` layout shift;
+  deferred as PERF-03 in `backlog.md`. Gates:
+  `tests/regression/check_reg_off_sym_fold.sh` RA-01 stack row
+  (mutation-verified: pre-fix binary fails `stack 6 > 4`), 5 new valve unit
+  tests, full strict oracle gate 0 failures.
 
 ## Optimizer (IR passes)
 

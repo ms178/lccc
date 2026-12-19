@@ -3009,34 +3009,78 @@ gate rather than being an accidental second default.
 
 **Effort** S–M · **ROI** 3.5.
 
-### PERF-01 · P1 · R (historical head; revalidation required) — recheck the Compiler Explorer stack regression
+### PERF-02 · P2 · R — valve admission-policy parity was measured negative and is deferred
 
-**Evidence.** The scheduled [oracle-delta run on 2026-12-14](https://github.com/ms178/lccc/actions/runs/49414342397)
-built commit `15edcfc7a9b85bb52893930e5e275df27c89078f` with rustc 1.100.1,
-then failed `scripts/oracle_delta_gate.py --strict`. Its report printed
-`ra01_global_match_probe: stack 6 > baseline 2 (+2)`; the same probe emitted
-74 instructions against the best Compiler Explorer oracle's 55 (1.35×).
-This is a real measured failure on that historical head, not evidence that
-the current `9455a3b` head still fails. The oracle-delta workflow is scheduled
-and manual, not a PR merge gate by design
-(`engineering/CI-ORACLE-POLICY.md`).
+**Why.** The PERF-01 fix gives the admission cap and the span-pressure valve
+one shared demotion core (`span_demotion_core_allowed`): recurrence-carried
+webs keep their home, folded in-loop reads keep their home
+(`span_exposed_uses >= span_in_loop_uses`), and under structural auto-arming
+the remaining weighted cost must be trivial (`MAX_SPAN_REMCOST = 100`). The
+valve deliberately does **not** reapply the two admission-only gates:
+`span_exposed_uses <= MAX_SPAN_EXPOSED_USES` and the `span_cost_bar`.
+Reapplying them as well (the measured full-parity `fcmb` variant) fixes
+`ra01_global_match_probe` too, but slows `zlib_ng_huffman_heap` by **2.10 %**
+(median ratio 1.0214, min 1.0223, 25 paired rounds, sign-test p=1.94e-05,
+median and min agree; output checksums matched) and changes `huffman_merge`
+from 210 insns / 61 stack refs to 213 / 59 — three more instructions with no
+stack-traffic win. The shipped narrower valve keeps the fold guard and
+remcost guard, leaves the `zlib_ng_huffman_heap` binary byte-identical to the
+pre-fix baseline, and preserves the `gzip_longest_match` win. The admission
+cap still enforces the exposed-read ceiling and cost bar at definition, so
+the whole-loop admission policy remains intact.
 
-**Plan.**
-1. Re-run `python3 scripts/oracle_delta_gate.py --strict --only ra01_global_match_probe`
-   against the current main build, retaining the JSON report and resolved
-   oracle identities.
-2. If it still fails, inspect the emitted assembly and stack-reference
-   sources, identify the responsible lowering/RA/codegen change, and add a
-   local, network-independent structural regression test for the offending
-   stack traffic. Fix the root cause without relaxing the committed baseline.
-3. If it no longer fails, record the passing head and report, then close this
-   item in the same commit; do not preserve a stale regression as current work.
+**Plan / deferred.** Do not re-enable whole-policy parity on the valve without
+a cost model for the position-sparse span that the valve chooses in
+`huffman_merge`. If revisited, rank or gate valve victims by the incoming's
+value against the victim's remaining weighted cost (the existing cost-aware
+valve direction), then re-measure `zlib_ng_huffman_heap`, `gzip_longest_match`
+and `ra01_global_match_probe`.
 
-**Accept.** Current main either passes the strict row or has a reproduced,
-root-caused defect with a mutation-verified local gate. Never update the
-baseline merely to silence a regression.
+**Reproducer (2026-12-19).** Add `span_exposed_uses <= MAX_SPAN_EXPOSED_USES`
+and `(span_cost_bar == 0 || remaining_cost(incoming.start) < span_cost_bar)`
+to `span_valve_demotion_allowed` in `src/backend/live_range.rs`, rebuild with
+`scripts/build_lccc_fast.sh`, compile
+`-O2 -S tests/benchmark/programs/zlib_ng_huffman_heap.c` (observe
+`huffman_merge` 210/61 -> 213/59) and run
+`scripts/paired_ab.py --src tests/benchmark/programs/zlib_ng_huffman_heap.c`
+against the baseline binary. Current tree returns to 210/61 and the
+byte-identical binary.
 
-**Effort** S to revalidate; M if reproduced · **ROI** 3.7.
+**Accept.** Any re-landing proves a non-negative paired A/B on
+`zlib_ng_huffman_heap` while keeping
+`bash tests/regression/check_reg_off_sym_fold.sh` green and the
+`gzip_longest_match` improvement intact.
+
+**Effort** M · **ROI** 2.4.
+
+### PERF-03 · P3 · R — fold-guard valve layout leaves a 0.9 % fannkuch regression
+
+**Why.** With the PERF-01 fold guard active the `fannkuch` benchmark emits
+128 instructions instead of 129 with the same 9 stack references, yet paired
+interleaved timing is **1.41 % slower** at the median (ratio 1.01407, min
+1.01251, 21 rounds, sign-test p=2.10e-05, outputs identical). The assembly diff
+is a register-layout shift: the baseline keeps `%r14d` on the outer loop
+(`xorl %r14d,%r14d`) while the fixed build spills that value to
+`8(%rsp)` and moves another pointer from `%rbp` to `%rbx`; victim choice
+changed when the folded-read span stopped being evictable. This is a
+deferred layout cost of the PERF-01 fix, not a correctness issue.
+
+**Plan.** Evaluate a position-aware victim rank (remaining cost or next-use
+spacing) inside `find_span_valve_victim` that keeps the fold guard and
+restores `fannkuch`'s baseline register assignment without changing
+`gzip_longest_match`, `sha256_transform` or the `ra01` probe.
+
+**Reproducer.** Build the pre-fix commit in a worktree
+(`git worktree add /tmp/lccc-pre f7ce10d9 && scripts/build_lccc_fast.sh`)
+and compare `-O2 tests/benchmark/programs/fannkuch.c` binaries with
+`scripts/paired_ab.py` (21 rounds, 4 warm-up); diff the `-S` output
+(`xorl %r14d,%r14d` vs `movq $0,8(%rsp)`).
+
+**Accept.** `fannkuch` is no slower than the pre-fix binary in paired A/B
+(median and min agree) while `check_reg_off_sym_fold.sh` passes and
+`gzip_longest_match` keeps its measured speedup.
+
+**Effort** M · **ROI** 2.1.
 
 ### CISEC-01 · P2 · S — external GitHub Actions are selected by mutable tags
 
