@@ -148,7 +148,7 @@ jobs:
       CARGO_PROFILE_FASTBUILD_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@stable
       # Reclaim unrelated preinstalled SDKs before allocating swap. Retain
       # Rust, GCC/toolchain caches and every kernel build/configuration check.
       - name: Reclaim unrelated hosted-runner SDK disk space

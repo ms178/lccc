@@ -15,6 +15,18 @@ Per-area knobs: [`engineering/subsystems/`](engineering/subsystems/README.md).
 GCC 16.2 parity register: §12, based on
 [`docs/GCC16-PARITY-ASSESSMENT-2026-10-27.md`](docs/GCC16-PARITY-ASSESSMENT-2026-10-27.md).
 
+### Active campaign tracking (2026-12-11)
+
+The first 30-item ROI shortlist is in
+[`engineering/BACKLOG-CAMPAIGN-2026-12-11.md`](engineering/BACKLOG-CAMPAIGN-2026-12-11.md).
+It is anchored to `f7ce10d931957857f1876ad0422617391d7d44d6`, ranks only
+explicit ROI scores in the backlog material before §16 (dated 2026-12-15), and
+records a current-tree evidence anchor for every selection. §16 was outside the
+2026-12-11 campaign cutoff; revalidate its claims against the live tree before
+using them. This is a selection and validation queue, not a claim that 30 items
+are complete. The independent TOOLCHAIN-01 correction is in its first validated
+tranche; hosted GitHub checks remain required before closing it.
+
 **This file holds open work only, written so an implementation agent can start
 without asking questions.** An item with no reproducer or no stated acceptance
 test does not belong here. Re-run an item's reproducer before starting it; if it
