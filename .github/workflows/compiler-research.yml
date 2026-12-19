@@ -53,7 +53,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_toolchain_cache:
-        description: Also publish Rust 1.99.1 and Clang 23.1.7 hash-cache assets
+        description: Also publish Rust 1.100.1 and Clang 23.1.7 hash-cache assets
         type: boolean
         default: false
       patched_llvm_slp:
@@ -731,7 +731,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@stable
       - name: Identify the toolchain bundle for this runner image
         id: toolchain-key
         run: bash scripts/ci_toolchain_key.sh --github-output >> "$GITHUB_OUTPUT"

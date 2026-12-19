@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression coverage for scripts/rust_toolchain.sh.
+# Regression coverage for scripts/rust_toolchain.sh and the current-stable workflow policy.
 #
 # Keep manifest parsing and override precedence stable: a harness restore or
 # bisection must never silently pick whichever rustup default happened to be
@@ -77,3 +77,6 @@ for version, should_install, component_fail in [('stable', True, False), ('beta'
         assert (result.returncode != 0) == component_fail, (version, result.stderr)
 print('PASS bootstrap Rust freshness/component contracts: 6 scenarios')
 PYTEST
+
+python3 "$repo_root/scripts/check_rust_toolchain_policy.py" --self-test
+python3 "$repo_root/scripts/check_rust_toolchain_policy.py"

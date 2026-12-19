@@ -1,6 +1,6 @@
 # LCCC — High-Performance Native C Compiler & Optimizer
 
-LCCC is an experimental, high-performance C compiler and toolchain written in modern Rust (Rust 2024 Edition, Rust 1.80–1.98.1+). It features an end-to-end native compilation pipeline—from preprocessor, parser, and SSA intermediate representation (IR) to multi-target machine code generation, integrated assembler, and high-speed native ELF linker (`lccc-ld`).
+LCCC is an experimental, high-performance C compiler and toolchain written in modern Rust (Rust 2024 Edition; current stable Rust selected by `rust-toolchain.toml`, with no declared MSRV). It features an end-to-end native compilation pipeline—from preprocessor, parser, and SSA intermediate representation (IR) to multi-target machine code generation, integrated assembler, and high-speed native ELF linker (`lccc-ld`).
 
 LCCC is self-contained with zero external compiler or LLVM dependencies and is capable of compiling demanding production workloads, including the Linux kernel (6.18+), glibc, SQLite, zlib-ng, gzip, Expat, LZ4, and Zstandard.
 
@@ -149,7 +149,7 @@ All 39 benchmark outputs are verified for **100% byte-for-byte correctness and a
 ## Quickstart & Build Instructions
 
 ### Prerequisites
-- **Rust Toolchain:** Rust 1.80+ (Rust 2024 edition supported; recommended: Rust 1.98.1 stable).
+- **Rust Toolchain:** Current stable Rust from [`rust-toolchain.toml`](rust-toolchain.toml); the project declares no minimum supported Rust version.
 - **C Compiler & Linker:** Clang/GCC + `mold` (optional fast linker).
 
 ### Fast Development Build (`fastbuild`)
