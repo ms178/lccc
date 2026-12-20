@@ -4716,6 +4716,7 @@ fn build_coalesce_groups(
     segments: &[LiveInterval],
     eligible: &FxHashSet<u32>,
     param_ref_values: &FxHashSet<u32>,
+    folded_index_uses: &FxHashMap<u32, Vec<u32>>,
     ra_config: &RaConfig,
 ) -> FxHashMap<u32, Vec<u32>> {
     let mut parent: FxHashMap<u32, u32> = FxHashMap::default();
@@ -4800,14 +4801,14 @@ fn build_coalesce_groups(
             }
         }
     }
-    // Phi-eliminated multi-definition Copies are also phi webs.  Unlike
-    // ordinary Copy-edge coalescing, a multi-def destination may only share a
-    // home with its incoming values when their *actual live coverage* is
-    // pairwise disjoint; the accept loop below uses the liveness segments as
-    // that proof.  This recovers the register-home case for address indexes
-    // such as huffman_merge's v839/v886/v908, whose Copy definitions are
-    // mutually exclusive predecessor values but are not the narrow
-    // same-block latch shape handled by detect_phi_coalesce_groups.
+    // Phi-eliminated multi-definition Copies used as folded SIB indexes
+    // are also phi webs.  Restrict this extension to destinations explicitly
+    // named by the backend's folded-index map: unrelated Copy webs (including
+    // register-offset symbol webs) must keep the allocator's historical
+    // treatment.  Unlike ordinary Copy-edge coalescing, a multi-def
+    // destination may share a home with incoming values only when their
+    // *actual live coverage* is pairwise disjoint; the accept loop below uses
+    // the liveness segments as that proof.
     //
     // Fail closed: require every definition of the destination to be a Copy.
     // A mixed Copy/BinOp multi-def is not a phi-eliminated transport web.  A
@@ -4836,6 +4837,7 @@ fn build_coalesce_groups(
         if defs <= 1
             || copy_web_copy_count.get(&dest).copied() != Some(defs)
             || !eligible.contains(&dest)
+            || !folded_index_uses.contains_key(&dest)
         {
             continue;
         }
@@ -5345,12 +5347,15 @@ mod phi_eliminated_copy_web_tests {
         let liveness = compute_live_intervals(func);
         let iv_map = interval_map(&liveness);
         let eligible: FxHashSet<u32> = [1, 2, 3].into_iter().collect();
+        let mut folded = FxHashMap::default();
+        folded.insert(3, vec![4]);
         build_coalesce_groups(
             func,
             &iv_map,
             &liveness.segments,
             &eligible,
             &FxHashSet::default(),
+            &folded,
             &RaConfig::default(),
         )
         .into_values()
@@ -5370,6 +5375,27 @@ mod phi_eliminated_copy_web_tests {
         assert!(
             has_group(&groups, &[1, 2, 3]),
             "mutually exclusive incoming Copy values and their multi-def destination should share one home: {groups:?}"
+        );
+    }
+
+    #[test]
+    fn ordinary_multi_def_copy_web_is_not_changed_by_fold_specific_rule() {
+        let func = multi_copy_join(false, false);
+        let liveness = compute_live_intervals(&func);
+        let iv_map = interval_map(&liveness);
+        let eligible: FxHashSet<u32> = [1, 2, 3].into_iter().collect();
+        let groups = build_coalesce_groups(
+            &func,
+            &iv_map,
+            &liveness.segments,
+            &eligible,
+            &FxHashSet::default(),
+            &FxHashMap::default(),
+            &RaConfig::default(),
+        );
+        assert!(
+            !has_group(&groups.into_values().collect::<Vec<_>>(), &[1, 2, 3]),
+            "a non-folded multi-def Copy web must retain legacy allocation behaviour"
         );
     }
 
@@ -5973,6 +5999,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             &liveness.segments,
             &eligible,
             &param_ref_values,
+            &config.folded_index_uses,
             &config.ra_config,
         )
     } else {
