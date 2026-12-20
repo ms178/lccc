@@ -10974,6 +10974,7 @@ mod scale_ring_tests {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 mod safe_copy_index_root_tests {
     use super::*;
 
