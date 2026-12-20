@@ -4215,6 +4215,15 @@ mod folded_copy_index_home_tests {
         func.blocks = vec![
             block(
                 0,
+                Vec::new(),
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(
+                1,
                 vec![
                     def(1, 7),
                     Instruction::Copy {
@@ -4222,10 +4231,10 @@ mod folded_copy_index_home_tests {
                         src: Operand::Value(Value(1)),
                     },
                 ],
-                Terminator::Branch(BlockId(2)),
+                Terminator::Branch(BlockId(3)),
             ),
             block(
-                1,
+                2,
                 vec![
                     def(2, 19),
                     Instruction::Copy {
@@ -4233,11 +4242,11 @@ mod folded_copy_index_home_tests {
                         src: Operand::Value(Value(2)),
                     },
                 ],
-                Terminator::Branch(BlockId(2)),
+                Terminator::Branch(BlockId(3)),
             ),
-            block(2, join, Terminator::Return(Some(Operand::Value(Value(4))))),
+            block(3, join, Terminator::Return(Some(Operand::Value(Value(4))))),
         ];
-        func.next_value_id = 5;
+        func.next_value_id = 6;
         func
     }
 
