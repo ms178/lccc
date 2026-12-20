@@ -3911,7 +3911,6 @@ fn apply_physical_reg_hints(
 #[derive(Debug, Default)]
 struct SafeFoldedIndexHomes {
     values: FxHashSet<u32>,
-    multi_def_copy_roots: FxHashSet<u32>,
 }
 
 fn collect_safe_folded_index_homes(
@@ -3919,7 +3918,6 @@ fn collect_safe_folded_index_homes(
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
 ) -> SafeFoldedIndexHomes {
     let mut result = FxHashSet::default();
-    let mut multi_def_copy_roots = FxHashSet::default();
 
     // Build the value census once. The result feeds all admission shapes below
     // and is reused by register-priority scoring; in particular, a
@@ -4074,7 +4072,6 @@ fn collect_safe_folded_index_homes(
             && !stored_params.contains(&root)
         {
             result.insert(root);
-            multi_def_copy_roots.insert(root);
         }
     }
     // Walk back from every value the emitter folds as an index. The keys are
@@ -4161,10 +4158,7 @@ fn collect_safe_folded_index_homes(
     for &id in &chain {
         result.insert(id);
     }
-    SafeFoldedIndexHomes {
-        values: result,
-        multi_def_copy_roots,
-    }
+    SafeFoldedIndexHomes { values: result }
 }
 
 /// Value -> base values of the `GetElementPtr`s that read it as their *offset*
@@ -4683,7 +4677,6 @@ fn bump_folded_index_priority(
         // displaces the real value's register for no benefit — the Copy
         // is just a copy. The real value, if it needs a home, gets its
         // own boost through its own def chain.
-        let is_multi_def_copy_root = safe_homes.multi_def_copy_roots.contains(&range.value_id);
         let def_in_loop_or_copy = func.blocks.iter().enumerate().any(|(bi, block)| {
             let bs = liveness.block_starts[bi];
             let be = liveness.block_ends[bi];
@@ -4696,13 +4689,12 @@ fn bump_folded_index_priority(
                 if !is_def {
                     return false;
                 }
-                // A proven single-consumer multi-def Copy index is the
-                // exception: its SIB home is read at the access each
-                // iteration, so a loop-local Copy does not make the home
-                // redundant. Other loop-local or Copy values retain the
-                // conservative policy that protects Expat and RA-01.
-                (in_loop && !is_multi_def_copy_root)
-                    || (matches!(inst, Instruction::Copy { .. }) && !is_multi_def_copy_root)
+                // Loop-local definitions are rewritten each iteration and
+                // Copy destinations are merely materializations. Keep them
+                // under the established policy: the source/web may still
+                // receive a home through ordinary coalescing, but this pass
+                // must not force a second independent priority boost.
+                in_loop || matches!(inst, Instruction::Copy { .. })
             })
         });
         if def_in_loop_or_copy {
