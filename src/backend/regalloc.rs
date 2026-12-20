@@ -3908,11 +3908,60 @@ fn apply_physical_reg_hints(
     }
 }
 
+#[derive(Debug, Default)]
+struct SafeFoldedIndexHomes {
+    values: FxHashSet<u32>,
+    multi_def_copy_roots: FxHashSet<u32>,
+}
+
 fn collect_safe_folded_index_homes(
     func: &IrFunction,
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
-) -> FxHashSet<u32> {
+) -> SafeFoldedIndexHomes {
     let mut result = FxHashSet::default();
+    let mut multi_def_copy_roots = FxHashSet::default();
+
+    // Build the value census once. The result feeds all admission shapes below
+    // and is reused by register-priority scoring; in particular, a
+    // single-use arithmetic root must also have one definition before it can
+    // be treated as a fresh value rather than a phi-eliminated web.
+    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_srcs: FxHashSet<u32> = FxHashSet::default();
+    let mut stored_params: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for_each_operand_in_instruction(inst, |op| {
+                if let Operand::Value(v) = op {
+                    *use_counts.entry(v.0).or_insert(0) += 1;
+                }
+            });
+            if let Some(dest) = inst.dest() {
+                defs.insert(dest.0, inst);
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+            match inst {
+                Instruction::Copy { dest, src } => {
+                    *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+                    if let Operand::Value(source) = src {
+                        copy_srcs.insert(source.0);
+                    }
+                }
+                Instruction::ParamRef { dest, .. } => {
+                    stored_params.insert(dest.0);
+                }
+                _ => {}
+            }
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(v) = op {
+                *use_counts.entry(v.0).or_insert(0) += 1;
+            }
+        });
+    }
+    let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
     for block in &func.blocks {
         for inst in &block.instructions {
             let Instruction::BinOp {
@@ -3925,7 +3974,9 @@ fn collect_safe_folded_index_homes(
             else {
                 continue;
             };
-            if !folded_index_uses.contains_key(&dest.0) {
+            if !folded_index_uses.contains_key(&dest.0)
+                || def_counts.get(&dest.0).copied() != Some(1)
+            {
                 continue;
             }
             let mask = match (lhs, rhs) {
@@ -3940,19 +3991,11 @@ fn collect_safe_folded_index_homes(
             }
         }
     }
-    // RA-23 follow-up: fresh-arithmetic hidden indexes. A value whose def is
-    // a pure BinOp (URem/Shl/Add/... — born fresh each iteration, never a
-    // Copy/Phi web member) and whose SINGLE function-wide use feeds a folded
-    // GEP's offset chain. vsprintf number()'s digit loop: the URem remainder
-    // is the natural index of the digits load; keeping it eligible lets the
-    // caller-saved phases home it in %edx (born there at the fused div) and
-    // the load folds to `movsbl digits(,%edx),%eax` — GCC's shape, −5
-    // instructions per iteration. Single-use ⇒ the value is the source of
-    // no Copy and the dest of no Phi ⇒ no coalescing web ⇒ none of the RA-23
-    // materialization ambiguity the narrow And-mask exception guards against;
-    // the emitter still folds only when a physical home was actually
-    // assigned, and an unhomed value keeps its accumulator-flow shape.
-    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    // RA-23 follow-up: fresh arithmetic hidden indexes. Admit a pure
+    // BinOp only when it has exactly one definition and one visible use.
+    // The single-definition gate is essential: a multi-definition value may
+    // be a phi-eliminated web even when its last definition happens to be a
+    // BinOp, so single-use alone is not proof of a fresh arithmetic value.
     for block in &func.blocks {
         for inst in &block.instructions {
             for_each_operand_in_instruction(inst, |op| {
@@ -3971,7 +4014,8 @@ fn collect_safe_folded_index_homes(
         for inst in &block.instructions {
             if let Instruction::BinOp { dest, .. } = inst {
                 if folded_index_uses.contains_key(&dest.0)
-                    && use_counts.get(&dest.0).copied() == Some(1)
+                    && def_counts.get(&dest.0).copied() == Some(1)
+                    && single_use(dest.0)
                 {
                     result.insert(dest.0);
                 }
@@ -4024,57 +4068,6 @@ fn collect_safe_folded_index_homes(
     // home was actually assigned (`can_indexed_addr_fold` re-checks
     // `get_phys_reg_for_value`), and an unhomed value keeps its
     // accumulator-flow shape.
-    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            for_each_operand_in_instruction(inst, |op| {
-                if let Operand::Value(v) = op {
-                    *use_counts.entry(v.0).or_insert(0) += 1;
-                }
-            });
-        }
-        for_each_operand_in_terminator(&block.terminator, |op| {
-            if let Operand::Value(v) = op {
-                *use_counts.entry(v.0).or_insert(0) += 1;
-            }
-        });
-    }
-    let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
-    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                defs.insert(dest.0, inst);
-                *def_counts.entry(dest.0).or_insert(0) += 1;
-            }
-            if let Instruction::Copy { dest, .. } = inst {
-                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut copy_srcs: FxHashSet<u32> = FxHashSet::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Instruction::Copy {
-                src: Operand::Value(v),
-                ..
-            } = inst
-            {
-                copy_srcs.insert(v.0);
-            }
-        }
-    }
-    let stored_params: FxHashSet<u32> = func
-        .blocks
-        .iter()
-        .flat_map(|b| b.instructions.iter())
-        .filter_map(|inst| match inst {
-            Instruction::ParamRef { dest, .. } => Some(dest.0),
-            _ => None,
-        })
-        .collect();
-    let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
     // A phi-eliminated index is a real register candidate only when it is
     // consumed once by the visible Cast/GEP peel, has multiple definitions
     // and every definition is a Copy.  The folded Load/Store consumer is
@@ -4095,6 +4088,7 @@ fn collect_safe_folded_index_homes(
             && !stored_params.contains(&root)
         {
             result.insert(root);
+            multi_def_copy_roots.insert(root);
         }
     }
     // Walk back from every value the emitter folds as an index. The keys are
@@ -4181,7 +4175,10 @@ fn collect_safe_folded_index_homes(
     for &id in &chain {
         result.insert(id);
     }
-    result
+    SafeFoldedIndexHomes {
+        values: result,
+        multi_def_copy_roots,
+    }
 }
 
 /// Value -> base values of the `GetElementPtr`s that read it as their *offset*
