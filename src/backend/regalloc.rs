@@ -4852,6 +4852,7 @@ struct CopyWebCensus {
     use_count: FxHashMap<u32, u32>,
     copy_dests: FxHashSet<u32>,
     copy_def_count: FxHashMap<u32, u32>,
+    copy_sources: Vec<(u32, u32)>,
 }
 
 fn collect_copy_web_census(func: &IrFunction) -> CopyWebCensus {
@@ -4861,9 +4862,12 @@ fn collect_copy_web_census(func: &IrFunction) -> CopyWebCensus {
             if let Some(dest) = inst.dest() {
                 *census.def_count.entry(dest.0).or_insert(0) += 1;
             }
-            if let Instruction::Copy { dest, .. } = inst {
+            if let Instruction::Copy { dest, src } = inst {
                 census.copy_dests.insert(dest.0);
                 *census.copy_def_count.entry(dest.0).or_insert(0) += 1;
+                if let Operand::Value(source) = src {
+                    census.copy_sources.push((dest.0, source.0));
+                }
             }
             inst.for_each_used_value(|value| {
                 *census.use_count.entry(value).or_insert(0) += 1;
@@ -4877,39 +4881,27 @@ fn collect_copy_web_census(func: &IrFunction) -> CopyWebCensus {
 }
 
 fn collect_folded_copy_web_edges(
-    func: &IrFunction,
     eligible: &FxHashSet<u32>,
     param_ref_values: &FxHashSet<u32>,
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
     census: &CopyWebCensus,
 ) -> Vec<(u32, u32)> {
     let mut edges = Vec::new();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            let Instruction::Copy {
-                dest,
-                src: Operand::Value(source),
-            } = inst
-            else {
-                continue;
-            };
-            let dest_id = dest.0;
-            let source_id = source.0;
-            let definitions = census.def_count.get(&dest_id).copied().unwrap_or(0);
-            if definitions <= 1
-                || census.copy_def_count.get(&dest_id).copied() != Some(definitions)
-                || census.use_count.get(&dest_id).copied() != Some(1)
-                || !eligible.contains(&dest_id)
-                || !eligible.contains(&source_id)
-                || param_ref_values.contains(&source_id)
-                || folded_index_uses
-                    .get(&dest_id)
-                    .is_none_or(|consumers| consumers.len() != 1)
-            {
-                continue;
-            }
-            edges.push((dest_id, source_id));
+    for &(dest_id, source_id) in &census.copy_sources {
+        let definitions = census.def_count.get(&dest_id).copied().unwrap_or(0);
+        if definitions <= 1
+            || census.copy_def_count.get(&dest_id).copied() != Some(definitions)
+            || census.use_count.get(&dest_id).copied() != Some(1)
+            || !eligible.contains(&dest_id)
+            || !eligible.contains(&source_id)
+            || param_ref_values.contains(&source_id)
+            || folded_index_uses
+                .get(&dest_id)
+                .is_none_or(|consumers| consumers.len() != 1)
+        {
+            continue;
         }
+        edges.push((dest_id, source_id));
     }
     edges
 }
@@ -4981,7 +4973,6 @@ fn build_coalesce_groups(
     // folded-index Copy-web admission. The helpers keep this phase compact.
     let census = collect_copy_web_census(func);
     let folded_copy_web_edges = collect_folded_copy_web_edges(
-        func,
         eligible,
         param_ref_values,
         folded_index_uses,
