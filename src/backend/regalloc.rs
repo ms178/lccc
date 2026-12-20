@@ -5249,7 +5249,7 @@ fn build_coalesce_groups(
 #[cfg(test)]
 mod phi_eliminated_copy_web_tests {
     use super::*;
-    use crate::ir::reexports::{BasicBlock, BlockId};
+    use crate::ir::reexports::{BasicBlock, BlockId, Value};
 
     fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
         BasicBlock {
