@@ -385,19 +385,6 @@ def main() -> int:
             huffman = assembly(args.lccc, HUFFMAN, work, disabled, ["-O2", "-std=gnu17"])
             if fixture is None or huffman is None:
                 return 1
-            if not disabled:
-                huffman_lines = function(huffman, HUFFMAN_FUNCTION)
-                huffman_faults_now = huffman_faults(huffman_lines or [], HUFFMAN_CEILING)
-                if huffman_faults_now:
-                    print(
-                        f"[HUFFMAN-DIAGNOSTIC] {HUFFMAN_FUNCTION}: "
-                        f"{len(instructions(huffman_lines or []))} instructions; "
-                        f"faults={huffman_faults_now}",
-                        flush=True,
-                    )
-                    print("[HUFFMAN-DIAGNOSTIC-BEGIN]", flush=True)
-                    print("\n".join(huffman_lines or []), flush=True)
-                    print("[HUFFMAN-DIAGNOSTIC-END]", flush=True)
             checks = [
                 (
                     name,
