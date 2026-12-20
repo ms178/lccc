@@ -4972,12 +4972,8 @@ fn build_coalesce_groups(
     // One function-wide def/use census feeds the loop-latch proof and the
     // folded-index Copy-web admission. The helpers keep this phase compact.
     let census = collect_copy_web_census(func);
-    let folded_copy_web_edges = collect_folded_copy_web_edges(
-        eligible,
-        param_ref_values,
-        folded_index_uses,
-        &census,
-    );
+    let folded_copy_web_edges =
+        collect_folded_copy_web_edges(eligible, param_ref_values, folded_index_uses, &census);
     let CopyWebCensus {
         def_count,
         use_count,
@@ -26115,12 +26111,18 @@ mod fold_defer_tests {
         // register to stay free, so folding it removes the scale.
         let keyed: FxHashMap<u32, Vec<u32>> = [(2u32, vec![4, 5])].into_iter().collect();
         let homes = collect_safe_folded_index_homes(&build(true), &keyed);
-        assert!(homes.values.contains(&2), "unfree Cast arm missing: {homes:?}");
+        assert!(
+            homes.values.contains(&2),
+            "unfree Cast arm missing: {homes:?}"
+        );
 
         // LOSS: the same cast over a single-use source is a free rename --
         // the allocator reuses the source's register and emits nothing.
         let homes = collect_safe_folded_index_homes(&build(false), &keyed);
-        assert!(!homes.values.contains(&2), "free-rename cast admitted: {homes:?}");
+        assert!(
+            !homes.values.contains(&2),
+            "free-rename cast admitted: {homes:?}"
+        );
 
         // The `BinOp` arm must survive: a single-use folded `i + k` key is
         // exactly what an unrolled four-limb access folds. Re-point the `Shl`
@@ -26141,7 +26143,10 @@ mod fold_defer_tests {
         }
         let unrolled: FxHashMap<u32, Vec<u32>> = [(6u32, vec![4, 5])].into_iter().collect();
         let homes = collect_safe_folded_index_homes(&unrolled_f, &unrolled);
-        assert!(homes.values.contains(&6), "single-use BinOp arm lost: {homes:?}");
+        assert!(
+            homes.values.contains(&6),
+            "single-use BinOp arm lost: {homes:?}"
+        );
     }
 
     /// `p = param; a = p+8; b = p+16; return *a + *b` — both GEPs are
