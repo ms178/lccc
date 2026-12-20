@@ -148,6 +148,14 @@ body's block-local work, in admission order:
    structural-auto-arming remaining cost `<= MAX_SPAN_REMCOST`), and has at
    most `MAX_VALVE_SPAN_FUTURE_USES` (2) remaining use points — fewest
    future uses first, ties to the farthest next use (Braun–Hack MIN). The
+   valve has one position-aware relief on that core (PERF-03): a
+   `slot_operand_only` span
+   (every use folds into a compare/FP operand with zero reload
+   instructions) with exactly one remaining use and remaining weighted cost
+   at most the incoming's is evictable even above `MAX_SPAN_REMCOST`. That
+   restores `fannkuch`'s pre-fix register layout (byte-identical binary)
+   without admitting hotter or multi-use slot-only spans that change
+   `gzip_longest_match` or `zlib_ng_huffman_heap`. The
    valve does **not** reapply the admission-only exposed-read ceiling or
    cost bar: both were measured as perturbations on `zlib_ng_huffman_heap`
    (full parity: 2.10 % slower, p=1.94e-05, `huffman_merge` 210/61 ->

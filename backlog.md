@@ -3041,12 +3041,16 @@ pre-fix baseline, and preserves the `gzip_longest_match` win. The admission
 cap still enforces the exposed-read ceiling and cost bar at definition, so
 the whole-loop admission policy remains intact.
 
-**Plan / deferred.** Do not re-enable whole-policy parity on the valve without
-a cost model for the position-sparse span that the valve chooses in
-`huffman_merge`. If revisited, rank or gate valve victims by the incoming's
-value against the victim's remaining weighted cost (the existing cost-aware
-valve direction), then re-measure `zlib_ng_huffman_heap`, `gzip_longest_match`
-and `ra01_global_match_probe`.
+**Plan / deferred.** The position-aware valve relief added with PERF-03
+(`slot_operand_only && future_uses == 1 && victim_remaining_cost <= incoming_remaining_cost`)
+only gates single-use slot-operand spans under structural auto-arming; it is
+not admission-policy parity and leaves `zlib_ng_huffman_heap` and
+`gzip_longest_match` byte-identical to the PERF-01 state. Do not re-enable
+whole-policy parity on the valve without a cost model for the position-sparse
+span that the valve chooses in `huffman_merge`. If revisited, rank or gate
+valve victims by the incoming's value against the victim's remaining weighted
+cost beyond the existing single-use slot-only relief, then re-measure
+`zlib_ng_huffman_heap`, `gzip_longest_match` and `ra01_global_match_probe`.
 
 **Reproducer (2026-12-19).** Add `span_exposed_uses <= MAX_SPAN_EXPOSED_USES`
 and `(span_cost_bar == 0 || remaining_cost(incoming.start) < span_cost_bar)`
@@ -3064,35 +3068,6 @@ byte-identical binary.
 `gzip_longest_match` improvement intact.
 
 **Effort** M · **ROI** 2.4.
-
-### PERF-03 · P3 · R — fold-guard valve layout leaves a 0.9 % fannkuch regression
-
-**Why.** With the PERF-01 fold guard active the `fannkuch` benchmark emits
-128 instructions instead of 129 with the same 9 stack references, yet paired
-interleaved timing is **1.41 % slower** at the median (ratio 1.01407, min
-1.01251, 21 rounds, sign-test p=2.10e-05, outputs identical). The assembly diff
-is a register-layout shift: the baseline keeps `%r14d` on the outer loop
-(`xorl %r14d,%r14d`) while the fixed build spills that value to
-`8(%rsp)` and moves another pointer from `%rbp` to `%rbx`; victim choice
-changed when the folded-read span stopped being evictable. This is a
-deferred layout cost of the PERF-01 fix, not a correctness issue.
-
-**Plan.** Evaluate a position-aware victim rank (remaining cost or next-use
-spacing) inside `find_span_valve_victim` that keeps the fold guard and
-restores `fannkuch`'s baseline register assignment without changing
-`gzip_longest_match`, `sha256_transform` or the `ra01` probe.
-
-**Reproducer.** Build the pre-fix commit in a worktree
-(`git worktree add /tmp/lccc-pre f7ce10d9 && scripts/build_lccc_fast.sh`)
-and compare `-O2 tests/benchmark/programs/fannkuch.c` binaries with
-`scripts/paired_ab.py` (21 rounds, 4 warm-up); diff the `-S` output
-(`xorl %r14d,%r14d` vs `movq $0,8(%rsp)`).
-
-**Accept.** `fannkuch` is no slower than the pre-fix binary in paired A/B
-(median and min agree) while `check_reg_off_sym_fold.sh` passes and
-`gzip_longest_match` keeps its measured speedup.
-
-**Effort** M · **ROI** 2.1.
 
 ### CISEC-01 · P2 · S — external GitHub Actions are selected by mutable tags
 
