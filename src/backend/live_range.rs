@@ -2353,22 +2353,25 @@ impl LinearScanAllocator {
         best_idx
     }
 
-    /// Demotion rules shared by the admission cap and the span-pressure
-    /// valve at a scan position whose remaining weighted cost is
-    /// `remaining`:
+    /// Shape predicates shared by both demotion paths:
     ///
     /// * recurrence-carried webs keep their home (demoting them puts the
     ///   spill store→reload on the carried dependence chain);
     /// * folded in-loop reads (`span_in_loop_uses > span_exposed_uses`)
     ///   keep their home: spilling destroys the memory-operand fold and
-    ///   stages the base in a register before every use (PERF-01);
-    /// * under structural auto-arming the remaining cost must be trivial
-    ///   (`MAX_SPAN_REMCOST`); the explicit reserve knob keeps the
-    ///   bar-only contract.
+    ///   stages the base in a register before every use (PERF-01).
+    fn span_demotion_shape_allowed(range: &LiveRange) -> bool {
+        !range.span_recurrence && range.span_exposed_uses >= range.span_in_loop_uses
+    }
+
+    /// Demotion core shared by the admission cap and the span-pressure
+    /// valve at a scan position whose remaining weighted cost is
+    /// `remaining`: the shared shape predicates plus the truncation-cost
+    /// ceiling under structural auto-arming (`MAX_SPAN_REMCOST`). The
+    /// explicit reserve knob keeps the bar-only contract.
     fn span_demotion_core_allowed(&self, range: &LiveRange, remaining: u64) -> bool {
         let structural_arm = self.ra_config.loop_span_reserve == 0;
-        !range.span_recurrence
-            && range.span_exposed_uses >= range.span_in_loop_uses
+        Self::span_demotion_shape_allowed(range)
             && (!structural_arm || remaining <= MAX_SPAN_REMCOST)
     }
 
@@ -2383,10 +2386,11 @@ impl LinearScanAllocator {
             && (range.span_cost_bar == 0 || remaining < range.span_cost_bar)
     }
 
-    /// Valve eligibility: the shared core evaluated at the incoming
-    /// range's start. The admission-only exposed-use cap and cost bar
-    /// are intentionally not reapplied here. The valve already bounds
-    /// the victim's remaining future uses
+    /// Valve eligibility: the shared demotion core evaluated at the
+    /// incoming range's start, plus a position-aware relief for a
+    /// slot-operand-only span. The admission-only exposed-use cap and
+    /// cost bar are intentionally not reapplied here. The valve already
+    /// bounds the victim's remaining future uses
     /// (`MIN/MAX_VALVE_SPAN_FUTURE_USES`) and remaining weighted cost;
     /// repeating the whole-loop admission policy at an eviction point
     /// over-protects spans at real short-range pressure (measured: the
@@ -2394,8 +2398,29 @@ impl LinearScanAllocator {
     /// combined admission-only gates by 2.1%, while removing no hot
     /// stack traffic, and the bar gate perturbed the same register
     /// layout without a win).
-    fn span_valve_demotion_allowed(&self, range: &LiveRange, pos: u32) -> bool {
-        self.span_demotion_core_allowed(range, range.remaining_cost(pos))
+    ///
+    /// Position-aware relief (PERF-03): a slot-operand-only span's uses
+    /// are servable from its spill slot with zero instructions, so one
+    /// remaining use is cheap even when its weighted cost exceeds
+    /// `MAX_SPAN_REMCOST` (fannkuch's fold-readmit victims sit at 1000).
+    /// Grant it only under structural auto-arming (the only arm whose
+    /// core applies the cost ceiling), for exactly one remaining use, and
+    /// only when the victim's remaining weighted cost is no greater than
+    /// the incoming's — the victim is then no hotter than the range
+    /// taking its register. Higher-cost, multi-use and ordinary reload
+    /// spans stay excluded, preserving the gzip_longest_match win and
+    /// the byte-identical zlib_ng_huffman_heap baseline.
+    fn span_valve_demotion_allowed(&self, range: &LiveRange, incoming: &LiveRange) -> bool {
+        let pos = incoming.start;
+        let remaining = range.remaining_cost(pos);
+        if self.span_demotion_core_allowed(range, remaining) {
+            return true;
+        }
+        self.ra_config.loop_span_reserve == 0
+            && Self::span_demotion_shape_allowed(range)
+            && range.slot_operand_only
+            && Self::future_uses(range, pos) == 1
+            && remaining <= incoming.remaining_cost(pos)
     }
 
     /// Allocate one range: expire → hint/free register → evict or spill.
@@ -2873,13 +2898,15 @@ impl LinearScanAllocator {
     /// range with the fewest future use points at the incoming's start,
     /// provided that count is within
     /// `MIN_VALVE_SPAN_FUTURE_USES..=MAX_VALVE_SPAN_FUTURE_USES` and the
-    /// span passes the shared demotion core
-    /// (`span_valve_demotion_allowed`). Ties break to the farthest next
-    /// use (Braun–Hack MIN: the victim whose register is least urgently
-    /// needed). Falls through to the ordinary eviction when no span
-    /// qualifies — today's behavior for every loop whose spans carry
-    /// recurrences or still have reads to serve (sha256's schedule,
-    /// fannkuch's counters, matmul's base pointers).
+    /// span passes the valve demotion gate
+    /// (`span_valve_demotion_allowed`: shared core plus the PERF-03
+    /// position-aware relief for single-use slot-operand-only spans).
+    /// Ties break to the farthest next use (Braun–Hack MIN: the victim
+    /// whose register is least urgently needed). Falls through to the
+    /// ordinary eviction when no span qualifies — today's behavior for
+    /// every loop whose spans carry recurrences or still have reads to
+    /// serve (sha256's schedule, fannkuch's counters, matmul's base
+    /// pointers).
     fn find_span_valve_victim(&self, incoming: &LiveRange) -> Option<usize> {
         let mut best_idx: Option<usize> = None;
         let mut best_future = u32::MAX;
@@ -2887,7 +2914,7 @@ impl LinearScanAllocator {
         for (idx, interval) in self.active.iter().enumerate() {
             let victim = &interval.range;
             if !victim.spans_loop
-                || !self.span_valve_demotion_allowed(victim, incoming.start)
+                || !self.span_valve_demotion_allowed(victim, incoming)
                 || !self.register_steal_is_safe(victim.value_id, incoming)
             {
                 continue;
@@ -4543,6 +4570,104 @@ mod tests {
         assert!(
             alloc.assignments.contains_key(&1),
             "span over MAX_SPAN_REMCOST keeps its home under auto-arming"
+        );
+        assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_positional_relief_allows_single_use_slot_only_span_at_equal_cost() {
+        // PERF-03 / fannkuch shape: the span's only remaining use is deep
+        // in loops (weight 1000 > MAX_SPAN_REMCOST) but servable directly
+        // from its slot as a zero-instruction memory operand, and the
+        // incoming short's remaining weighted cost is at least as high.
+        // The positional relief lets the valve hand the register over.
+        let mut span = valve_span(1, vec![100, 300]);
+        span.set_uses_weighted(vec![100, 300], vec![10, 1000]);
+        span.slot_operand_only = true;
+        let mut short = lr(2, 120, 130, vec![125], 20);
+        short.set_uses_weighted(vec![125], vec![1000]);
+        let mut alloc = LinearScanAllocator::new_with_config(
+            vec![span, short],
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            !alloc.assignments.contains_key(&1),
+            "single-use slot-only span at or below the incoming's cost is evicted"
+        );
+        assert!(
+            alloc.assignments.contains_key(&2),
+            "incoming short takes the register"
+        );
+        assert!(alloc.spill_slots.contains_key(&1));
+    }
+
+    #[test]
+    fn valve_positional_relief_rejects_span_hotter_than_incoming() {
+        // Same single-use slot-only shape, but the victim's remaining
+        // weighted cost (2000) exceeds the incoming short's (1000): the
+        // relief must not trade a hotter span for a colder incoming.
+        let mut span = valve_span(1, vec![100, 300]);
+        span.set_uses_weighted(vec![100, 300], vec![10, 2000]);
+        span.slot_operand_only = true;
+        let mut short = lr(2, 120, 130, vec![125], 20);
+        short.set_uses_weighted(vec![125], vec![1000]);
+        let mut alloc = LinearScanAllocator::new_with_config(
+            vec![span, short],
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            alloc.assignments.contains_key(&1),
+            "span hotter than the incoming keeps its home"
+        );
+        assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_positional_relief_requires_a_single_future_use() {
+        // Two remaining uses, even at the incoming's weighted cost and
+        // inside the valve's general MAX_VALVE_SPAN_FUTURE_USES bound:
+        // the relief is limited to the one-reload slot-only case.
+        let mut span = valve_span(1, vec![100, 300, 900]);
+        span.set_uses_weighted(vec![100, 300, 900], vec![10, 500, 500]);
+        span.slot_operand_only = true;
+        let mut short = lr(2, 120, 130, vec![125], 20);
+        short.set_uses_weighted(vec![125], vec![1000]);
+        let mut alloc = LinearScanAllocator::new_with_config(
+            vec![span, short],
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            alloc.assignments.contains_key(&1),
+            "two remaining uses disqualify the positional relief"
+        );
+        assert!(!alloc.assignments.contains_key(&2));
+    }
+
+    #[test]
+    fn valve_positional_relief_requires_slot_operand_only() {
+        // One remaining use at the incoming's cost, but the span's uses
+        // need real reload instructions rather than zero-instruction slot
+        // operands: it must stay homed.
+        let mut span = valve_span(1, vec![100, 300]);
+        span.set_uses_weighted(vec![100, 300], vec![10, 1000]);
+        span.slot_operand_only = false;
+        let mut short = lr(2, 120, 130, vec![125], 20);
+        short.set_uses_weighted(vec![125], vec![1000]);
+        let mut alloc = LinearScanAllocator::new_with_config(
+            vec![span, short],
+            vec![PhysReg(1)],
+            &std::sync::Arc::new(RaConfig::default()),
+        );
+        alloc.run();
+        assert!(
+            alloc.assignments.contains_key(&1),
+            "ordinary reload span keeps its home over MAX_SPAN_REMCOST"
         );
         assert!(!alloc.assignments.contains_key(&2));
     }

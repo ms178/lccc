@@ -231,10 +231,39 @@ anyway (the bullet carries the *why*).
   slowed `zlib_ng_huffman_heap` 2.10 % (25 rounds, p=1.94e-05;
   `huffman_merge` 210/61 -> 213/59). Fold-guard side effect: `fannkuch`
   1.41 % slower (21 rounds, p=2.10e-05) from a `%r14d`/`%rbx` layout shift;
-  deferred as PERF-03 in `backlog.md`. Gates:
+  deferred as PERF-03 in `backlog.md` (resolved 2026-12-20 below). Gates:
   `tests/regression/check_reg_off_sym_fold.sh` RA-01 stack row
   (mutation-verified: pre-fix binary fails `stack 6 > 4`), 5 new valve unit
   tests, full strict oracle gate 0 failures.
+- **[PERF-03, 2026-12-20]** PERF-01's fold/remcost guards left `fannkuch`
+  with the same spills (`[136, 144, 218]`) but a changed layout (`%r14d`
+  outer-loop register moved to `%rbx`, `%rbp`/`%rsp` shift) that measured
+  1.41 % slower. Root cause: `fannkuch`'s fold-readmit victims `v80` and
+  `v267` are `slot_operand_only` spans with one remaining use and remaining
+  weighted cost 1000, exactly equal to the incoming short's remaining cost
+  (`v284@62` and `v153@110` both 1000); the core's `MAX_SPAN_REMCOST = 100`
+  rejected them, though their slot operand serves the single remaining use
+  with zero reload instructions. Fix: split out
+  `span_demotion_shape_allowed` (`!span_recurrence`, exposed >= in-loop) and
+  let `span_valve_demotion_allowed` accept a position-aware relief under
+  structural auto-arming when `slot_operand_only && future_uses == 1 &&
+  victim_remaining_cost <= incoming_remaining_cost`. Broad slot-only relief
+  or dropping the single-use bound regressed `gzip_longest_match` (measured
+  full-link paired A/B: unconditional relief ~4 % slower, cost-only relief
+  ~24 % slower) by re-admitting hotter/multi-use slots, so both bounds are
+  required. Result (full-link benchmarks, clean PRE worktree): `fannkuch`
+  and `zlib_ng_huffman_heap` binaries byte-identical to PRE (sha
+  `e8601526…` / `6d2f011f…`; `huffman_merge` remains 210/61),
+  `gzip_longest_match` binary byte-identical to the PERF-01 state (sha
+  `d7cb1a65…`) and paired A/B vs fresh PRE is **3.97 % faster** (31 rounds,
+  p=9.31e-10, median and min agree, rc=0 / 83-byte stdout match).
+  `check_reg_off_sym_fold.sh` passes (RA-01 73 insns / 2 stack refs), strict
+  oracle gate 0 failures, 4 new positional-relief valve unit tests
+  (mutation-verified: disabling the relief or dropping the cost,
+  single-use, or slot-only bound fails its paired test). PERF-03
+  removed from `backlog.md`; PERF-02 (full admission-policy parity) stays
+  deferred because this relief is deliberately narrower than reapplying the
+  admission cap/bar.
 
 ## Optimizer (IR passes)
 
