@@ -4252,11 +4252,7 @@ mod folded_copy_index_home_tests {
                 ],
                 Terminator::Branch(BlockId(2)),
             ),
-            block(
-                2,
-                join,
-                Terminator::Return(Some(Operand::Value(Value(4)))),
-            ),
+            block(2, join, Terminator::Return(Some(Operand::Value(Value(4))))),
         ];
         func.next_value_id = 5;
         func
@@ -5021,7 +5017,9 @@ fn build_coalesce_groups(
             || use_count.get(&dest).copied() != Some(1)
             || !eligible.contains(&dest)
             || !folded_index_uses.contains_key(&dest)
-            || folded_index_uses.get(&dest).is_none_or(|consumers| consumers.len() != 1)
+            || folded_index_uses
+                .get(&dest)
+                .is_none_or(|consumers| consumers.len() != 1)
         {
             continue;
         }
