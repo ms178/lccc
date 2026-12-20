@@ -4088,6 +4088,9 @@ fn collect_safe_folded_index_homes(
         if definitions > 1
             && copy_def_counts.get(&root).copied() == Some(definitions)
             && single_use(root)
+            && folded_index_uses
+                .get(&root)
+                .is_some_and(|consumers| consumers.len() == 1)
             && !copy_srcs.contains(&root)
             && !stored_params.contains(&root)
         {
@@ -4190,6 +4193,132 @@ fn collect_safe_folded_index_homes(
 /// consumer dead. Sound by construction — the refinement only ever *clears* a
 /// hazard whose consumer set is provably dead, and only when the consumer's
 /// base actually has a home.
+#[cfg(test)]
+mod folded_copy_index_home_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, Value};
+
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn def(dest: u32, value: i32) -> Instruction {
+        Instruction::BinOp {
+            dest: Value(dest),
+            op: IrBinOp::Add,
+            lhs: Operand::Const(IrConst::I32(value)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }
+    }
+
+    fn copy_index(extra: Option<Instruction>) -> IrFunction {
+        let mut func = IrFunction::new("folded_copy_index".into(), IrType::I64, vec![], false);
+        let mut join = vec![Instruction::Cast {
+            dest: Value(4),
+            src: Operand::Value(Value(3)),
+            from_ty: IrType::I32,
+            to_ty: IrType::I64,
+        }];
+        if let Some(inst) = extra {
+            join.push(inst);
+        }
+        func.blocks = vec![
+            block(
+                0,
+                vec![
+                    def(1, 7),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(1)),
+                    },
+                ],
+                Terminator::Branch(BlockId(2)),
+            ),
+            block(
+                1,
+                vec![
+                    def(2, 19),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                    },
+                ],
+                Terminator::Branch(BlockId(2)),
+            ),
+            block(
+                2,
+                join,
+                Terminator::Return(Some(Operand::Value(Value(4)))),
+            ),
+        ];
+        func.next_value_id = 5;
+        func
+    }
+
+    fn folded(consumers: Vec<u32>) -> FxHashMap<u32, Vec<u32>> {
+        [(3, consumers)].into_iter().collect()
+    }
+
+    #[test]
+    fn single_use_multi_def_copy_index_is_a_safe_home() {
+        let func = copy_index(None);
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![5]));
+        assert!(
+            safe.contains(&3),
+            "a one-use, all-Copy multi-def root with one SIB consumer must be homeable: {safe:?}"
+        );
+    }
+
+    #[test]
+    fn multi_use_multi_def_copy_index_is_not_a_safe_home() {
+        let func = copy_index(Some(Instruction::Cmp {
+            dest: Value(5),
+            op: crate::ir::reexports::IrCmpOp::Ne,
+            lhs: Operand::Value(Value(3)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }));
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![6]));
+        assert!(
+            !safe.contains(&3),
+            "a root with another visible use must not get a dedicated index home: {safe:?}"
+        );
+    }
+
+    #[test]
+    fn multi_def_copy_index_with_multiple_fold_consumers_is_not_safe() {
+        let func = copy_index(None);
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![5, 6]));
+        assert!(
+            !safe.contains(&3),
+            "multiple hidden consumers need the ordinary RA-23 proof: {safe:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_definition_copy_index_is_not_a_safe_home() {
+        let func = copy_index(Some(Instruction::BinOp {
+            dest: Value(3),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(1)),
+            rhs: Operand::Const(IrConst::I32(1)),
+            ty: IrType::I32,
+        }));
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![6]));
+        assert!(
+            !safe.contains(&3),
+            "all definitions must be Copies before the phi-eliminated home rule applies: {safe:?}"
+        );
+    }
+}
+
 fn collect_gep_offset_bases(func: &IrFunction) -> FxHashMap<u32, Vec<u32>> {
     let mut out: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     for block in &func.blocks {
