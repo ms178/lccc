@@ -4980,6 +4980,13 @@ fn build_coalesce_groups(
     // One function-wide def/use census feeds the loop-latch proof and the
     // folded-index Copy-web admission. The helpers keep this phase compact.
     let census = collect_copy_web_census(func);
+    let folded_copy_web_edges = collect_folded_copy_web_edges(
+        func,
+        eligible,
+        param_ref_values,
+        folded_index_uses,
+        &census,
+    );
     let CopyWebCensus {
         def_count,
         use_count,
@@ -5019,13 +5026,7 @@ fn build_coalesce_groups(
     // index webs. The normal liveness-segment acceptance below remains the
     // proof that incoming sources are never simultaneously live with the
     // destination's value.
-    for (dest, source) in collect_folded_copy_web_edges(
-        func,
-        eligible,
-        param_ref_values,
-        folded_index_uses,
-        &census,
-    ) {
+    for (dest, source) in folded_copy_web_edges {
         web_parent.entry(dest).or_insert(dest);
         web_parent.entry(source).or_insert(source);
         let rd = wfind(&mut web_parent, dest);
