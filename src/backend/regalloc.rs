@@ -4040,10 +4040,16 @@ fn collect_safe_folded_index_homes(
         });
     }
     let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Some(dest) = inst.dest() {
                 defs.insert(dest.0, inst);
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
             }
         }
     }
@@ -4069,6 +4075,25 @@ fn collect_safe_folded_index_homes(
         })
         .collect();
     let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
+    // A phi-eliminated index is a real register candidate only when it is
+    // consumed once by the visible Cast/GEP peel, has multiple definitions
+    // and every definition is a Copy.  The folded Load/Store consumer is
+    // supplied separately by folded_index_uses; the hidden-read liveness
+    // extension keeps this home alive to that actual access.  Restricting the
+    // rule to a single visible use avoids promoting loop-carried values such
+    // as RA-01's repeatedly observed match index, which needs its existing
+    // allocation and register-offset cost model.
+    for &root in folded_index_uses.keys() {
+        let definitions = def_counts.get(&root).copied().unwrap_or(0);
+        if definitions > 1
+            && copy_def_counts.get(&root).copied() == Some(definitions)
+            && single_use(root)
+            && !copy_srcs.contains(&root)
+            && !stored_params.contains(&root)
+        {
+            result.insert(root);
+        }
+    }
     // Walk back from every value the emitter folds as an index. The keys are
     // sorted only so the dump below is deterministic; membership does not
     // depend on iteration order.
@@ -4519,6 +4544,31 @@ fn bump_folded_index_priority(
     if ra_config.no_index_home {
         return;
     }
+    // Copy-index roots admitted by collect_safe_folded_index_homes are
+    // multi-def, all-Copy values with one visible use and one folded access.
+    // They are the narrow case where homing is useful: the destination's
+    // register is read directly by the single SIB consumer, even though each
+    // loop iteration may redefine it via a Copy.
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+        }
+    }
+    let multi_def_copy_roots: FxHashSet<u32> = safe_homes
+        .iter()
+        .copied()
+        .filter(|value| {
+            let defs = def_counts.get(value).copied().unwrap_or(0);
+            defs > 1 && copy_def_counts.get(value).copied() == Some(defs)
+        })
+        .collect();
     for range in ranges {
         if !safe_homes.contains(&range.value_id) {
             continue;
@@ -4541,6 +4591,7 @@ fn bump_folded_index_priority(
         // displaces the real value's register for no benefit — the Copy
         // is just a copy. The real value, if it needs a home, gets its
         // own boost through its own def chain.
+        let is_multi_def_copy_root = multi_def_copy_roots.contains(&range.value_id);
         let def_in_loop_or_copy = func.blocks.iter().enumerate().any(|(bi, block)| {
             let bs = liveness.block_starts[bi];
             let be = liveness.block_ends[bi];
@@ -4553,11 +4604,13 @@ fn bump_folded_index_priority(
                 if !is_def {
                     return false;
                 }
-                // Skip if the def is inside a loop, or is a Copy.
-                if in_loop {
-                    return true;
-                }
-                matches!(inst, Instruction::Copy { .. })
+                // A proven single-consumer multi-def Copy index is the
+                // exception: its SIB home is read at the access each
+                // iteration, so a loop-local Copy does not make the home
+                // redundant. Other loop-local or Copy values retain the
+                // conservative policy that protects Expat and RA-01.
+                (in_loop && !is_multi_def_copy_root)
+                    || (matches!(inst, Instruction::Copy { .. }) && !is_multi_def_copy_root)
             })
         });
         if def_in_loop_or_copy {
@@ -4836,8 +4889,10 @@ fn build_coalesce_groups(
     for (&dest, &defs) in &copy_web_def_count {
         if defs <= 1
             || copy_web_copy_count.get(&dest).copied() != Some(defs)
+            || use_count.get(&dest).copied() != Some(1)
             || !eligible.contains(&dest)
             || !folded_index_uses.contains_key(&dest)
+            || folded_index_uses.get(&dest).is_none_or(|consumers| consumers.len() != 1)
         {
             continue;
         }
