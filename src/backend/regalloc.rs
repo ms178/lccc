@@ -4951,6 +4951,36 @@ fn build_coalesce_groups(
         }
         root
     }
+    // One function-wide def/use census feeds Copy-web formation, the
+    // loop-latch coalescing proof and hidden-index eligibility. Keep it before
+    // phi-web construction so the earlier fold-specific checks use the same
+    // counts rather than rescanning the IR.
+    let mut def_count: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut use_count: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
+    let mut copy_def_count: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_web_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                *def_count.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, src } = inst {
+                copy_dests.insert(dest.0);
+                *copy_def_count.entry(dest.0).or_insert(0) += 1;
+                if let Operand::Value(source) = src {
+                    copy_web_sources.entry(dest.0).or_default().push(source.0);
+                }
+            }
+            inst.for_each_used_value(|value| {
+                *use_count.entry(value).or_insert(0) += 1;
+            });
+        }
+        block
+            .terminator
+            .for_each_used_value(|value| *use_count.entry(value).or_insert(0) += 1);
+    }
+
     let mut has_calls = false;
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -4994,26 +5024,9 @@ fn build_coalesce_groups(
     // coverage and is rejected by sorted_coverage_overlaps below.  This is
     // deliberately not an edge_pair exemption: multi-def writes never gain
     // blanket overlap tolerance.
-    let mut copy_web_def_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_web_copy_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_web_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            let Some(dest) = inst.dest() else {
-                continue;
-            };
-            *copy_web_def_count.entry(dest.0).or_insert(0) += 1;
-            if let Instruction::Copy { src, .. } = inst {
-                *copy_web_copy_count.entry(dest.0).or_insert(0) += 1;
-                if let Operand::Value(source) = src {
-                    copy_web_sources.entry(dest.0).or_default().push(source.0);
-                }
-            }
-        }
-    }
-    for (&dest, &defs) in &copy_web_def_count {
+    for (&dest, &defs) in &def_count {
         if defs <= 1
-            || copy_web_copy_count.get(&dest).copied() != Some(defs)
+            || copy_def_count.get(&dest).copied() != Some(defs)
             || use_count.get(&dest).copied() != Some(1)
             || !eligible.contains(&dest)
             || !folded_index_uses.contains_key(&dest)
@@ -5071,25 +5084,6 @@ fn build_coalesce_groups(
     // 3-instruction relay through a second register. Adjacency is the
     // soundness anchor: with anything between s's def and the copy, a use
     // of V's OLD incarnation could sit inside s's live range.
-    let mut def_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut use_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                *def_count.entry(dest.0).or_insert(0) += 1;
-            }
-            if let Instruction::Copy { dest, .. } = inst {
-                copy_dests.insert(dest.0);
-            }
-            inst.for_each_used_value(|u| {
-                *use_count.entry(u).or_insert(0) += 1;
-            });
-        }
-        block
-            .terminator
-            .for_each_used_value(|u| *use_count.entry(u).or_insert(0) += 1);
-    }
     let latch_dests: FxHashSet<u32> = copy_dests
         .into_iter()
         .filter(|v| def_count.get(v).copied().unwrap_or(0) > 1)
