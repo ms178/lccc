@@ -2504,10 +2504,7 @@ const COPY_INDEX_FOLD_ENABLED: bool = true;
 /// and not itself the source of another Copy. A propagated type alone is not
 /// enough: admitting a multi-use Copy web extends hidden-read liveness across
 /// unrelated accesses and can evict loop invariants from the GPR set.
-fn collect_safe_copy_index_roots(
-    func: &IrFunction,
-    stab: &BaseStability,
-) -> FxHashSet<u32> {
+fn collect_safe_copy_index_roots(func: &IrFunction, stab: &BaseStability) -> FxHashSet<u32> {
     let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
     let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
     let mut copy_sources: FxHashSet<u32> = FxHashSet::default();
@@ -2562,8 +2559,7 @@ fn retain_single_consumer_copy_index_roots(
         }
     }
     map.retain(|_, info| {
-        !safe_roots.contains(&info.index.0)
-            || consumers.get(&info.index.0).copied() == Some(1)
+        !safe_roots.contains(&info.index.0) || consumers.get(&info.index.0).copied() == Some(1)
     });
 }
 
@@ -10981,11 +10977,7 @@ mod scale_ring_tests {
 mod safe_copy_index_root_tests {
     use super::*;
 
-    fn block(
-        label: u32,
-        instructions: Vec<Instruction>,
-        terminator: Terminator,
-    ) -> BasicBlock {
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
         BasicBlock {
             label: BlockId(label),
             instructions,
@@ -11051,11 +11043,7 @@ mod safe_copy_index_root_tests {
                 ],
                 Terminator::Branch(BlockId(3)),
             ),
-            block(
-                3,
-                join,
-                Terminator::Return(Some(Operand::Value(Value(4)))),
-            ),
+            block(3, join, Terminator::Return(Some(Operand::Value(Value(4))))),
         ];
         func.next_value_id = 6;
         func
@@ -11079,14 +11067,20 @@ mod safe_copy_index_root_tests {
         };
         let func = diamond(Some(extra), false);
         let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
-        assert!(!roots.contains(&3), "multi-use root must not extend hidden liveness");
+        assert!(
+            !roots.contains(&3),
+            "multi-use root must not extend hidden liveness"
+        );
     }
 
     #[test]
     fn rejects_root_with_noncopy_definition() {
         let func = diamond(None, true);
         let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
-        assert!(!roots.contains(&3), "mixed-definition root must retain legacy lowering");
+        assert!(
+            !roots.contains(&3),
+            "mixed-definition root must retain legacy lowering"
+        );
     }
 
     #[test]
@@ -11097,7 +11091,10 @@ mod safe_copy_index_root_tests {
         };
         let func = diamond(Some(extra), false);
         let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
-        assert!(!roots.contains(&3), "Copy source roots remain outside this homeability class");
+        assert!(
+            !roots.contains(&3),
+            "Copy source roots remain outside this homeability class"
+        );
     }
 
     #[test]
@@ -11113,17 +11110,22 @@ mod safe_copy_index_root_tests {
             access_tys: Vec::new(),
             feeds_store: false,
         };
-        let mut map: FxHashMap<u32, IndexedGepInfo> = [
-            (10, info(3)),
-            (11, info(3)),
-            (12, info(8)),
-        ]
-        .into_iter()
-        .collect();
+        let mut map: FxHashMap<u32, IndexedGepInfo> = [(10, info(3)), (11, info(3)), (12, info(8))]
+            .into_iter()
+            .collect();
         retain_single_consumer_copy_index_roots(&mut map, &roots);
-        assert!(!map.contains_key(&10), "first use of shared Copy root must be rejected");
-        assert!(!map.contains_key(&11), "second use of shared Copy root must be rejected");
-        assert!(map.contains_key(&12), "unrelated non-Copy fold must be untouched");
+        assert!(
+            !map.contains_key(&10),
+            "first use of shared Copy root must be rejected"
+        );
+        assert!(
+            !map.contains_key(&11),
+            "second use of shared Copy root must be rejected"
+        );
+        assert!(
+            map.contains_key(&12),
+            "unrelated non-Copy fold must be untouched"
+        );
     }
 }
 
