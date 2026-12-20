@@ -2488,15 +2488,14 @@ pub(crate) fn collect_folded_gep_links_all(
     out
 }
 
-/// COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path in
-/// `build_indexed_gep_map` lets `t[i*4]` whose index arrived through a Copy
-/// (the loop-counter shape in expat_xml_scan's corpus-fill loop) fold to the
-/// SIB form when it did not before. This changes RA decisions and adds 2
-/// moves (expat_xml_scan moves 16→18, +12.5%, tolerance 5%). The SIB-fold win
-/// is already captured by the GEP-base priority boost in
-/// `bump_gep_base_priority` (gated on loop-invariant definitions). Do NOT
-/// re-enable without comprehensive codegen-quality validation.
-const COPY_INDEX_FOLD_ENABLED: bool = false;
+/// Admit Copy/Phi-rooted indices when `full_ty` proves the source type.
+/// The fold itself is a code-size/address-generation win; the allocator must
+/// not promote the Copy materialization as an independent hot value. The
+/// folded-read liveness contract and same-value coalescing keep the source
+/// home valid at the actual Load/Store consumer, while the allocator's
+/// loop-redefinition guard prevents spending scarce registers on values whose
+/// definitions execute again each iteration.
+const COPY_INDEX_FOLD_ENABLED: bool = true;
 
 fn build_indexed_gep_map(
     func: &IrFunction,
@@ -2635,15 +2634,7 @@ fn build_indexed_gep_map(
                 // Normalized byte-copy chains in setcc/cmov fusion must stay
                 // recognized as freeing these offset registers changes RA.
                 //
-                // COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path lets
-                // `t[i*4]` whose index arrived through a Copy (the loop-counter
-                // shape in expat_xml_scan's corpus-fill loop) fold to the SIB
-                // form when it did not before. This changes RA decisions and
-                // adds 2 moves (expat_xml_scan moves 16→18, +12.5%, tolerance
-                // 5%). The SIB-fold win is already captured by the GEP-base
-                // priority boost in bump_gep_base_priority (gated on
-                // loop-invariant definitions). Do NOT re-enable without
-                // comprehensive codegen-quality validation.
+                // Copy/Phi roots are admitted only through the propagated type map.
                 } if (val_ty.get(&v.0) == Some(&from_ty)
                     || (val_ty.get(&v.0).is_none()
                         && (if COPY_INDEX_FOLD_ENABLED {
