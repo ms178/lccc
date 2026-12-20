@@ -3998,20 +3998,6 @@ fn collect_safe_folded_index_homes(
     // BinOp, so single-use alone is not proof of a fresh arithmetic value.
     for block in &func.blocks {
         for inst in &block.instructions {
-            for_each_operand_in_instruction(inst, |op| {
-                if let Operand::Value(v) = op {
-                    *use_counts.entry(v.0).or_insert(0) += 1;
-                }
-            });
-        }
-        for_each_operand_in_terminator(&block.terminator, |op| {
-            if let Operand::Value(v) = op {
-                *use_counts.entry(v.0).or_insert(0) += 1;
-            }
-        });
-    }
-    for block in &func.blocks {
-        for inst in &block.instructions {
             if let Instruction::BinOp { dest, .. } = inst {
                 if folded_index_uses.contains_key(&dest.0)
                     && def_counts.get(&dest.0).copied() == Some(1)
@@ -4264,7 +4250,7 @@ mod folded_copy_index_home_tests {
         let func = copy_index(None);
         let safe = collect_safe_folded_index_homes(&func, &folded(vec![5]));
         assert!(
-            safe.contains(&3),
+            safe.values.contains(&3),
             "a one-use, all-Copy multi-def root with one SIB consumer must be homeable: {safe:?}"
         );
     }
@@ -4280,7 +4266,7 @@ mod folded_copy_index_home_tests {
         }));
         let safe = collect_safe_folded_index_homes(&func, &folded(vec![6]));
         assert!(
-            !safe.contains(&3),
+            !safe.values.contains(&3),
             "a root with another visible use must not get a dedicated index home: {safe:?}"
         );
     }
@@ -4290,7 +4276,7 @@ mod folded_copy_index_home_tests {
         let func = copy_index(None);
         let safe = collect_safe_folded_index_homes(&func, &folded(vec![5, 6]));
         assert!(
-            !safe.contains(&3),
+            !safe.values.contains(&3),
             "multiple hidden consumers need the ordinary RA-23 proof: {safe:?}"
         );
     }
@@ -4306,7 +4292,7 @@ mod folded_copy_index_home_tests {
         }));
         let safe = collect_safe_folded_index_homes(&func, &folded(vec![6]));
         assert!(
-            !safe.contains(&3),
+            !safe.values.contains(&3),
             "all definitions must be Copies before the phi-eliminated home rule applies: {safe:?}"
         );
     }
@@ -4658,7 +4644,7 @@ pub(crate) fn allocate_registers_with_fold_rounds(
 fn bump_folded_index_priority(
     ranges: &mut [crate::backend::live_range::LiveRange],
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
-    safe_homes: &FxHashSet<u32>,
+    safe_homes: &SafeFoldedIndexHomes,
     ra_config: &RaConfig,
     liveness: &LivenessResult,
     func: &IrFunction,
@@ -4666,33 +4652,8 @@ fn bump_folded_index_priority(
     if ra_config.no_index_home {
         return;
     }
-    // Copy-index roots admitted by collect_safe_folded_index_homes are
-    // multi-def, all-Copy values with one visible use and one folded access.
-    // They are the narrow case where homing is useful: the destination's
-    // register is read directly by the single SIB consumer, even though each
-    // loop iteration may redefine it via a Copy.
-    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                *def_counts.entry(dest.0).or_insert(0) += 1;
-            }
-            if let Instruction::Copy { dest, .. } = inst {
-                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
-            }
-        }
-    }
-    let multi_def_copy_roots: FxHashSet<u32> = safe_homes
-        .iter()
-        .copied()
-        .filter(|value| {
-            let defs = def_counts.get(value).copied().unwrap_or(0);
-            defs > 1 && copy_def_counts.get(value).copied() == Some(defs)
-        })
-        .collect();
     for range in ranges {
-        if !safe_homes.contains(&range.value_id) {
+        if !safe_homes.values.contains(&range.value_id) {
             continue;
         }
         let Some(consumers) = folded_index_uses.get(&range.value_id) else {
@@ -4713,7 +4674,7 @@ fn bump_folded_index_priority(
         // displaces the real value's register for no benefit — the Copy
         // is just a copy. The real value, if it needs a home, gets its
         // own boost through its own def chain.
-        let is_multi_def_copy_root = multi_def_copy_roots.contains(&range.value_id);
+        let is_multi_def_copy_root = safe_homes.multi_def_copy_roots.contains(&range.value_id);
         let def_in_loop_or_copy = func.blocks.iter().enumerate().any(|(bi, block)| {
             let bs = liveness.block_starts[bi];
             let be = liveness.block_ends[bi];
@@ -4885,6 +4846,74 @@ fn unique_load_def_types(func: &IrFunction) -> FxHashMap<u32, (IrType, u32)> {
         .collect()
 }
 
+#[derive(Default)]
+struct CopyWebCensus {
+    def_count: FxHashMap<u32, u32>,
+    use_count: FxHashMap<u32, u32>,
+    copy_dests: FxHashSet<u32>,
+    copy_def_count: FxHashMap<u32, u32>,
+}
+
+fn collect_copy_web_census(func: &IrFunction) -> CopyWebCensus {
+    let mut census = CopyWebCensus::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                *census.def_count.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                census.copy_dests.insert(dest.0);
+                *census.copy_def_count.entry(dest.0).or_insert(0) += 1;
+            }
+            inst.for_each_used_value(|value| {
+                *census.use_count.entry(value).or_insert(0) += 1;
+            });
+        }
+        block
+            .terminator
+            .for_each_used_value(|value| *census.use_count.entry(value).or_insert(0) += 1);
+    }
+    census
+}
+
+fn collect_folded_copy_web_edges(
+    func: &IrFunction,
+    eligible: &FxHashSet<u32>,
+    param_ref_values: &FxHashSet<u32>,
+    folded_index_uses: &FxHashMap<u32, Vec<u32>>,
+    census: &CopyWebCensus,
+) -> Vec<(u32, u32)> {
+    let mut edges = Vec::new();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let Instruction::Copy {
+                dest,
+                src: Operand::Value(source),
+            } = inst
+            else {
+                continue;
+            };
+            let dest_id = dest.0;
+            let source_id = source.0;
+            let definitions = census.def_count.get(&dest_id).copied().unwrap_or(0);
+            if definitions <= 1
+                || census.copy_def_count.get(&dest_id).copied() != Some(definitions)
+                || census.use_count.get(&dest_id).copied() != Some(1)
+                || !eligible.contains(&dest_id)
+                || !eligible.contains(&source_id)
+                || param_ref_values.contains(&source_id)
+                || folded_index_uses
+                    .get(&dest_id)
+                    .is_none_or(|consumers| consumers.len() != 1)
+            {
+                continue;
+            }
+            edges.push((dest_id, source_id));
+        }
+    }
+    edges
+}
+
 fn build_coalesce_groups(
     func: &IrFunction,
     iv_map: &FxHashMap<u32, (u32, u32)>,
@@ -4948,35 +4977,15 @@ fn build_coalesce_groups(
         }
         root
     }
-    // One function-wide def/use census feeds Copy-web formation, the
-    // loop-latch coalescing proof and hidden-index eligibility. Keep it before
-    // phi-web construction so the earlier fold-specific checks use the same
-    // counts rather than rescanning the IR.
-    let mut def_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut use_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
-    let mut copy_def_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_web_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                *def_count.entry(dest.0).or_insert(0) += 1;
-            }
-            if let Instruction::Copy { dest, src } = inst {
-                copy_dests.insert(dest.0);
-                *copy_def_count.entry(dest.0).or_insert(0) += 1;
-                if let Operand::Value(source) = src {
-                    copy_web_sources.entry(dest.0).or_default().push(source.0);
-                }
-            }
-            inst.for_each_used_value(|value| {
-                *use_count.entry(value).or_insert(0) += 1;
-            });
-        }
-        block
-            .terminator
-            .for_each_used_value(|value| *use_count.entry(value).or_insert(0) += 1);
-    }
+    // One function-wide def/use census feeds the loop-latch proof and the
+    // folded-index Copy-web admission. The helpers keep this phase compact.
+    let census = collect_copy_web_census(func);
+    let CopyWebCensus {
+        def_count,
+        use_count,
+        copy_dests,
+        ..
+    } = census;
 
     let mut has_calls = false;
     for block in &func.blocks {
@@ -5006,49 +5015,23 @@ fn build_coalesce_groups(
             }
         }
     }
-    // Phi-eliminated multi-definition Copies used as folded SIB indexes
-    // are also phi webs.  Restrict this extension to destinations explicitly
-    // named by the backend's folded-index map: unrelated Copy webs (including
-    // register-offset symbol webs) must keep the allocator's historical
-    // treatment.  Unlike ordinary Copy-edge coalescing, a multi-def
-    // destination may share a home with incoming values only when their
-    // *actual live coverage* is pairwise disjoint; the accept loop below uses
-    // the liveness segments as that proof.
-    //
-    // Fail closed: require every definition of the destination to be a Copy.
-    // A mixed Copy/BinOp multi-def is not a phi-eliminated transport web.  A
-    // source that remains live after its Copy overlaps the destination's
-    // coverage and is rejected by sorted_coverage_overlaps below.  This is
-    // deliberately not an edge_pair exemption: multi-def writes never gain
-    // blanket overlap tolerance.
-    for (&dest, &defs) in &def_count {
-        if defs <= 1
-            || copy_def_count.get(&dest).copied() != Some(defs)
-            || use_count.get(&dest).copied() != Some(1)
-            || !eligible.contains(&dest)
-            || !folded_index_uses.contains_key(&dest)
-            || folded_index_uses
-                .get(&dest)
-                .is_none_or(|consumers| consumers.len() != 1)
-        {
-            continue;
-        }
-        if let Some(sources) = copy_web_sources.get(&dest) {
-            for &source in sources {
-                if source == dest
-                    || !eligible.contains(&source)
-                    || param_ref_values.contains(&source)
-                {
-                    continue;
-                }
-                web_parent.entry(dest).or_insert(dest);
-                web_parent.entry(source).or_insert(source);
-                let rd = wfind(&mut web_parent, dest);
-                let rs = wfind(&mut web_parent, source);
-                if rd != rs {
-                    web_parent.insert(rs, rd);
-                }
-            }
+    // Only single-use, single-consumer multi-def Copy roots become folded
+    // index webs. The normal liveness-segment acceptance below remains the
+    // proof that incoming sources are never simultaneously live with the
+    // destination's value.
+    for (dest, source) in collect_folded_copy_web_edges(
+        func,
+        eligible,
+        param_ref_values,
+        folded_index_uses,
+        &census,
+    ) {
+        web_parent.entry(dest).or_insert(dest);
+        web_parent.entry(source).or_insert(source);
+        let rd = wfind(&mut web_parent, dest);
+        let rs = wfind(&mut web_parent, source);
+        if rd != rs {
+            web_parent.insert(rs, rd);
         }
     }
 
@@ -6016,7 +5999,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         // indexed addressing. Keep it eligible; folded-index liveness extends
         // the value to the actual access and the emitter folds only when a
         // physical home was assigned.
-        if config.ra_config.no_index_home || !safe_folded_index_homes.contains(v) {
+        if config.ra_config.no_index_home || !safe_folded_index_homes.values.contains(v) {
             eligible.remove(v);
         }
     }
@@ -26140,12 +26123,12 @@ mod fold_defer_tests {
         // register to stay free, so folding it removes the scale.
         let keyed: FxHashMap<u32, Vec<u32>> = [(2u32, vec![4, 5])].into_iter().collect();
         let homes = collect_safe_folded_index_homes(&build(true), &keyed);
-        assert!(homes.contains(&2), "unfree Cast arm missing: {homes:?}");
+        assert!(homes.values.contains(&2), "unfree Cast arm missing: {homes:?}");
 
         // LOSS: the same cast over a single-use source is a free rename --
         // the allocator reuses the source's register and emits nothing.
         let homes = collect_safe_folded_index_homes(&build(false), &keyed);
-        assert!(!homes.contains(&2), "free-rename cast admitted: {homes:?}");
+        assert!(!homes.values.contains(&2), "free-rename cast admitted: {homes:?}");
 
         // The `BinOp` arm must survive: a single-use folded `i + k` key is
         // exactly what an unrolled four-limb access folds. Re-point the `Shl`
@@ -26166,7 +26149,7 @@ mod fold_defer_tests {
         }
         let unrolled: FxHashMap<u32, Vec<u32>> = [(6u32, vec![4, 5])].into_iter().collect();
         let homes = collect_safe_folded_index_homes(&unrolled_f, &unrolled);
-        assert!(homes.contains(&6), "single-use BinOp arm lost: {homes:?}");
+        assert!(homes.values.contains(&6), "single-use BinOp arm lost: {homes:?}");
     }
 
     /// `p = param; a = p+8; b = p+16; return *a + *b` — both GEPs are
