@@ -4833,14 +4833,16 @@ fn build_coalesce_groups(
         }
     }
     for (&dest, &defs) in &copy_web_def_count {
-        if defs <= 1 || copy_web_copy_count.get(&dest).copied() != Some(defs)
+        if defs <= 1
+            || copy_web_copy_count.get(&dest).copied() != Some(defs)
             || !eligible.contains(&dest)
         {
             continue;
         }
         if let Some(sources) = copy_web_sources.get(&dest) {
             for &source in sources {
-                if source == dest || !eligible.contains(&source)
+                if source == dest
+                    || !eligible.contains(&source)
                     || param_ref_values.contains(&source)
                 {
                     continue;
