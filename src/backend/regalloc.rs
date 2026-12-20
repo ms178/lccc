@@ -4800,6 +4800,62 @@ fn build_coalesce_groups(
             }
         }
     }
+    // Phi-eliminated multi-definition Copies are also phi webs.  Unlike
+    // ordinary Copy-edge coalescing, a multi-def destination may only share a
+    // home with its incoming values when their *actual live coverage* is
+    // pairwise disjoint; the accept loop below uses the liveness segments as
+    // that proof.  This recovers the register-home case for address indexes
+    // such as huffman_merge's v839/v886/v908, whose Copy definitions are
+    // mutually exclusive predecessor values but are not the narrow
+    // same-block latch shape handled by detect_phi_coalesce_groups.
+    //
+    // Fail closed: require every definition of the destination to be a Copy.
+    // A mixed Copy/BinOp multi-def is not a phi-eliminated transport web.  A
+    // source that remains live after its Copy overlaps the destination's
+    // coverage and is rejected by sorted_coverage_overlaps below.  This is
+    // deliberately not an edge_pair exemption: multi-def writes never gain
+    // blanket overlap tolerance.
+    let mut copy_web_def_count: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_web_copy_count: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_web_sources: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            let Some(dest) = inst.dest() else {
+                continue;
+            };
+            *copy_web_def_count.entry(dest.0).or_insert(0) += 1;
+            if let Instruction::Copy { src, .. } = inst {
+                *copy_web_copy_count.entry(dest.0).or_insert(0) += 1;
+                if let Operand::Value(source) = src {
+                    copy_web_sources.entry(dest.0).or_default().push(source.0);
+                }
+            }
+        }
+    }
+    for (&dest, &defs) in &copy_web_def_count {
+        if defs <= 1 || copy_web_copy_count.get(&dest).copied() != Some(defs)
+            || !eligible.contains(&dest)
+        {
+            continue;
+        }
+        if let Some(sources) = copy_web_sources.get(&dest) {
+            for &source in sources {
+                if source == dest || !eligible.contains(&source)
+                    || param_ref_values.contains(&source)
+                {
+                    continue;
+                }
+                web_parent.entry(dest).or_insert(dest);
+                web_parent.entry(source).or_insert(source);
+                let rd = wfind(&mut web_parent, dest);
+                let rs = wfind(&mut web_parent, source);
+                if rd != rs {
+                    web_parent.insert(rs, rd);
+                }
+            }
+        }
+    }
+
     // Flatten to a direct value -> class-rep map for O(1) accept-loop lookup.
     let mut phi_web_class: FxHashMap<u32, u32> = FxHashMap::default();
     let web_keys: Vec<u32> = web_parent.keys().copied().collect();
@@ -5188,6 +5244,152 @@ fn build_coalesce_groups(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod phi_eliminated_copy_web_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId};
+
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn source_def(dest: u32, value: i32) -> Instruction {
+        Instruction::BinOp {
+            dest: Value(dest),
+            op: IrBinOp::Add,
+            lhs: Operand::Const(IrConst::I32(value)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }
+    }
+
+    fn multi_copy_join(keep_first_source_live: bool, mixed_definition: bool) -> IrFunction {
+        let mut func = IrFunction::new("copy_phi_web".to_string(), IrType::I32, vec![], false);
+        let mut first_arm = vec![
+            source_def(1, 11),
+            Instruction::Copy {
+                dest: Value(3),
+                src: Operand::Value(Value(1)),
+            },
+        ];
+        if keep_first_source_live {
+            // This later read makes v1 and the joined v3 simultaneously live
+            // after the Copy. Sharing a home must therefore be refused.
+            first_arm.push(Instruction::BinOp {
+                dest: Value(5),
+                op: IrBinOp::Add,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(9)),
+                ty: IrType::I32,
+            });
+        }
+        let second_arm = if mixed_definition {
+            vec![
+                source_def(2, 22),
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(2)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                },
+            ]
+        } else {
+            vec![
+                source_def(2, 22),
+                Instruction::Copy {
+                    dest: Value(3),
+                    src: Operand::Value(Value(2)),
+                },
+            ]
+        };
+        func.blocks = vec![
+            block(
+                0,
+                Vec::new(),
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, first_arm, Terminator::Branch(BlockId(3))),
+            block(2, second_arm, Terminator::Branch(BlockId(3))),
+            block(
+                3,
+                vec![Instruction::BinOp {
+                    dest: Value(4),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(3)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                }],
+                Terminator::Return(Some(Operand::Value(Value(4)))),
+            ),
+        ];
+        func.next_value_id = 6;
+        func
+    }
+
+    fn copy_group_members(func: &IrFunction) -> Vec<Vec<u32>> {
+        let liveness = compute_live_intervals(func);
+        let iv_map = interval_map(&liveness);
+        let eligible: FxHashSet<u32> = [1, 2, 3].into_iter().collect();
+        build_coalesce_groups(
+            func,
+            &iv_map,
+            &liveness.segments,
+            &eligible,
+            &FxHashSet::default(),
+            &RaConfig::default(),
+        )
+        .into_values()
+        .collect()
+    }
+
+    fn has_group(groups: &[Vec<u32>], values: &[u32]) -> bool {
+        groups
+            .iter()
+            .any(|members| values.iter().all(|value| members.contains(value)))
+    }
+
+    #[test]
+    fn mutually_exclusive_copy_definitions_form_one_register_web() {
+        let func = multi_copy_join(false, false);
+        let groups = copy_group_members(&func);
+        assert!(
+            has_group(&groups, &[1, 2, 3]),
+            "mutually exclusive incoming Copy values and their multi-def destination should share one home: {groups:?}"
+        );
+    }
+
+    #[test]
+    fn multi_def_copy_web_refuses_a_source_that_remains_live() {
+        let func = multi_copy_join(true, false);
+        let groups = copy_group_members(&func);
+        assert!(
+            !has_group(&groups, &[1, 2, 3]),
+            "v1 remains live after its Copy, so it must interfere with v3: {groups:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_noncopy_definition_is_not_promoted_to_a_phi_web() {
+        let func = multi_copy_join(false, true);
+        let groups = copy_group_members(&func);
+        assert!(
+            !has_group(&groups, &[1, 2, 3]),
+            "a destination with a BinOp definition is not a phi-eliminated Copy web: {groups:?}"
+        );
+    }
 }
 
 fn collect_gpr_scan_intervals(
