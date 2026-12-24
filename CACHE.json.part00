@@ -1,0 +1,118 @@
+{
+  "part_size": 94371840,
+  "priority": [
+    "rust",
+    "clang",
+    "gcc",
+    "gdb",
+    "binutils",
+    "mold",
+    "qemu",
+    "kernel-relocs",
+    "arm-a64-xml",
+    "debs-bookworm",
+    "binutils-source"
+  ],
+  "provenance": {
+    "binutils": "one-time build from pinned 2.47 source in Debian bookworm container",
+    "clang": "official LLVM 23.1.8 asset sha256:d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b; Clang/LLD/ASan/UBSan slice, verified by scripts/restore_llvm_oracle_slice.py",
+    "debian_sid_packages": "debian-debs.sha256 (QEMU user)",
+    "gdb": "GNU GDB 18.1 built with -march=haswell by scripts/ci_install_gdb_oracle.sh",
+    "kernel": "v7.4 stable kernel.org tree (sources pinned by tests/linker/setup_kernel_tools.sh)",
+    "mold": "rui314/mold v3.0.0 release",
+    "rust": "harness-cache-4 release asset"
+  },
+  "repository": "ms178/lccc",
+  "schema": 1,
+  "tag": "harness-cache-10",
+  "tools": {
+    "arm-a64-xml": {
+      "file": "ISA_A64_xml_A_profile-2026-12_na.tar.gz",
+      "kind": "tar.gz",
+      "root": "ISA_A64_xml_A_profile-2026-12_na",
+      "sha256": "a056287cab4c8d0482e1521b8e4a768d59fbccab375d2e80e1f8459c6f389fd8",
+      "size": 55662872,
+      "version": "2026-12"
+    },
+    "binutils": {
+      "file": "binutils-2.47-x86_64-linux.tar.xz",
+      "kind": "tar.xz",
+      "root": "binutils-2.47-x86_64-linux",
+      "sha256": "3619bf98f8afb9d2875d24a7cff61e908255209172c7942897b1022a6734da79",
+      "size": 2438416,
+      "version": "2.47"
+    },
+    "binutils-source": {
+      "file": "binutils-2.47-source.tar.xz",
+      "kind": "tar.xz",
+      "root": "binutils-2.47",
+      "sha256": "154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff",
+      "size": 29034716,
+      "version": "2.47"
+    },
+    "clang": {
+      "file": "clang-23.1.8-linux-x64.tar.xz",
+      "kind": "tar.xz",
+      "root": "clang-23.1.8",
+      "sha256": "eb817e8eef3b1c7f0a270137ca4e2fc13538c39abcd3c00732ea606d83779291",
+      "size": 107695884,
+      "version": "23.1.8"
+    },
+    "debs-bookworm": {
+      "file": "debs-bookworm.tar.xz",
+      "kind": "tar.xz",
+      "root": "debs",
+      "sha256": "24a4be08d5c6a28aed78f424ebdc9596f85cc2e8ebd0ba230f99a2bf9cdfb20d",
+      "size": 32787168,
+      "version": "bookworm"
+    },
+    "gcc": {
+      "file": "gcc-16.2.0-bookworm-x86_64.tar.xz",
+      "kind": "tar.xz",
+      "root": "gcc-16",
+      "sha256": "4fa6af4f6b29991e31631af18d83964a69caa9daf3f78546d4dc30f39880cd8a",
+      "size": 65152756,
+      "version": "16.2.0"
+    },
+    "gdb": {
+      "file": "gdb-18.1-linux-x64.tar.xz",
+      "kind": "tar.xz",
+      "root": "gdb-18.1",
+      "sha256": "9a38ba86018d05019d7bd5926d730f58d2042077e91d9745adbe070f7aec3e6f",
+      "size": 4193832,
+      "version": "18.1"
+    },
+    "kernel-relocs": {
+      "file": "kernel-relocs-v7.4-x86_64.tar.xz",
+      "kind": "tar.xz",
+      "root": "kernel-relocs-v7.4-x86_64",
+      "sha256": "4aeba3c9d1b034f2f8ba567a7e8e071be6e69a84ad4e8902c34f9cbb9c01ff6a",
+      "size": 17556,
+      "version": "7.4"
+    },
+    "mold": {
+      "file": "mold-3.0.0-x86_64-linux.tar.gz",
+      "kind": "tar.gz",
+      "root": "mold-3.0.0-x86_64-linux",
+      "sha256": "6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189",
+      "size": 14067330,
+      "version": "3.0.0"
+    },
+    "qemu": {
+      "file": "qemu-user-11.2.0-x86_64.tar.xz",
+      "kind": "tar.xz",
+      "root": "qemu-user-11.2.0-x86_64",
+      "sha256": "3b12d9615df02d768c65057c0d4bedc63183634e80faffc6b8af1578d2fb7ece",
+      "size": 21312140,
+      "version": "11.2.0"
+    },
+    "rust": {
+      "file": "rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+      "kind": "tar.xz",
+      "root": "1.100.1-x86_64-unknown-linux-gnu",
+      "sha256": "7528f9520909cdb7b19112d4d52beb7fc2c2a98331b6527af541dc161d742668",
+      "size": 152274240,
+      "version": "1.100.1"
+    }
+  }
+}
