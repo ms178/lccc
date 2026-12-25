@@ -11313,7 +11313,12 @@ mod safe_copy_index_root_tests {
             volatile: false,
             semantic_volatile: false,
         }];
-        let mut func = IrFunction::new("indexed_stack_phi_root".into(), IrType::I32, Vec::new(), false);
+        let mut func = IrFunction::new(
+            "indexed_stack_phi_root".into(),
+            IrType::I32,
+            Vec::new(),
+            false,
+        );
         func.blocks = vec![
             block(
                 0,
@@ -11324,16 +11329,8 @@ mod safe_copy_index_root_tests {
                     false_label: BlockId(2),
                 },
             ),
-            block(
-                1,
-                vec![def(1, 7)],
-                Terminator::Branch(BlockId(3)),
-            ),
-            block(
-                2,
-                vec![def(2, 19)],
-                Terminator::Branch(BlockId(3)),
-            ),
+            block(1, vec![def(1, 7)], Terminator::Branch(BlockId(3))),
+            block(2, vec![def(2, 19)], Terminator::Branch(BlockId(3))),
             block(
                 3,
                 vec![
