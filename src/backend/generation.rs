@@ -3211,15 +3211,11 @@ fn build_indexed_gep_map(
     retain_indexed_ptr_only_uses(func, &mut map, seg_indexed);
     retain_used(&mut map, use_counts);
     retain_single_consumer_copy_index_roots(&mut map, &safe_copy_index_roots);
-    // A direct Copy-root offset (without a Cast wrapper) cannot be kept as
-    // the old Cast index, so refuse that stack-local map entry here. Cast
-    // chains were already stopped at their Cast result inside resolve_index.
-    if !stack_sib_copy_roots.is_empty() && !map.is_empty() {
-        map.retain(|_, info| {
-            !stack_sib_copy_roots.contains(&info.index.0)
-                || !stack_base_cache.get(&info.base.0).copied().unwrap_or(false)
-        });
-    }
+    // Do not discard a direct Copy/Phi index merely because its GEP base is
+    // stack-local. Such an index is already the visible GEP operand and can
+    // use the ordinary frame-relative SIB form (disp(%rsp,index,scale)).
+    // Only the Cast peel above is restricted: that is the path which changes
+    // the register-home identity and can introduce an unnecessary base LEA.
     if map.is_empty() {
         return map;
     }
@@ -11300,6 +11296,26 @@ mod safe_copy_index_root_tests {
             indexed.get(&5).map(|info| info.index),
             Some(Value(4)),
             "a multi-use stack-local Copy root must also retain the Cast index: {indexed:?}"
+        );
+
+        // A direct loop-carried Copy/Phi index is already the visible GEP
+        // operand (unlike the Cast-peel case above). Keep this map entry so
+        // the stack slot can be addressed directly as disp(%rsp,index,scale).
+        let mut direct = indexed_diamond(true, false, false, false);
+        direct.blocks[3].instructions.retain(
+            |inst| !matches!(inst, Instruction::Cast { dest: Value(4), .. }),
+        );
+        let Instruction::GetElementPtr { offset, .. } = &mut direct.blocks[3].instructions[0] else {
+            panic!("expected direct-root GEP after removing Cast");
+        };
+        *offset = Operand::Value(Value(3));
+        let stability = analyze_base_stability(&direct);
+        let uses = count_value_uses(&direct);
+        let indexed = build_indexed_gep_map(&direct, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(3)),
+            "a direct stack-local Copy root must remain a folded SIB index: {indexed:?}"
         );
     }
 
