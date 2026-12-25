@@ -2532,6 +2532,10 @@ fn base_has_stack_allocation_origin(
                     ..
                 } => pending.push(source.0),
                 Instruction::GetElementPtr { base, .. } => pending.push(base.0),
+                // A pointer loaded from a local pointer slot may itself be
+                // stack-derived. Following the slot address is conservative:
+                // any Alloca-origin slot disqualifies the SIB Copy-root peel.
+                Instruction::Load { ptr, .. } => pending.push(ptr.0),
                 Instruction::BinOp {
                     op: IrBinOp::Add | IrBinOp::Sub,
                     lhs,
@@ -3165,21 +3169,42 @@ fn build_indexed_gep_map(
     // indexed operands; materialising an Alloca-derived base into another GPR
     // adds LEAs and a spill without reducing the memory access. External,
     // parameter and global bases retain the proven single-consumer Copy fold.
-    if !safe_copy_index_roots.is_empty() {
-        // Construct the all-def index once; base provenance may cross a
-        // multi-definition Copy/Phi transport. Do not rebuild it per GEP.
+    if !map.is_empty() {
+        // Every multi-def Copy-rooted index is excluded from stack-local SIB
+        // peeling, not merely roots admitted to the new single-use home class.
+        // The older 64-bit pointer-ring peel can also reach a multi-use Copy
+        // root; Huffman heap indexes have that shape and must remain direct
+        // frame-relative operands. External/parameter/global bases are not
+        // affected. Count only candidates so this census stays small.
+        let candidate_indexes: FxHashSet<u32> =
+            map.values().map(|info| info.index.0).collect();
+        let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
         let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
         for block in &func.blocks {
             for inst in &block.instructions {
-                if let Some(dest) = inst.dest() {
+                if let Some(dest) = inst.dest()
+                    && candidate_indexes.contains(&dest.0)
+                {
+                    if let Instruction::Copy { .. } = inst {
+                        *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+                    }
                     base_defs.entry(dest.0).or_default().push(inst);
                 }
             }
         }
-        map.retain(|_, info| {
-            !safe_copy_index_roots.contains(&info.index.0)
-                || !base_has_stack_allocation_origin(stab, &base_defs, info.base.0)
-        });
+        let stack_sib_copy_roots: FxHashSet<u32> = copy_def_counts
+            .into_iter()
+            .filter_map(|(value, copies)| {
+                let definitions = stab.def_count.get(&value).copied().unwrap_or(0);
+                (definitions > 1 && copies == definitions).then_some(value)
+            })
+            .collect();
+        if !stack_sib_copy_roots.is_empty() {
+            map.retain(|_, info| {
+                !stack_sib_copy_roots.contains(&info.index.0)
+                    || !base_has_stack_allocation_origin(stab, &base_defs, info.base.0)
+            });
+        }
     }
     if map.is_empty() {
         return map;
