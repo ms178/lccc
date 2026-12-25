@@ -2504,16 +2504,11 @@ const COPY_INDEX_FOLD_ENABLED: bool = true;
 /// the frame address into a GPR and spill it, which is strictly worse.
 /// Follow only address/value transport definitions; loads, calls and external
 /// parameters are leaves.
-fn base_has_stack_allocation_origin(func: &IrFunction, stab: &BaseStability, base: u32) -> bool {
-    let mut defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                defs.entry(dest.0).or_default().push(inst);
-            }
-        }
-    }
-
+fn base_has_stack_allocation_origin(
+    stab: &BaseStability,
+    defs: &FxHashMap<u32, Vec<&Instruction>>,
+    base: u32,
+) -> bool {
     let mut visited: FxHashSet<u32> = FxHashSet::default();
     let mut pending = vec![base];
     while let Some(value) = pending.pop() {
@@ -3171,9 +3166,19 @@ fn build_indexed_gep_map(
     // adds LEAs and a spill without reducing the memory access. External,
     // parameter and global bases retain the proven single-consumer Copy fold.
     if !safe_copy_index_roots.is_empty() {
+        // Construct the all-def index once; base provenance may cross a
+        // multi-definition Copy/Phi transport. Do not rebuild it per GEP.
+        let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
+        for block in &func.blocks {
+            for inst in &block.instructions {
+                if let Some(dest) = inst.dest() {
+                    base_defs.entry(dest.0).or_default().push(inst);
+                }
+            }
+        }
         map.retain(|_, info| {
             !safe_copy_index_roots.contains(&info.index.0)
-                || !base_has_stack_allocation_origin(func, stab, info.base.0)
+                || !base_has_stack_allocation_origin(stab, &base_defs, info.base.0)
         });
     }
     if map.is_empty() {
