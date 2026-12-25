@@ -11100,8 +11100,8 @@ mod safe_copy_index_root_tests {
         let indexed = build_indexed_gep_map(&mixed, &uses, &stability, false);
         assert_eq!(
             indexed.get(&5).map(|info| info.index),
-            Some(Value(4)),
-            "a mixed-definition root must not be peeled through the Cast"
+            Some(Value(3)),
+            "an explicitly typed multi-def BinOp root keeps the pre-existing typed peel"
         );
 
         let multi_use = indexed_diamond(false, true, false);
