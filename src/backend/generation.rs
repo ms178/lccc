@@ -3176,8 +3176,7 @@ fn build_indexed_gep_map(
         // root; Huffman heap indexes have that shape and must remain direct
         // frame-relative operands. External/parameter/global bases are not
         // affected. Count only candidates so this census stays small.
-        let candidate_indexes: FxHashSet<u32> =
-            map.values().map(|info| info.index.0).collect();
+        let candidate_indexes: FxHashSet<u32> = map.values().map(|info| info.index.0).collect();
         let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
         let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
         for block in &func.blocks {
