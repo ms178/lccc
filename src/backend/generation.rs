@@ -2724,8 +2724,9 @@ fn build_indexed_gep_map(
     // would coalesce `v_iv` and `v_add_result`, and the scheduler may
     // move the coalesced add before the SIB load — reading the new iv
     // value instead of the old.
-    let resolve_index =
-        |off_id: u32, stack_local_base: bool| -> Option<(Value, u8, i64, Option<u32>, Option<u32>)> {
+    let resolve_index = |off_id: u32,
+                         stack_local_base: bool|
+     -> Option<(Value, u8, i64, Option<u32>, Option<u32>)> {
         // Peel power-of-2 scalings and widening integer casts RECURSIVELY
         // (session 27): `p[i*8]` lowers to Shl(Shl(i,1),2) / Mul(i,8) chains
         // whose intermediates are accumulator-flow values with no register
@@ -3093,9 +3094,9 @@ fn build_indexed_gep_map(
                 ..
             } = inst
             {
-                let stack_local_base = *stack_base_cache.entry(base.0).or_insert_with(|| {
-                    base_has_stack_allocation_origin(stab, &base_defs, base.0)
-                });
+                let stack_local_base = *stack_base_cache
+                    .entry(base.0)
+                    .or_insert_with(|| base_has_stack_allocation_origin(stab, &base_defs, base.0));
                 let Some((index, shift, disp, iv_in_add, add_result)) =
                     resolve_index(off.0, stack_local_base)
                 else {
