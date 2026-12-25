@@ -11271,9 +11271,24 @@ mod safe_copy_index_root_tests {
         let stability = analyze_base_stability(&func);
         let uses = count_value_uses(&func);
         let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
-        assert!(
-            !indexed.contains_key(&5),
-            "an Alloca-derived base must not use the Copy/Phi SIB peel: {indexed:?}"
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "an Alloca-derived base must retain the pre-existing Cast index for frame-relative SIB addressing"
+        );
+
+        // The same early refusal is required when the Copy root has another
+        // visible use and therefore is not admitted by the new single-use
+        // homeability proof. The older pointer-ring peel must not bypass the
+        // stack-base profitability gate.
+        let multi_use = indexed_diamond(true, false, true, false);
+        let stability = analyze_base_stability(&multi_use);
+        let uses = count_value_uses(&multi_use);
+        let indexed = build_indexed_gep_map(&multi_use, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "a multi-use stack-local Copy root must also retain the Cast index: {indexed:?}"
         );
     }
 
