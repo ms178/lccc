@@ -11302,10 +11302,11 @@ mod safe_copy_index_root_tests {
         // operand (unlike the Cast-peel case above). Keep this map entry so
         // the stack slot can be addressed directly as disp(%rsp,index,scale).
         let mut direct = indexed_diamond(true, false, false, false);
-        direct.blocks[3].instructions.retain(
-            |inst| !matches!(inst, Instruction::Cast { dest: Value(4), .. }),
-        );
-        let Instruction::GetElementPtr { offset, .. } = &mut direct.blocks[3].instructions[0] else {
+        direct.blocks[3]
+            .instructions
+            .retain(|inst| !matches!(inst, Instruction::Cast { dest: Value(4), .. }));
+        let Instruction::GetElementPtr { offset, .. } = &mut direct.blocks[3].instructions[0]
+        else {
             panic!("expected direct-root GEP after removing Cast");
         };
         *offset = Operand::Value(Value(3));
