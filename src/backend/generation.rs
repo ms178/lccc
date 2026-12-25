@@ -3182,13 +3182,13 @@ fn build_indexed_gep_map(
         let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
         for block in &func.blocks {
             for inst in &block.instructions {
-                if let Some(dest) = inst.dest()
-                    && candidate_indexes.contains(&dest.0)
-                {
-                    if let Instruction::Copy { .. } = inst {
+                if let Some(dest) = inst.dest() {
+                    base_defs.entry(dest.0).or_default().push(inst);
+                    if candidate_indexes.contains(&dest.0)
+                        && matches!(inst, Instruction::Copy { .. })
+                    {
                         *copy_def_counts.entry(dest.0).or_insert(0) += 1;
                     }
-                    base_defs.entry(dest.0).or_default().push(inst);
                 }
             }
         }
