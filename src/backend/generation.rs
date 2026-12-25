@@ -2665,13 +2665,24 @@ fn build_indexed_gep_map(
             }
         }
     }
-    let stack_sib_copy_roots: FxHashSet<u32> = copy_def_counts
+    let mut stack_sib_copy_roots: FxHashSet<u32> = copy_def_counts
         .into_iter()
         .filter_map(|(value, copies)| {
             let definitions = stab.def_count.get(&value).copied().unwrap_or(0);
             (definitions > 1 && copies == definitions).then_some(value)
         })
         .collect();
+    // An explicit SSA Phi is a multi-input index root even though it has one
+    // IR definition. Stack-local Phi roots need the same pre-peel protection
+    // as phi-eliminated multi-def Copies; otherwise the pointer-ring Cast
+    // peel replaces a direct frame-relative SIB index with LEA+spill traffic.
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::Phi { dest, .. } = inst {
+                stack_sib_copy_roots.insert(dest.0);
+            }
+        }
+    }
     // GEPs sharing a base reuse the result; provenance traversal is not
     // repeated for every access in the same function.
     let mut stack_base_cache: FxHashMap<u32, bool> = FxHashMap::default();
@@ -11289,6 +11300,83 @@ mod safe_copy_index_root_tests {
             indexed.get(&5).map(|info| info.index),
             Some(Value(4)),
             "a multi-use stack-local Copy root must also retain the Cast index: {indexed:?}"
+        );
+    }
+
+    #[test]
+    fn indexed_gep_map_keeps_stack_local_phi_indexes_on_frame_relative_path() {
+        let entry = vec![Instruction::Alloca {
+            dest: Value(0),
+            ty: IrType::Ptr,
+            size: 1024,
+            align: 8,
+            volatile: false,
+            semantic_volatile: false,
+        }];
+        let mut func = IrFunction::new("indexed_stack_phi_root".into(), IrType::I32, Vec::new(), false);
+        func.blocks = vec![
+            block(
+                0,
+                entry,
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(
+                1,
+                vec![def(1, 7)],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(
+                2,
+                vec![def(2, 19)],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(
+                3,
+                vec![
+                    Instruction::Phi {
+                        dest: Value(3),
+                        ty: IrType::I32,
+                        incoming: vec![
+                            (Operand::Value(Value(1)), BlockId(1)),
+                            (Operand::Value(Value(2)), BlockId(2)),
+                        ],
+                    },
+                    Instruction::Cast {
+                        dest: Value(4),
+                        src: Operand::Value(Value(3)),
+                        from_ty: IrType::I32,
+                        to_ty: IrType::I64,
+                    },
+                    Instruction::GetElementPtr {
+                        dest: Value(5),
+                        base: Value(0),
+                        offset: Operand::Value(Value(4)),
+                        ty: IrType::Ptr,
+                    },
+                    Instruction::Load {
+                        dest: Value(6),
+                        ptr: Value(5),
+                        ty: IrType::I32,
+                        seg_override: AddressSpace::Default,
+                        volatile: false,
+                    },
+                ],
+                Terminator::Return(Some(Operand::Value(Value(6)))),
+            ),
+        ];
+        func.next_value_id = 7;
+
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "an Alloca-derived explicit Phi root must keep the original Cast index for frame-relative SIB addressing"
         );
     }
 
