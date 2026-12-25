@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 # Older unpatched Python releases lack the security extraction filter. Never
 # silently fall back to unrestricted extraction on those hosts.
@@ -134,7 +135,7 @@ def restore_clang_from_agent_cache(entry, prefix):
     # immutable tag fragments, CACHE.json, the complete manifest and the exact
     # reviewed archive identity, and after the installed binary reports the
     # pinned version.  A failed or partial restore can never receive a marker.
-    (root / '.archive-sha256').write_text(entry['sha256'] + '\\n')
+    (root / '.archive-sha256').write_text(entry['sha256'] + '\n')
 
 
 def restore(entry, name, prefix, downloads):
