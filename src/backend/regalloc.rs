@@ -3908,11 +3908,58 @@ fn apply_physical_reg_hints(
     }
 }
 
+#[derive(Debug, Default)]
+struct SafeFoldedIndexHomes {
+    values: FxHashSet<u32>,
+}
+
 fn collect_safe_folded_index_homes(
     func: &IrFunction,
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
-) -> FxHashSet<u32> {
+) -> SafeFoldedIndexHomes {
     let mut result = FxHashSet::default();
+
+    // Build the value census once. The result feeds all admission shapes below
+    // and is reused by register-priority scoring; in particular, a
+    // single-use arithmetic root must also have one definition before it can
+    // be treated as a fresh value rather than a phi-eliminated web.
+    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
+    let mut def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_srcs: FxHashSet<u32> = FxHashSet::default();
+    let mut stored_params: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for_each_operand_in_instruction(inst, |op| {
+                if let Operand::Value(v) = op {
+                    *use_counts.entry(v.0).or_insert(0) += 1;
+                }
+            });
+            if let Some(dest) = inst.dest() {
+                defs.insert(dest.0, inst);
+                *def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+            match inst {
+                Instruction::Copy { dest, src } => {
+                    *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+                    if let Operand::Value(source) = src {
+                        copy_srcs.insert(source.0);
+                    }
+                }
+                Instruction::ParamRef { dest, .. } => {
+                    stored_params.insert(dest.0);
+                }
+                _ => {}
+            }
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(v) = op {
+                *use_counts.entry(v.0).or_insert(0) += 1;
+            }
+        });
+    }
+    let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
     for block in &func.blocks {
         for inst in &block.instructions {
             let Instruction::BinOp {
@@ -3925,7 +3972,9 @@ fn collect_safe_folded_index_homes(
             else {
                 continue;
             };
-            if !folded_index_uses.contains_key(&dest.0) {
+            if !folded_index_uses.contains_key(&dest.0)
+                || def_counts.get(&dest.0).copied() != Some(1)
+            {
                 continue;
             }
             let mask = match (lhs, rhs) {
@@ -3940,38 +3989,17 @@ fn collect_safe_folded_index_homes(
             }
         }
     }
-    // RA-23 follow-up: fresh-arithmetic hidden indexes. A value whose def is
-    // a pure BinOp (URem/Shl/Add/... — born fresh each iteration, never a
-    // Copy/Phi web member) and whose SINGLE function-wide use feeds a folded
-    // GEP's offset chain. vsprintf number()'s digit loop: the URem remainder
-    // is the natural index of the digits load; keeping it eligible lets the
-    // caller-saved phases home it in %edx (born there at the fused div) and
-    // the load folds to `movsbl digits(,%edx),%eax` — GCC's shape, −5
-    // instructions per iteration. Single-use ⇒ the value is the source of
-    // no Copy and the dest of no Phi ⇒ no coalescing web ⇒ none of the RA-23
-    // materialization ambiguity the narrow And-mask exception guards against;
-    // the emitter still folds only when a physical home was actually
-    // assigned, and an unhomed value keeps its accumulator-flow shape.
-    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            for_each_operand_in_instruction(inst, |op| {
-                if let Operand::Value(v) = op {
-                    *use_counts.entry(v.0).or_insert(0) += 1;
-                }
-            });
-        }
-        for_each_operand_in_terminator(&block.terminator, |op| {
-            if let Operand::Value(v) = op {
-                *use_counts.entry(v.0).or_insert(0) += 1;
-            }
-        });
-    }
+    // RA-23 follow-up: fresh arithmetic hidden indexes. Admit a pure
+    // BinOp only when it has exactly one definition and one visible use.
+    // The single-definition gate is essential: a multi-definition value may
+    // be a phi-eliminated web even when its last definition happens to be a
+    // BinOp, so single-use alone is not proof of a fresh arithmetic value.
     for block in &func.blocks {
         for inst in &block.instructions {
             if let Instruction::BinOp { dest, .. } = inst {
                 if folded_index_uses.contains_key(&dest.0)
-                    && use_counts.get(&dest.0).copied() == Some(1)
+                    && def_counts.get(&dest.0).copied() == Some(1)
+                    && single_use(dest.0)
                 {
                     result.insert(dest.0);
                 }
@@ -4024,51 +4052,28 @@ fn collect_safe_folded_index_homes(
     // home was actually assigned (`can_indexed_addr_fold` re-checks
     // `get_phys_reg_for_value`), and an unhomed value keeps its
     // accumulator-flow shape.
-    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            for_each_operand_in_instruction(inst, |op| {
-                if let Operand::Value(v) = op {
-                    *use_counts.entry(v.0).or_insert(0) += 1;
-                }
-            });
-        }
-        for_each_operand_in_terminator(&block.terminator, |op| {
-            if let Operand::Value(v) = op {
-                *use_counts.entry(v.0).or_insert(0) += 1;
-            }
-        });
-    }
-    let mut defs: FxHashMap<u32, &Instruction> = FxHashMap::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                defs.insert(dest.0, inst);
-            }
-        }
-    }
-    let mut copy_srcs: FxHashSet<u32> = FxHashSet::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Instruction::Copy {
-                src: Operand::Value(v),
-                ..
-            } = inst
-            {
-                copy_srcs.insert(v.0);
-            }
+    // A phi-eliminated index is a real register candidate only when it is
+    // consumed once by the visible Cast/GEP peel, has multiple definitions
+    // and every definition is a Copy.  The folded Load/Store consumer is
+    // supplied separately by folded_index_uses; the hidden-read liveness
+    // extension keeps this home alive to that actual access.  Restricting the
+    // rule to a single visible use avoids promoting loop-carried values such
+    // as RA-01's repeatedly observed match index, which needs its existing
+    // allocation and register-offset cost model.
+    for &root in folded_index_uses.keys() {
+        let definitions = def_counts.get(&root).copied().unwrap_or(0);
+        if definitions > 1
+            && copy_def_counts.get(&root).copied() == Some(definitions)
+            && single_use(root)
+            && folded_index_uses
+                .get(&root)
+                .is_some_and(|consumers| consumers.len() == 1)
+            && !copy_srcs.contains(&root)
+            && !stored_params.contains(&root)
+        {
+            result.insert(root);
         }
     }
-    let stored_params: FxHashSet<u32> = func
-        .blocks
-        .iter()
-        .flat_map(|b| b.instructions.iter())
-        .filter_map(|inst| match inst {
-            Instruction::ParamRef { dest, .. } => Some(dest.0),
-            _ => None,
-        })
-        .collect();
-    let single_use = |v: u32| use_counts.get(&v).copied() == Some(1);
     // Walk back from every value the emitter folds as an index. The keys are
     // sorted only so the dump below is deterministic; membership does not
     // depend on iteration order.
@@ -4153,7 +4158,7 @@ fn collect_safe_folded_index_homes(
     for &id in &chain {
         result.insert(id);
     }
-    result
+    SafeFoldedIndexHomes { values: result }
 }
 
 /// Value -> base values of the `GetElementPtr`s that read it as their *offset*
@@ -4165,6 +4170,137 @@ fn collect_safe_folded_index_homes(
 /// consumer dead. Sound by construction — the refinement only ever *clears* a
 /// hazard whose consumer set is provably dead, and only when the consumer's
 /// base actually has a home.
+#[cfg(test)]
+mod folded_copy_index_home_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, Value};
+
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn def(dest: u32, value: i32) -> Instruction {
+        Instruction::BinOp {
+            dest: Value(dest),
+            op: IrBinOp::Add,
+            lhs: Operand::Const(IrConst::I32(value)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }
+    }
+
+    fn copy_index(extra: Option<Instruction>) -> IrFunction {
+        let mut func = IrFunction::new("folded_copy_index".into(), IrType::I64, vec![], false);
+        let mut join = vec![Instruction::Cast {
+            dest: Value(4),
+            src: Operand::Value(Value(3)),
+            from_ty: IrType::I32,
+            to_ty: IrType::I64,
+        }];
+        if let Some(inst) = extra {
+            join.push(inst);
+        }
+        func.blocks = vec![
+            block(
+                0,
+                Vec::new(),
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(
+                1,
+                vec![
+                    def(1, 7),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(1)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(
+                2,
+                vec![
+                    def(2, 19),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(3, join, Terminator::Return(Some(Operand::Value(Value(4))))),
+        ];
+        func.next_value_id = 6;
+        func
+    }
+
+    fn folded(consumers: Vec<u32>) -> FxHashMap<u32, Vec<u32>> {
+        [(3, consumers)].into_iter().collect()
+    }
+
+    #[test]
+    fn single_use_multi_def_copy_index_is_a_safe_home() {
+        let func = copy_index(None);
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![5]));
+        assert!(
+            safe.values.contains(&3),
+            "a one-use, all-Copy multi-def root with one SIB consumer must be homeable: {safe:?}"
+        );
+    }
+
+    #[test]
+    fn multi_use_multi_def_copy_index_is_not_a_safe_home() {
+        let func = copy_index(Some(Instruction::Cmp {
+            dest: Value(5),
+            op: crate::ir::reexports::IrCmpOp::Ne,
+            lhs: Operand::Value(Value(3)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }));
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![6]));
+        assert!(
+            !safe.values.contains(&3),
+            "a root with another visible use must not get a dedicated index home: {safe:?}"
+        );
+    }
+
+    #[test]
+    fn multi_def_copy_index_with_multiple_fold_consumers_is_not_safe() {
+        let func = copy_index(None);
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![5, 6]));
+        assert!(
+            !safe.values.contains(&3),
+            "multiple hidden consumers need the ordinary RA-23 proof: {safe:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_definition_copy_index_is_not_a_safe_home() {
+        let func = copy_index(Some(Instruction::BinOp {
+            dest: Value(3),
+            op: IrBinOp::Add,
+            lhs: Operand::Value(Value(1)),
+            rhs: Operand::Const(IrConst::I32(1)),
+            ty: IrType::I32,
+        }));
+        let safe = collect_safe_folded_index_homes(&func, &folded(vec![6]));
+        assert!(
+            !safe.values.contains(&3),
+            "all definitions must be Copies before the phi-eliminated home rule applies: {safe:?}"
+        );
+    }
+}
+
 fn collect_gep_offset_bases(func: &IrFunction) -> FxHashMap<u32, Vec<u32>> {
     let mut out: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     for block in &func.blocks {
@@ -4511,7 +4647,7 @@ pub(crate) fn allocate_registers_with_fold_rounds(
 fn bump_folded_index_priority(
     ranges: &mut [crate::backend::live_range::LiveRange],
     folded_index_uses: &FxHashMap<u32, Vec<u32>>,
-    safe_homes: &FxHashSet<u32>,
+    safe_homes: &SafeFoldedIndexHomes,
     ra_config: &RaConfig,
     liveness: &LivenessResult,
     func: &IrFunction,
@@ -4520,7 +4656,7 @@ fn bump_folded_index_priority(
         return;
     }
     for range in ranges {
-        if !safe_homes.contains(&range.value_id) {
+        if !safe_homes.values.contains(&range.value_id) {
             continue;
         }
         let Some(consumers) = folded_index_uses.get(&range.value_id) else {
@@ -4553,11 +4689,12 @@ fn bump_folded_index_priority(
                 if !is_def {
                     return false;
                 }
-                // Skip if the def is inside a loop, or is a Copy.
-                if in_loop {
-                    return true;
-                }
-                matches!(inst, Instruction::Copy { .. })
+                // Loop-local definitions are rewritten each iteration and
+                // Copy destinations are merely materializations. Keep them
+                // under the established policy: the source/web may still
+                // receive a home through ordinary coalescing, but this pass
+                // must not force a second independent priority boost.
+                in_loop || matches!(inst, Instruction::Copy { .. })
             })
         });
         if def_in_loop_or_copy {
@@ -4710,12 +4847,73 @@ fn unique_load_def_types(func: &IrFunction) -> FxHashMap<u32, (IrType, u32)> {
         .collect()
 }
 
+#[derive(Default)]
+struct CopyWebCensus {
+    def_count: FxHashMap<u32, u32>,
+    use_count: FxHashMap<u32, u32>,
+    copy_dests: FxHashSet<u32>,
+    copy_def_count: FxHashMap<u32, u32>,
+    copy_sources: Vec<(u32, u32)>,
+}
+
+fn collect_copy_web_census(func: &IrFunction) -> CopyWebCensus {
+    let mut census = CopyWebCensus::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                *census.def_count.entry(dest.0).or_insert(0) += 1;
+            }
+            if let Instruction::Copy { dest, src } = inst {
+                census.copy_dests.insert(dest.0);
+                *census.copy_def_count.entry(dest.0).or_insert(0) += 1;
+                if let Operand::Value(source) = src {
+                    census.copy_sources.push((dest.0, source.0));
+                }
+            }
+            inst.for_each_used_value(|value| {
+                *census.use_count.entry(value).or_insert(0) += 1;
+            });
+        }
+        block
+            .terminator
+            .for_each_used_value(|value| *census.use_count.entry(value).or_insert(0) += 1);
+    }
+    census
+}
+
+fn collect_folded_copy_web_edges(
+    eligible: &FxHashSet<u32>,
+    param_ref_values: &FxHashSet<u32>,
+    folded_index_uses: &FxHashMap<u32, Vec<u32>>,
+    census: &CopyWebCensus,
+) -> Vec<(u32, u32)> {
+    let mut edges = Vec::new();
+    for &(dest_id, source_id) in &census.copy_sources {
+        let definitions = census.def_count.get(&dest_id).copied().unwrap_or(0);
+        if definitions <= 1
+            || census.copy_def_count.get(&dest_id).copied() != Some(definitions)
+            || census.use_count.get(&dest_id).copied() != Some(1)
+            || !eligible.contains(&dest_id)
+            || !eligible.contains(&source_id)
+            || param_ref_values.contains(&source_id)
+            || folded_index_uses
+                .get(&dest_id)
+                .is_none_or(|consumers| consumers.len() != 1)
+        {
+            continue;
+        }
+        edges.push((dest_id, source_id));
+    }
+    edges
+}
+
 fn build_coalesce_groups(
     func: &IrFunction,
     iv_map: &FxHashMap<u32, (u32, u32)>,
     segments: &[LiveInterval],
     eligible: &FxHashSet<u32>,
     param_ref_values: &FxHashSet<u32>,
+    folded_index_uses: &FxHashMap<u32, Vec<u32>>,
     ra_config: &RaConfig,
 ) -> FxHashMap<u32, Vec<u32>> {
     let mut parent: FxHashMap<u32, u32> = FxHashMap::default();
@@ -4772,6 +4970,18 @@ fn build_coalesce_groups(
         }
         root
     }
+    // One function-wide def/use census feeds the loop-latch proof and the
+    // folded-index Copy-web admission. The helpers keep this phase compact.
+    let census = collect_copy_web_census(func);
+    let folded_copy_web_edges =
+        collect_folded_copy_web_edges(eligible, param_ref_values, folded_index_uses, &census);
+    let CopyWebCensus {
+        def_count,
+        use_count,
+        copy_dests,
+        ..
+    } = census;
+
     let mut has_calls = false;
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -4800,6 +5010,20 @@ fn build_coalesce_groups(
             }
         }
     }
+    // Only single-use, single-consumer multi-def Copy roots become folded
+    // index webs. The normal liveness-segment acceptance below remains the
+    // proof that incoming sources are never simultaneously live with the
+    // destination's value.
+    for (dest, source) in folded_copy_web_edges {
+        web_parent.entry(dest).or_insert(dest);
+        web_parent.entry(source).or_insert(source);
+        let rd = wfind(&mut web_parent, dest);
+        let rs = wfind(&mut web_parent, source);
+        if rd != rs {
+            web_parent.insert(rs, rd);
+        }
+    }
+
     // Flatten to a direct value -> class-rep map for O(1) accept-loop lookup.
     let mut phi_web_class: FxHashMap<u32, u32> = FxHashMap::default();
     let web_keys: Vec<u32> = web_parent.keys().copied().collect();
@@ -4829,25 +5053,6 @@ fn build_coalesce_groups(
     // 3-instruction relay through a second register. Adjacency is the
     // soundness anchor: with anything between s's def and the copy, a use
     // of V's OLD incarnation could sit inside s's live range.
-    let mut def_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut use_count: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut copy_dests: FxHashSet<u32> = FxHashSet::default();
-    for block in &func.blocks {
-        for inst in &block.instructions {
-            if let Some(dest) = inst.dest() {
-                *def_count.entry(dest.0).or_insert(0) += 1;
-            }
-            if let Instruction::Copy { dest, .. } = inst {
-                copy_dests.insert(dest.0);
-            }
-            inst.for_each_used_value(|u| {
-                *use_count.entry(u).or_insert(0) += 1;
-            });
-        }
-        block
-            .terminator
-            .for_each_used_value(|u| *use_count.entry(u).or_insert(0) += 1);
-    }
     let latch_dests: FxHashSet<u32> = copy_dests
         .into_iter()
         .filter(|v| def_count.get(v).copied().unwrap_or(0) > 1)
@@ -5188,6 +5393,176 @@ fn build_coalesce_groups(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod phi_eliminated_copy_web_tests {
+    use super::*;
+    use crate::ir::reexports::{BasicBlock, BlockId, Value};
+
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn source_def(dest: u32, value: i32) -> Instruction {
+        Instruction::BinOp {
+            dest: Value(dest),
+            op: IrBinOp::Add,
+            lhs: Operand::Const(IrConst::I32(value)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }
+    }
+
+    fn multi_copy_join(keep_first_source_live: bool, mixed_definition: bool) -> IrFunction {
+        let mut func = IrFunction::new("copy_phi_web".to_string(), IrType::I32, vec![], false);
+        let mut first_arm = vec![
+            source_def(1, 11),
+            Instruction::Copy {
+                dest: Value(3),
+                src: Operand::Value(Value(1)),
+            },
+        ];
+        if keep_first_source_live {
+            // This later read makes v1 and the joined v3 simultaneously live
+            // after the Copy. Sharing a home must therefore be refused.
+            first_arm.push(Instruction::BinOp {
+                dest: Value(5),
+                op: IrBinOp::Add,
+                lhs: Operand::Value(Value(1)),
+                rhs: Operand::Const(IrConst::I32(9)),
+                ty: IrType::I32,
+            });
+        }
+        let second_arm = if mixed_definition {
+            vec![
+                source_def(2, 22),
+                Instruction::BinOp {
+                    dest: Value(3),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(2)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                },
+            ]
+        } else {
+            vec![
+                source_def(2, 22),
+                Instruction::Copy {
+                    dest: Value(3),
+                    src: Operand::Value(Value(2)),
+                },
+            ]
+        };
+        func.blocks = vec![
+            block(
+                0,
+                Vec::new(),
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, first_arm, Terminator::Branch(BlockId(3))),
+            block(2, second_arm, Terminator::Branch(BlockId(3))),
+            block(
+                3,
+                vec![Instruction::BinOp {
+                    dest: Value(4),
+                    op: IrBinOp::Add,
+                    lhs: Operand::Value(Value(3)),
+                    rhs: Operand::Const(IrConst::I32(1)),
+                    ty: IrType::I32,
+                }],
+                Terminator::Return(Some(Operand::Value(Value(4)))),
+            ),
+        ];
+        func.next_value_id = 6;
+        func
+    }
+
+    fn copy_group_members(func: &IrFunction) -> Vec<Vec<u32>> {
+        let liveness = compute_live_intervals(func);
+        let iv_map = interval_map(&liveness);
+        let eligible: FxHashSet<u32> = [1, 2, 3].into_iter().collect();
+        let mut folded = FxHashMap::default();
+        folded.insert(3, vec![4]);
+        build_coalesce_groups(
+            func,
+            &iv_map,
+            &liveness.segments,
+            &eligible,
+            &FxHashSet::default(),
+            &folded,
+            &RaConfig::default(),
+        )
+        .into_values()
+        .collect()
+    }
+
+    fn has_group(groups: &[Vec<u32>], values: &[u32]) -> bool {
+        groups
+            .iter()
+            .any(|members| values.iter().all(|value| members.contains(value)))
+    }
+
+    #[test]
+    fn mutually_exclusive_copy_definitions_form_one_register_web() {
+        let func = multi_copy_join(false, false);
+        let groups = copy_group_members(&func);
+        assert!(
+            has_group(&groups, &[1, 2, 3]),
+            "mutually exclusive incoming Copy values and their multi-def destination should share one home: {groups:?}"
+        );
+    }
+
+    #[test]
+    fn ordinary_multi_def_copy_web_is_not_changed_by_fold_specific_rule() {
+        let func = multi_copy_join(false, false);
+        let liveness = compute_live_intervals(&func);
+        let iv_map = interval_map(&liveness);
+        let eligible: FxHashSet<u32> = [1, 2, 3].into_iter().collect();
+        let groups = build_coalesce_groups(
+            &func,
+            &iv_map,
+            &liveness.segments,
+            &eligible,
+            &FxHashSet::default(),
+            &FxHashMap::default(),
+            &RaConfig::default(),
+        );
+        assert!(
+            !has_group(&groups.into_values().collect::<Vec<_>>(), &[1, 2, 3]),
+            "a non-folded multi-def Copy web must retain legacy allocation behaviour"
+        );
+    }
+
+    #[test]
+    fn multi_def_copy_web_refuses_a_source_that_remains_live() {
+        let func = multi_copy_join(true, false);
+        let groups = copy_group_members(&func);
+        assert!(
+            !has_group(&groups, &[1, 2, 3]),
+            "v1 remains live after its Copy, so it must interfere with v3: {groups:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_noncopy_definition_is_not_promoted_to_a_phi_web() {
+        let func = multi_copy_join(false, true);
+        let groups = copy_group_members(&func);
+        assert!(
+            !has_group(&groups, &[1, 2, 3]),
+            "a destination with a BinOp definition is not a phi-eliminated Copy web: {groups:?}"
+        );
+    }
 }
 
 fn collect_gpr_scan_intervals(
@@ -5613,7 +5988,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
         // indexed addressing. Keep it eligible; folded-index liveness extends
         // the value to the actual access and the emitter folds only when a
         // physical home was assigned.
-        if config.ra_config.no_index_home || !safe_folded_index_homes.contains(v) {
+        if config.ra_config.no_index_home || !safe_folded_index_homes.values.contains(v) {
             eligible.remove(v);
         }
     }
@@ -5769,6 +6144,7 @@ pub fn allocate_registers(func: &IrFunction, config: &RegAllocConfig) -> RegAllo
             &liveness.segments,
             &eligible,
             &param_ref_values,
+            &config.folded_index_uses,
             &config.ra_config,
         )
     } else {
@@ -25736,12 +26112,18 @@ mod fold_defer_tests {
         // register to stay free, so folding it removes the scale.
         let keyed: FxHashMap<u32, Vec<u32>> = [(2u32, vec![4, 5])].into_iter().collect();
         let homes = collect_safe_folded_index_homes(&build(true), &keyed);
-        assert!(homes.contains(&2), "unfree Cast arm missing: {homes:?}");
+        assert!(
+            homes.values.contains(&2),
+            "unfree Cast arm missing: {homes:?}"
+        );
 
         // LOSS: the same cast over a single-use source is a free rename --
         // the allocator reuses the source's register and emits nothing.
         let homes = collect_safe_folded_index_homes(&build(false), &keyed);
-        assert!(!homes.contains(&2), "free-rename cast admitted: {homes:?}");
+        assert!(
+            !homes.values.contains(&2),
+            "free-rename cast admitted: {homes:?}"
+        );
 
         // The `BinOp` arm must survive: a single-use folded `i + k` key is
         // exactly what an unrolled four-limb access folds. Re-point the `Shl`
@@ -25762,7 +26144,10 @@ mod fold_defer_tests {
         }
         let unrolled: FxHashMap<u32, Vec<u32>> = [(6u32, vec![4, 5])].into_iter().collect();
         let homes = collect_safe_folded_index_homes(&unrolled_f, &unrolled);
-        assert!(homes.contains(&6), "single-use BinOp arm lost: {homes:?}");
+        assert!(
+            homes.values.contains(&6),
+            "single-use BinOp arm lost: {homes:?}"
+        );
     }
 
     /// `p = param; a = p+8; b = p+16; return *a + *b` — both GEPs are

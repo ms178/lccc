@@ -71,8 +71,8 @@ class RunnerTests(unittest.TestCase):
             while time.monotonic() < deadline:
                 try:
                     state = stat.read_text().rsplit(')', 1)[1].split()[0]
-                except FileNotFoundError:
-                    state = None      # already reaped: the strongest outcome
+                except (FileNotFoundError, ProcessLookupError):
+                    state = None      # already exited/reaped: the strongest outcome
                     break
                 if state == 'Z':
                     break

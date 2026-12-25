@@ -2488,15 +2488,157 @@ pub(crate) fn collect_folded_gep_links_all(
     out
 }
 
-/// COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path in
-/// `build_indexed_gep_map` lets `t[i*4]` whose index arrived through a Copy
-/// (the loop-counter shape in expat_xml_scan's corpus-fill loop) fold to the
-/// SIB form when it did not before. This changes RA decisions and adds 2
-/// moves (expat_xml_scan moves 16→18, +12.5%, tolerance 5%). The SIB-fold win
-/// is already captured by the GEP-base priority boost in
-/// `bump_gep_base_priority` (gated on loop-invariant definitions). Do NOT
-/// re-enable without comprehensive codegen-quality validation.
-const COPY_INDEX_FOLD_ENABLED: bool = false;
+/// Admit Copy/Phi-rooted indices when `full_ty` proves the source type.
+/// The fold itself is a code-size/address-generation win; the allocator must
+/// not promote the Copy materialization as an independent hot value. The
+/// folded-read liveness contract and same-value coalescing keep the source
+/// home valid at the actual Load/Store consumer, while the allocator's
+/// loop-redefinition guard prevents spending scarce registers on values whose
+/// definitions execute again each iteration.
+const COPY_INDEX_FOLD_ENABLED: bool = true;
+
+/// Whether a memory base is derived from a fixed or dynamic stack
+/// allocation. For stack-local arrays, the original address can remain a
+/// direct frame-relative SIB operand (for example disp(%rsp,index,scale)).
+/// Peeling a phi-eliminated index there can force the backend to materialise
+/// the frame address into a GPR and spill it, which is strictly worse.
+/// Follow only address/value transport definitions; loads, calls and external
+/// parameters are leaves.
+fn base_has_stack_allocation_origin(
+    stab: &BaseStability,
+    defs: &FxHashMap<u32, Vec<&Instruction>>,
+    base: u32,
+) -> bool {
+    let mut visited: FxHashSet<u32> = FxHashSet::default();
+    let mut pending = vec![base];
+    while let Some(value) = pending.pop() {
+        if !visited.insert(value) {
+            continue;
+        }
+        if stab.is_alloca.contains(&value) {
+            return true;
+        }
+        let Some(value_defs) = defs.get(&value) else {
+            continue;
+        };
+        for def in value_defs {
+            match def {
+                Instruction::Copy {
+                    src: Operand::Value(source),
+                    ..
+                }
+                | Instruction::Cast {
+                    src: Operand::Value(source),
+                    ..
+                } => pending.push(source.0),
+                Instruction::GetElementPtr { base, .. } => pending.push(base.0),
+                // A pointer loaded from a local pointer slot may itself be
+                // stack-derived. Following the slot address is conservative:
+                // any Alloca-origin slot disqualifies the SIB Copy-root peel.
+                Instruction::Load { ptr, .. } => pending.push(ptr.0),
+                Instruction::BinOp {
+                    op: IrBinOp::Add | IrBinOp::Sub,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    for operand in [lhs, rhs] {
+                        if let Operand::Value(source) = operand {
+                            pending.push(source.0);
+                        }
+                    }
+                }
+                Instruction::Phi { incoming, .. } => {
+                    for (operand, _) in incoming {
+                        if let Operand::Value(source) = operand {
+                            pending.push(source.0);
+                        }
+                    }
+                }
+                Instruction::Select {
+                    true_val,
+                    false_val,
+                    ..
+                } => {
+                    for operand in [true_val, false_val] {
+                        if let Operand::Value(source) = operand {
+                            pending.push(source.0);
+                        }
+                    }
+                }
+                Instruction::Alloca { .. } | Instruction::DynAlloca { .. } => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Copy/Phi-rooted SIB indexes that the allocator can safely home.
+///
+/// This proof mirrors `collect_safe_folded_index_homes` in regalloc:
+/// multiple definitions, every definition a Copy, exactly one visible use,
+/// and not itself the source of another Copy. A propagated type alone is not
+/// enough: admitting a multi-use Copy web extends hidden-read liveness across
+/// unrelated accesses and can evict loop invariants from the GPR set.
+fn collect_safe_copy_index_roots(func: &IrFunction, stab: &BaseStability) -> FxHashSet<u32> {
+    let mut use_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut copy_sources: FxHashSet<u32> = FxHashSet::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            for_each_operand_in_instruction(inst, |op| {
+                if let Operand::Value(value) = op {
+                    *use_counts.entry(value.0).or_insert(0) += 1;
+                }
+            });
+            if let Instruction::Copy { dest, src } = inst {
+                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+                if let Operand::Value(source) = src {
+                    copy_sources.insert(source.0);
+                }
+            }
+        }
+        for_each_operand_in_terminator(&block.terminator, |op| {
+            if let Operand::Value(value) = op {
+                *use_counts.entry(value.0).or_insert(0) += 1;
+            }
+        });
+    }
+
+    stab.def_count
+        .iter()
+        .filter_map(|(&value, &definitions)| {
+            (definitions > 1
+                && copy_def_counts.get(&value).copied() == Some(definitions)
+                && use_counts.get(&value).copied() == Some(1)
+                && !copy_sources.contains(&value)
+                && !stab.is_param.contains(&value))
+            .then_some(value)
+        })
+        .collect()
+}
+
+/// A safe Copy/Phi index may keep a hidden register read only for one GEP.
+/// Multiple GEP consumers extend that root across unrelated accesses and
+/// reintroduce the register-pressure regression this gate prevents.
+fn retain_single_consumer_copy_index_roots(
+    map: &mut FxHashMap<u32, IndexedGepInfo>,
+    safe_roots: &FxHashSet<u32>,
+) {
+    if safe_roots.is_empty() || map.is_empty() {
+        return;
+    }
+    let mut consumers: FxHashMap<u32, u32> = FxHashMap::default();
+    for info in map.values() {
+        if safe_roots.contains(&info.index.0) {
+            *consumers.entry(info.index.0).or_insert(0) += 1;
+        }
+    }
+    map.retain(|_, info| {
+        !safe_roots.contains(&info.index.0) || consumers.get(&info.index.0).copied() == Some(1)
+    });
+}
 
 fn build_indexed_gep_map(
     func: &IrFunction,
@@ -2509,6 +2651,49 @@ fn build_indexed_gep_map(
     }
 
     let defs = index_single_defs(func, stab);
+    // Build the complete definition graph once. It is shared by the stack
+    // provenance walk and by the late direct-Copy-root guard below.
+    let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                base_defs.entry(dest.0).or_default().push(inst);
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut stack_sib_copy_roots: FxHashSet<u32> = copy_def_counts
+        .into_iter()
+        .filter_map(|(value, copies)| {
+            let definitions = stab.def_count.get(&value).copied().unwrap_or(0);
+            (definitions > 1 && copies == definitions).then_some(value)
+        })
+        .collect();
+    // An explicit SSA Phi is a multi-input index root even though it has one
+    // IR definition. Stack-local Phi roots need the same pre-peel protection
+    // as phi-eliminated multi-def Copies; otherwise the pointer-ring Cast
+    // peel replaces a direct frame-relative SIB index with LEA+spill traffic.
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Instruction::Phi { dest, .. } = inst {
+                stack_sib_copy_roots.insert(dest.0);
+            }
+        }
+    }
+    // GEPs sharing a base reuse the result; provenance traversal is not
+    // repeated for every access in the same function.
+    let mut stack_base_cache: FxHashMap<u32, bool> = FxHashMap::default();
+    // Only allocator-provable Copy/Phi roots may use the propagated-type
+    // peel. Type evidence establishes value semantics, not register-home
+    // economics; those require a separate single-use Copy-web proof.
+    let safe_copy_index_roots = if COPY_INDEX_FOLD_ENABLED {
+        collect_safe_copy_index_roots(func, stab)
+    } else {
+        FxHashSet::default()
+    };
     // Full (Copy/Phi-propagated) types for the `index_ty` field of every
     // info below; unlike `val_ty` this must cover values whose defining
     // instruction carries no result type (the peel can root at a Copy/Phi).
@@ -2550,7 +2735,9 @@ fn build_indexed_gep_map(
     // would coalesce `v_iv` and `v_add_result`, and the scheduler may
     // move the coalesced add before the SIB load — reading the new iv
     // value instead of the old.
-    let resolve_index = |off_id: u32| -> Option<(Value, u8, i64, Option<u32>, Option<u32>)> {
+    let resolve_index = |off_id: u32,
+                         stack_local_base: bool|
+     -> Option<(Value, u8, i64, Option<u32>, Option<u32>)> {
         // Peel power-of-2 scalings and widening integer casts RECURSIVELY
         // (session 27): `p[i*8]` lowers to Shl(Shl(i,1),2) / Mul(i,8) chains
         // whose intermediates are accumulator-flow values with no register
@@ -2635,28 +2822,22 @@ fn build_indexed_gep_map(
                 // Normalized byte-copy chains in setcc/cmov fusion must stay
                 // recognized as freeing these offset registers changes RA.
                 //
-                // COPY-INDEX FOLD DISABLED: the `full_ty` acceptance path lets
-                // `t[i*4]` whose index arrived through a Copy (the loop-counter
-                // shape in expat_xml_scan's corpus-fill loop) fold to the SIB
-                // form when it did not before. This changes RA decisions and
-                // adds 2 moves (expat_xml_scan moves 16→18, +12.5%, tolerance
-                // 5%). The SIB-fold win is already captured by the GEP-base
-                // priority boost in bump_gep_base_priority (gated on
-                // loop-invariant definitions). Do NOT re-enable without
-                // comprehensive codegen-quality validation.
+                // Copy/Phi roots are admitted only through the propagated type map.
                 } if (val_ty.get(&v.0) == Some(&from_ty)
                     || (val_ty.get(&v.0).is_none()
-                        && (if COPY_INDEX_FOLD_ENABLED {
-                            full_ty.get(&v.0) == Some(&from_ty)
-                        } else {
-                            false
-                        }
+                        && ((safe_copy_index_roots.contains(&v.0)
+                            && full_ty.get(&v.0) == Some(&from_ty))
                             || (from_ty.size() == 8
                                 && to_ty.size() == 8
                                 && !from_ty.is_float()
                                 && !to_ty.is_float()))))
                     && (from_ty.cast_preserves_integer_value(*to_ty)
                         || (pointer_ring_peel && from_ty.cast_preserves_offset_value(*to_ty)))
+                    // A stack-local multi-def Copy root keeps the Cast as
+                    // the index, preserving direct disp(%rsp,index,scale).
+                    // Do this before the peel: removing the GEP afterwards
+                    // loses the existing frame-relative addressing mode.
+                    && !(stack_local_base && stack_sib_copy_roots.contains(&v.0))
                     && !single_use_load(v.0) =>
                 {
                     id = v.0;
@@ -2924,7 +3105,12 @@ fn build_indexed_gep_map(
                 ..
             } = inst
             {
-                let Some((index, shift, disp, iv_in_add, add_result)) = resolve_index(off.0) else {
+                let stack_local_base = *stack_base_cache
+                    .entry(base.0)
+                    .or_insert_with(|| base_has_stack_allocation_origin(stab, &base_defs, base.0));
+                let Some((index, shift, disp, iv_in_add, add_result)) =
+                    resolve_index(off.0, stack_local_base)
+                else {
                     continue;
                 };
                 // PF-06 soundness gate 1: when `add(iv, const)` was
@@ -3024,6 +3210,15 @@ fn build_indexed_gep_map(
     propagate_stable_aliases(func, stab, &mut map);
     retain_indexed_ptr_only_uses(func, &mut map, seg_indexed);
     retain_used(&mut map, use_counts);
+    retain_single_consumer_copy_index_roots(&mut map, &safe_copy_index_roots);
+    // Do not discard a direct Copy/Phi index merely because its GEP base is
+    // stack-local. Such an index is already the visible GEP operand and can
+    // use the ordinary frame-relative SIB form (disp(%rsp,index,scale)).
+    // Only the Cast peel above is restricted: that is the path which changes
+    // the register-home identity and can introduce an unnecessary base LEA.
+    if map.is_empty() {
+        return map;
+    }
 
     // Consumer-access profile: every surviving entry is consumed exclusively
     // by Load/Store (retained above).  Record each consumer's access type and
@@ -10904,6 +11099,464 @@ mod scale_ring_tests {
             assert!(!scale_ring_is_linear(ty, false), "{ty:?}");
             assert!(!scale_ring_is_linear(ty, true), "wrapping {ty:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod safe_copy_index_root_tests {
+    use crate::ir::reexports::IrParam;
+
+    fn param(ty: IrType) -> IrParam {
+        IrParam {
+            ty,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }
+    }
+
+    fn indexed_diamond(
+        stack_base: bool,
+        mixed_root_def: bool,
+        extra_root_use: bool,
+        second_access: bool,
+    ) -> IrFunction {
+        let entry = if stack_base {
+            vec![Instruction::Alloca {
+                dest: Value(0),
+                ty: IrType::Ptr,
+                size: 1024,
+                align: 8,
+                volatile: false,
+                semantic_volatile: false,
+            }]
+        } else {
+            vec![Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::Ptr,
+            }]
+        };
+        let mut join = Vec::new();
+        if mixed_root_def {
+            join.push(def(3, 23));
+        }
+        join.push(Instruction::Cast {
+            dest: Value(4),
+            src: Operand::Value(Value(3)),
+            from_ty: IrType::I32,
+            to_ty: IrType::I64,
+        });
+        if extra_root_use {
+            join.push(Instruction::Cmp {
+                dest: Value(7),
+                op: IrCmpOp::Ne,
+                lhs: Operand::Value(Value(3)),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::I32,
+            });
+        }
+        join.push(Instruction::GetElementPtr {
+            dest: Value(5),
+            base: Value(0),
+            offset: Operand::Value(Value(4)),
+            ty: IrType::Ptr,
+        });
+        join.push(Instruction::Load {
+            dest: Value(6),
+            ptr: Value(5),
+            ty: IrType::I32,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        });
+        if second_access {
+            join.push(Instruction::GetElementPtr {
+                dest: Value(8),
+                base: Value(0),
+                offset: Operand::Value(Value(4)),
+                ty: IrType::Ptr,
+            });
+            join.push(Instruction::Load {
+                dest: Value(9),
+                ptr: Value(8),
+                ty: IrType::I32,
+                seg_override: AddressSpace::Default,
+                volatile: false,
+            });
+        }
+        let params = if stack_base {
+            Vec::new()
+        } else {
+            vec![param(IrType::Ptr)]
+        };
+        let mut func = IrFunction::new("indexed_copy_root".into(), IrType::I32, params, false);
+        func.blocks = vec![
+            block(
+                0,
+                entry,
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(
+                1,
+                vec![
+                    def(1, 7),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(1)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(
+                2,
+                vec![
+                    def(2, 19),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(3, join, Terminator::Return(Some(Operand::Value(Value(6))))),
+        ];
+        func.next_value_id = 10;
+        func
+    }
+
+    #[test]
+    fn indexed_gep_map_uses_the_proven_copy_root_as_its_sib_index() {
+        let func = indexed_diamond(false, false, false, false);
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        let info = indexed
+            .get(&5)
+            .expect("the single-access Copy-rooted GEP must survive the indexed-fold map");
+        assert_eq!(
+            info.index,
+            Value(3),
+            "the SIB map must carry the allocator-proven Copy/Phi root, not its widening Cast"
+        );
+        assert_eq!(info.index_ty, IrType::I32);
+    }
+
+    #[test]
+    fn indexed_gep_map_keeps_the_cast_for_unproven_copy_roots() {
+        let mixed = indexed_diamond(false, true, false, false);
+        let stability = analyze_base_stability(&mixed);
+        let uses = count_value_uses(&mixed);
+        let indexed = build_indexed_gep_map(&mixed, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(3)),
+            "an explicitly typed multi-def BinOp root keeps the pre-existing typed peel"
+        );
+
+        let multi_use = indexed_diamond(false, false, true, false);
+        let stability = analyze_base_stability(&multi_use);
+        let uses = count_value_uses(&multi_use);
+        let indexed = build_indexed_gep_map(&multi_use, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "a root with another visible use must retain its Cast"
+        );
+    }
+
+    #[test]
+    fn indexed_gep_map_keeps_stack_local_copy_indexes_on_frame_relative_path() {
+        let func = indexed_diamond(true, false, false, false);
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "an Alloca-derived base must retain the pre-existing Cast index for frame-relative SIB addressing"
+        );
+
+        // The same early refusal is required when the Copy root has another
+        // visible use and therefore is not admitted by the new single-use
+        // homeability proof. The older pointer-ring peel must not bypass the
+        // stack-base profitability gate.
+        let multi_use = indexed_diamond(true, false, true, false);
+        let stability = analyze_base_stability(&multi_use);
+        let uses = count_value_uses(&multi_use);
+        let indexed = build_indexed_gep_map(&multi_use, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "a multi-use stack-local Copy root must also retain the Cast index: {indexed:?}"
+        );
+
+        // A direct loop-carried Copy/Phi index is already the visible GEP
+        // operand (unlike the Cast-peel case above). Keep this map entry so
+        // the stack slot can be addressed directly as disp(%rsp,index,scale).
+        let mut direct = indexed_diamond(true, false, false, false);
+        direct.blocks[3]
+            .instructions
+            .retain(|inst| !matches!(inst, Instruction::Cast { dest: Value(4), .. }));
+        let Instruction::GetElementPtr { offset, .. } = &mut direct.blocks[3].instructions[0]
+        else {
+            panic!("expected direct-root GEP after removing Cast");
+        };
+        *offset = Operand::Value(Value(3));
+        let stability = analyze_base_stability(&direct);
+        let uses = count_value_uses(&direct);
+        let indexed = build_indexed_gep_map(&direct, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(3)),
+            "a direct stack-local Copy root must remain a folded SIB index: {indexed:?}"
+        );
+    }
+
+    #[test]
+    fn indexed_gep_map_keeps_stack_local_phi_indexes_on_frame_relative_path() {
+        let entry = vec![Instruction::Alloca {
+            dest: Value(0),
+            ty: IrType::Ptr,
+            size: 1024,
+            align: 8,
+            volatile: false,
+            semantic_volatile: false,
+        }];
+        let mut func = IrFunction::new(
+            "indexed_stack_phi_root".into(),
+            IrType::I32,
+            Vec::new(),
+            false,
+        );
+        func.blocks = vec![
+            block(
+                0,
+                entry,
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(1, vec![def(1, 7)], Terminator::Branch(BlockId(3))),
+            block(2, vec![def(2, 19)], Terminator::Branch(BlockId(3))),
+            block(
+                3,
+                vec![
+                    Instruction::Phi {
+                        dest: Value(3),
+                        ty: IrType::I32,
+                        incoming: vec![
+                            (Operand::Value(Value(1)), BlockId(1)),
+                            (Operand::Value(Value(2)), BlockId(2)),
+                        ],
+                    },
+                    Instruction::Cast {
+                        dest: Value(4),
+                        src: Operand::Value(Value(3)),
+                        from_ty: IrType::I32,
+                        to_ty: IrType::I64,
+                    },
+                    Instruction::GetElementPtr {
+                        dest: Value(5),
+                        base: Value(0),
+                        offset: Operand::Value(Value(4)),
+                        ty: IrType::Ptr,
+                    },
+                    Instruction::Load {
+                        dest: Value(6),
+                        ptr: Value(5),
+                        ty: IrType::I32,
+                        seg_override: AddressSpace::Default,
+                        volatile: false,
+                    },
+                ],
+                Terminator::Return(Some(Operand::Value(Value(6)))),
+            ),
+        ];
+        func.next_value_id = 7;
+
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "an Alloca-derived explicit Phi root must keep the original Cast index for frame-relative SIB addressing"
+        );
+    }
+
+    #[test]
+    fn indexed_gep_map_refuses_multi_consumer_copy_roots() {
+        let func = indexed_diamond(false, false, false, true);
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        assert!(
+            !indexed.contains_key(&5) && !indexed.contains_key(&8),
+            "a Copy root shared by two GEP consumers must not extend hidden liveness: {indexed:?}"
+        );
+    }
+
+    use super::*;
+
+    fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
+        BasicBlock {
+            label: BlockId(label),
+            instructions,
+            terminator,
+            source_spans: Vec::new(),
+            source_inline_ids: Vec::new(),
+        }
+    }
+
+    fn def(dest: u32, value: i32) -> Instruction {
+        Instruction::BinOp {
+            dest: Value(dest),
+            op: IrBinOp::Add,
+            lhs: Operand::Const(IrConst::I32(value)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        }
+    }
+
+    fn diamond(extra_join_use: Option<Instruction>, mixed_root_def: bool) -> IrFunction {
+        let mut join = vec![Instruction::Cast {
+            dest: Value(4),
+            src: Operand::Value(Value(3)),
+            from_ty: IrType::I32,
+            to_ty: IrType::I64,
+        }];
+        if let Some(inst) = extra_join_use {
+            join.push(inst);
+        }
+        if mixed_root_def {
+            join.insert(0, def(3, 23));
+        }
+        let mut func = IrFunction::new("safe_copy_index_root".into(), IrType::I64, vec![], false);
+        func.blocks = vec![
+            block(
+                0,
+                Vec::new(),
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(
+                1,
+                vec![
+                    def(1, 7),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(1)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(
+                2,
+                vec![
+                    def(2, 19),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(3, join, Terminator::Return(Some(Operand::Value(Value(4))))),
+        ];
+        func.next_value_id = 6;
+        func
+    }
+
+    #[test]
+    fn admits_single_use_all_copy_multi_def_root() {
+        let func = diamond(None, false);
+        let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
+        assert!(roots.contains(&3), "expected safe Copy root v3: {roots:?}");
+    }
+
+    #[test]
+    fn rejects_multi_use_copy_root() {
+        let extra = Instruction::Cmp {
+            dest: Value(5),
+            op: IrCmpOp::Ne,
+            lhs: Operand::Value(Value(3)),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        };
+        let func = diamond(Some(extra), false);
+        let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
+        assert!(
+            !roots.contains(&3),
+            "multi-use root must not extend hidden liveness"
+        );
+    }
+
+    #[test]
+    fn rejects_root_with_noncopy_definition() {
+        let func = diamond(None, true);
+        let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
+        assert!(
+            !roots.contains(&3),
+            "mixed-definition root must retain legacy lowering"
+        );
+    }
+
+    #[test]
+    fn rejects_root_that_is_itself_a_copy_source() {
+        let extra = Instruction::Copy {
+            dest: Value(5),
+            src: Operand::Value(Value(3)),
+        };
+        let func = diamond(Some(extra), false);
+        let roots = collect_safe_copy_index_roots(&func, &analyze_base_stability(&func));
+        assert!(
+            !roots.contains(&3),
+            "Copy source roots remain outside this homeability class"
+        );
+    }
+
+    #[test]
+    fn rejects_a_copy_root_with_multiple_folded_gep_consumers() {
+        let roots: FxHashSet<u32> = [3].into_iter().collect();
+        let info = |index| IndexedGepInfo {
+            base: Value(0),
+            index: Value(index),
+            index_ty: IrType::I32,
+            shift: 0,
+            disp: 0,
+            orig_offset: Value(9),
+            access_tys: Vec::new(),
+            feeds_store: false,
+        };
+        let mut map: FxHashMap<u32, IndexedGepInfo> = [(10, info(3)), (11, info(3)), (12, info(8))]
+            .into_iter()
+            .collect();
+        retain_single_consumer_copy_index_roots(&mut map, &roots);
+        assert!(
+            !map.contains_key(&10),
+            "first use of shared Copy root must be rejected"
+        );
+        assert!(
+            !map.contains_key(&11),
+            "second use of shared Copy root must be rejected"
+        );
+        assert!(
+            map.contains_key(&12),
+            "unrelated non-Copy fold must be untouched"
+        );
     }
 }
 

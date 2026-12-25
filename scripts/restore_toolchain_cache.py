@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 # Older unpatched Python releases lack the security extraction filter. Never
 # silently fall back to unrestricted extraction on those hosts.
@@ -23,7 +24,11 @@ if not hasattr(tarfile, 'data_filter'):
         raise RuntimeError('Use a patched Python with tarfile.data_filter (or install backports.tarfile)') from error
 import tempfile
 
-LOCK = Path(__file__).resolve().parent.parent / 'engineering/toolchains/cache-lock.json'
+ROOT = Path(__file__).resolve().parent.parent
+LOCK = ROOT / 'engineering/toolchains/cache-lock.json'
+AGENT_LOCK = ROOT / 'engineering/toolchains/agent-cache-lock.json'
+AGENT_RESTORER = ROOT / 'scripts/restore_agent_toolchain_cache.py'
+AGENT_CACHE_TAG = 'harness-cache-9'
 VERSIONS = {'rust': '1.100.1', 'clang': '23.1.7'}
 
 
@@ -88,6 +93,51 @@ def unpack(archive, destination):
         source.extractall(destination, members=members, filter='data')
 
 
+def restore_clang_from_agent_cache(entry, prefix):
+    """Restore the exact pinned Clang from the immutable, reviewed agent cache.
+
+    The legacy harness-cache-4 asset was rotated away.  The agent cache still
+    carries the same Clang archive, independently authenticated by its lock,
+    CACHE.json and MANIFEST.sha256.  No version or digest fallback is allowed.
+    """
+    if not AGENT_LOCK.is_file():
+        raise ValueError(f'agent toolchain lock is missing: {AGENT_LOCK}')
+    lock = json.loads(AGENT_LOCK.read_text())
+    if (lock.get('schema') != 1
+            or lock.get('repository') != 'ms178/lccc'
+            or lock.get('tag') != AGENT_CACHE_TAG):
+        raise ValueError('agent toolchain lock has an unexpected schema, repository or tag')
+    spec = lock.get('tools', {}).get('clang')
+    if not isinstance(spec, dict):
+        raise ValueError('agent toolchain lock does not contain Clang')
+    if (spec.get('version') != entry['version']
+            or spec.get('sha256') != entry['sha256']):
+        raise ValueError(
+            'agent cache Clang pin does not exactly match the legacy reviewed version and SHA-256')
+    if not AGENT_RESTORER.is_file():
+        raise ValueError(f'agent cache restorer is missing: {AGENT_RESTORER}')
+
+    prefix.mkdir(parents=True, exist_ok=True)
+    command = [
+        sys.executable, str(AGENT_RESTORER),
+        '--tag', AGENT_CACHE_TAG,
+        '--prefix', str(prefix),
+        '--repo', str(ROOT),
+        '--remote', 'origin',
+        '--lock', str(AGENT_LOCK),
+        '--only', 'clang',
+        '--no-shims',
+    ]
+    subprocess.run(command, check=True)
+    root = prefix / f'clang-{entry["version"]}'
+    verify(root, 'clang')
+    # Publish the legacy receipt only after the agent restorer has verified the
+    # immutable tag fragments, CACHE.json, the complete manifest and the exact
+    # reviewed archive identity, and after the installed binary reports the
+    # pinned version.  A failed or partial restore can never receive a marker.
+    (root / '.archive-sha256').write_text(entry['sha256'] + '\n')
+
+
 def restore(entry, name, prefix, downloads):
     validate(entry, name)
     root = prefix / f'{name}-{entry["version"]}'
@@ -104,6 +154,16 @@ def restore(entry, name, prefix, downloads):
             subprocess.run(['curl', '--fail', '--location', '--retry', '3', '--proto', '=https',
                             '--output', str(part), entry['url']], check=True)
             part.replace(archive)
+        except subprocess.CalledProcessError as error:
+            part.unlink(missing_ok=True)
+            # curl returns 22 for an HTTP error such as the retired Clang
+            # asset's 404.  Only that exact transport failure may use the
+            # immutable agent-cache path, and only if its version and SHA
+            # exactly match the legacy reviewed lock above.
+            if name != 'clang' or error.returncode != 22:
+                raise
+            restore_clang_from_agent_cache(entry, prefix)
+            return
         finally:
             part.unlink(missing_ok=True)
     actual = sha256_file(archive)
