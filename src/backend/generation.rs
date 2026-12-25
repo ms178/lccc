@@ -10974,7 +10974,6 @@ mod scale_ring_tests {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod safe_copy_index_root_tests {
     use super::*;
 
@@ -11130,6 +11129,7 @@ mod safe_copy_index_root_tests {
     }
 }
 
+#[cfg(test)]
 mod indexed_gep_machinst_gate_tests {
     use super::*;
     use crate::ir::reexports::IrParam;
