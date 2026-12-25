@@ -2651,6 +2651,30 @@ fn build_indexed_gep_map(
     }
 
     let defs = index_single_defs(func, stab);
+    // Build the complete definition graph once. It is shared by the stack
+    // provenance walk and by the late direct-Copy-root guard below.
+    let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
+    let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                base_defs.entry(dest.0).or_default().push(inst);
+            }
+            if let Instruction::Copy { dest, .. } = inst {
+                *copy_def_counts.entry(dest.0).or_insert(0) += 1;
+            }
+        }
+    }
+    let stack_sib_copy_roots: FxHashSet<u32> = copy_def_counts
+        .into_iter()
+        .filter_map(|(value, copies)| {
+            let definitions = stab.def_count.get(&value).copied().unwrap_or(0);
+            (definitions > 1 && copies == definitions).then_some(value)
+        })
+        .collect();
+    // GEPs sharing a base reuse the result; provenance traversal is not
+    // repeated for every access in the same function.
+    let mut stack_base_cache: FxHashMap<u32, bool> = FxHashMap::default();
     // Only allocator-provable Copy/Phi roots may use the propagated-type
     // peel. Type evidence establishes value semantics, not register-home
     // economics; those require a separate single-use Copy-web proof.
@@ -2700,7 +2724,8 @@ fn build_indexed_gep_map(
     // would coalesce `v_iv` and `v_add_result`, and the scheduler may
     // move the coalesced add before the SIB load — reading the new iv
     // value instead of the old.
-    let resolve_index = |off_id: u32| -> Option<(Value, u8, i64, Option<u32>, Option<u32>)> {
+    let resolve_index =
+        |off_id: u32, stack_local_base: bool| -> Option<(Value, u8, i64, Option<u32>, Option<u32>)> {
         // Peel power-of-2 scalings and widening integer casts RECURSIVELY
         // (session 27): `p[i*8]` lowers to Shl(Shl(i,1),2) / Mul(i,8) chains
         // whose intermediates are accumulator-flow values with no register
@@ -2796,6 +2821,11 @@ fn build_indexed_gep_map(
                                 && !to_ty.is_float()))))
                     && (from_ty.cast_preserves_integer_value(*to_ty)
                         || (pointer_ring_peel && from_ty.cast_preserves_offset_value(*to_ty)))
+                    // A stack-local multi-def Copy root keeps the Cast as
+                    // the index, preserving direct disp(%rsp,index,scale).
+                    // Do this before the peel: removing the GEP afterwards
+                    // loses the existing frame-relative addressing mode.
+                    && !(stack_local_base && stack_sib_copy_roots.contains(&v.0))
                     && !single_use_load(v.0) =>
                 {
                     id = v.0;
@@ -3063,7 +3093,12 @@ fn build_indexed_gep_map(
                 ..
             } = inst
             {
-                let Some((index, shift, disp, iv_in_add, add_result)) = resolve_index(off.0) else {
+                let stack_local_base = *stack_base_cache.entry(base.0).or_insert_with(|| {
+                    base_has_stack_allocation_origin(stab, &base_defs, base.0)
+                });
+                let Some((index, shift, disp, iv_in_add, add_result)) =
+                    resolve_index(off.0, stack_local_base)
+                else {
                     continue;
                 };
                 // PF-06 soundness gate 1: when `add(iv, const)` was
@@ -3164,46 +3199,14 @@ fn build_indexed_gep_map(
     retain_indexed_ptr_only_uses(func, &mut map, seg_indexed);
     retain_used(&mut map, use_counts);
     retain_single_consumer_copy_index_roots(&mut map, &safe_copy_index_roots);
-    // Keep stack-local Copy/Phi indexes on the original frame-relative path.
-    // The existing emitter already encodes these as direct stack-relative
-    // indexed operands; materialising an Alloca-derived base into another GPR
-    // adds LEAs and a spill without reducing the memory access. External,
-    // parameter and global bases retain the proven single-consumer Copy fold.
-    if !map.is_empty() {
-        // Every multi-def Copy-rooted index is excluded from stack-local SIB
-        // peeling, not merely roots admitted to the new single-use home class.
-        // The older 64-bit pointer-ring peel can also reach a multi-use Copy
-        // root; Huffman heap indexes have that shape and must remain direct
-        // frame-relative operands. External/parameter/global bases are not
-        // affected. Count only candidates so this census stays small.
-        let candidate_indexes: FxHashSet<u32> = map.values().map(|info| info.index.0).collect();
-        let mut copy_def_counts: FxHashMap<u32, u32> = FxHashMap::default();
-        let mut base_defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
-        for block in &func.blocks {
-            for inst in &block.instructions {
-                if let Some(dest) = inst.dest() {
-                    base_defs.entry(dest.0).or_default().push(inst);
-                    if candidate_indexes.contains(&dest.0)
-                        && matches!(inst, Instruction::Copy { .. })
-                    {
-                        *copy_def_counts.entry(dest.0).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-        let stack_sib_copy_roots: FxHashSet<u32> = copy_def_counts
-            .into_iter()
-            .filter_map(|(value, copies)| {
-                let definitions = stab.def_count.get(&value).copied().unwrap_or(0);
-                (definitions > 1 && copies == definitions).then_some(value)
-            })
-            .collect();
-        if !stack_sib_copy_roots.is_empty() {
-            map.retain(|_, info| {
-                !stack_sib_copy_roots.contains(&info.index.0)
-                    || !base_has_stack_allocation_origin(stab, &base_defs, info.base.0)
-            });
-        }
+    // A direct Copy-root offset (without a Cast wrapper) cannot be kept as
+    // the old Cast index, so refuse that stack-local map entry here. Cast
+    // chains were already stopped at their Cast result inside resolve_index.
+    if !stack_sib_copy_roots.is_empty() && !map.is_empty() {
+        map.retain(|_, info| {
+            !stack_sib_copy_roots.contains(&info.index.0)
+                || !stack_base_cache.get(&info.base.0).copied().unwrap_or(false)
+        });
     }
     if map.is_empty() {
         return map;
