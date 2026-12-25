@@ -111,7 +111,7 @@ class ToolchainCache(unittest.TestCase):
                 self.assertIn('--no-shims', command)
                 installed = prefix / f'clang-{version}'
                 (installed / 'bin').mkdir(parents=True)
-                (installed / 'bin/clang').write_text('verified fake compiler\\n')
+                (installed / 'bin/clang').write_text('verified fake compiler')
 
             with (
                 patch.object(cache, 'AGENT_LOCK', lock_path),
@@ -123,7 +123,7 @@ class ToolchainCache(unittest.TestCase):
 
             installed = prefix / f'clang-{version}'
             verify.assert_called_once_with(installed, 'clang')
-            self.assertEqual((installed / '.archive-sha256').read_text(), sha + '\\n')
+            self.assertEqual((installed / '.archive-sha256').read_text(), sha + '\n')
             self.assertEqual(len(commands), 2)
 
     def test_agent_cache_fallback_refuses_any_version_or_digest_drift(self):
