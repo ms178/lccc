@@ -2504,11 +2504,7 @@ const COPY_INDEX_FOLD_ENABLED: bool = true;
 /// the frame address into a GPR and spill it, which is strictly worse.
 /// Follow only address/value transport definitions; loads, calls and external
 /// parameters are leaves.
-fn base_has_stack_allocation_origin(
-    func: &IrFunction,
-    stab: &BaseStability,
-    base: u32,
-) -> bool {
+fn base_has_stack_allocation_origin(func: &IrFunction, stab: &BaseStability, base: u32) -> bool {
     let mut defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -11138,7 +11134,11 @@ mod safe_copy_index_root_tests {
                 volatile: false,
             });
         }
-        let params = if stack_base { Vec::new() } else { vec![IrType::Ptr] };
+        let params = if stack_base {
+            Vec::new()
+        } else {
+            vec![IrType::Ptr]
+        };
         let mut func = IrFunction::new("indexed_copy_root".into(), IrType::I32, params, false);
         func.blocks = vec![
             block(
