@@ -1,6 +1,6 @@
 """Select a sanitizer-only fixture compiler without changing differential oracles.
 
-The GCC 16.2 slice omits libsanitizer. CI supplies the verified Clang 23.1.7
+The GCC 16.2 slice omits libsanitizer. CI supplies the verified Clang 23.1.8
 prefix through LCCC_SANITIZER_CC; a PATH alias named gcc is not an independent
 fallback. Only a missing runtime authorizes selection, never a source error.
 """

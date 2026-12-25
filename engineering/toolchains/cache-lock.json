@@ -3,8 +3,8 @@
     "clang": {
       "cache_job": 145667813790,
       "commit": "8292370f2ea6bea38df503d35c874eabe9d29854",
-      "note": "Same verified Clang/LLD/ASan/UBSan archive as harness-cache-9; not a relabelled older binary.",
-      "upstream_sha256": "bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0",
+      "note": "Same verified Clang/LLD/ASan/UBSan archive as harness-cache-10; not a relabelled older binary.",
+      "upstream_sha256": "d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b",
       "workflow_run": "https://github.com/ms178/lccc/actions/runs/47518018350"
     },
     "rust": {
@@ -22,10 +22,10 @@
         "-dumpversion"
       ],
       "binary": "bin/clang",
-      "identity": "23.1.7",
-      "sha256": "44a1719ac03153ceb3d8155cfcbbf85d9942c5dafffdb1862660a6ddf84df123",
-      "url": "https://github.com/ms178/lccc/releases/download/harness-cache-4/clang-23.1.7-44a1719ac03153ceb3d8155cfcbbf85d9942c5dafffdb1862660a6ddf84df123.tar.xz",
-      "version": "23.1.7"
+      "identity": "23.1.8",
+      "sha256": "eb817e8eef3b1c7f0a270137ca4e2fc13538c39abcd3c00732ea606d83779291",
+      "url": "https://github.com/ms178/lccc/releases/download/harness-cache-4/clang-23.1.8-eb817e8eef3b1c7f0a270137ca4e2fc13538c39abcd3c00732ea606d83779291.tar.xz",
+      "version": "23.1.8"
     },
     "rust": {
       "sha256": "7528f9520909cdb7b19112d4d52beb7fc2c2a98331b6527af541dc161d742668",

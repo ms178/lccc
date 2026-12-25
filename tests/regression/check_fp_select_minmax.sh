@@ -19,7 +19,7 @@
 #      -O0/-O1/-O2/-O3/-Os, in SSE and AVX modes, over infinities, ordinary
 #      values, +/-0, QNaN and SNaN in both operand positions. Constant selects
 #      and register-pressure/alias shapes are included alongside the matrix.
-#      ICX 2026.2 is added as a third oracle when provisioned.
+#      ICX 2026.3 is added as a third oracle when provisioned.
 #   2. assembly shape for all 16 forms in both ISA modes. The eight strict
 #      forms have exactly one MIN/MAX; the eight non-strict forms have none.
 #      AVX must use VEX mnemonics directly, avoiding legacy-SSE transitions.
@@ -47,12 +47,12 @@ fail() {
 icx_only=${FP_MINMAX_ICX_ONLY:-0}
 if [ "$icx_only" = 1 ]; then
     "$icx" --version 2>/dev/null | grep -c '2026\.2' >/dev/null \
-        || fail "FP_MINMAX_ICX_ONLY requires an ICX 2026.2 oracle"
+        || fail "FP_MINMAX_ICX_ONLY requires an ICX 2026.3 oracle"
 else
     "$gcc" --version 2>/dev/null | grep -c '16\.2' >/dev/null \
         || { echo "SKIP: gcc-16.2 oracle not on PATH" >&2; exit 0; }
     "$clang" --version 2>/dev/null | grep -c '23\.1\.7' >/dev/null \
-        || { echo "SKIP: clang-23.1.7 oracle not on PATH" >&2; exit 0; }
+        || { echo "SKIP: clang-23.1.8 oracle not on PATH" >&2; exit 0; }
 fi
 
 cat >"$work/matrix.c" <<'EOF'
@@ -146,7 +146,7 @@ if [ "$icx_only" = 1 ]; then
 elif "$icx" --version 2>/dev/null | grep -c '2026\.2' >/dev/null; then
     have_icx=1
 else
-    echo "note: ICX 2026.2 not provisioned; GCC and Clang differential legs remain mandatory"
+    echo "note: ICX 2026.3 not provisioned; GCC and Clang differential legs remain mandatory"
 fi
 
 for opt in -O0 -O1 -O2 -O3 -Os; do

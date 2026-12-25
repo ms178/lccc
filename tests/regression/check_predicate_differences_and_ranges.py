@@ -21,7 +21,7 @@ What this pins, and how:
   `member_gap` ({0, 2}) is pinned separately: it is the complete subset
   lattice of the mask 2, so the bit-idiom mask fold owns it and it collapses
   to ONE mask test -- `and $-3; sete`, exactly what GCC 16.2 and Clang
-  23.1.7 emit -- but it is not a window, so it must not become a threshold
+  23.1.8 emit -- but it is not a window, so it must not become a threshold
   either.  `range_crossing_control`, `(x > -8) | (x < 8)`,
   was listed with them as "an outside test", but its two halves cover every
   int: it is the constant 1, which GCC 16.2 and Clang 23.1.5 return and the

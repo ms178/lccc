@@ -141,7 +141,7 @@ class NoLiveGodboltCI(unittest.TestCase):
         prefix = 'python3 scripts/godbolt.py '
         for invocation in (
             'compare input.c --local-ref icx=/opt/icx',  # defaults include remote
-            'compare input.c --oracles icx2026.2',  # may provision from network
+            'compare input.c --oracles icx2026.3',  # may provision from network
             "compare input.c --oracles '' --local-ref icx=/opt/icx",  # no runtime guard
             "compare --offline input.c --oracles ''",  # no actual comparator
             "compare --offline input.c --oracles '' --local-ref icx=",

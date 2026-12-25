@@ -13,7 +13,7 @@
 #   * a self-recursive `call puts@PLT` inside a TU-defined `puts` via the
 #     printf->puts fold. Measured on this host (main calls puts("x"); the TU
 #     puts calls printf("hello\n")): GCC 16.2 recurses and SIGSEGVs; Clang 23.1.5
-#     and ICX 2026.2 compile the body to `jmp puts` (an infinite loop, timeout);
+#     and ICX 2026.3 compile the body to `jmp puts` (an infinite loop, timeout);
 #     LCCC prints "hello" and returns 0, the C semantics. The runtime section (TU-defined puts row) pins it.
 #   * a constant-size `memset`/`memcpy` call expanded inline with the
 #     *library* semantics even when the TU defines the callee (A14b: the

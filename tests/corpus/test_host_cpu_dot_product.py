@@ -25,7 +25,7 @@ Clang 23.1.5 `-Ofast`            0.0263 / 0.0265
 ===============================  ==========================================
 
 All five checksums agree with the strict `-O0` reference to one ulp
-(`-701548800051.10828` vs `...10815`, relative 1.7e-16). ICX 2026.2 is not
+(`-701548800051.10828` vs `...10815`, relative 1.7e-16). ICX 2026.3 is not
 installable in this sandbox; hosted CI's authenticated ICX lane is the
 authoritative third oracle. This is one workload on one CPU, not a general
 throughput claim: the gates below pin *correctness*, *codegen shape* and a

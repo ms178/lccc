@@ -124,7 +124,7 @@ def main():
     if checked([args.gcc, '-dumpfullversion']).strip() != b'16.2.0':
         raise RuntimeError('expected exact GCC 16.2.0')
     if not re.search(rb'clang version 23\.1\.7\b', checked([args.clang, '--version'])):
-        raise RuntimeError('expected exact Clang 23.1.7')
+        raise RuntimeError('expected exact Clang 23.1.8')
     candidate = Path(args.lccc).resolve()
     runs = 0
     with tempfile.TemporaryDirectory(prefix='lccc-object-size-') as tmp:

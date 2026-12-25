@@ -5,7 +5,7 @@
  * This twin uses the single optional brace level C11 6.7.9p11 allows around a
  * scalar, `{{6}}`, for the same global union array and the same read-back of
  * the `unsigned f4` member through `f0`.  GCC 16.2 (-pedantic: no diagnostics),
- * Clang 23.1.7 and lccc all print 6 and exit 0, so the GCC oracle now covers the
+ * Clang 23.1.8 and lccc all print 6 and exit 0, so the GCC oracle now covers the
  * union-array scalar-initializer path that the sibling could not. */
 
 int printf(const char *, ...);

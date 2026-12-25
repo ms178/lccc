@@ -24,7 +24,7 @@
 # instruction decoding, its CPU-model defaults and its firmware loading differ
 # between releases. `QEMU` therefore defaults to the host's
 # `qemu-system-x86_64` only for convenience; for a reproducible gate, point it
-# at the content-pinned 11.1.3 that scripts/ensure_qemu_system.sh provisions
+# at the content-pinned 11.2.0 that scripts/ensure_qemu_system.sh provisions
 # (the same release the tag hash cache pins for user-mode QEMU, fetched from
 # Debian sid by SHA-256, with its own glibc so it runs on a Debian 13 host):
 #

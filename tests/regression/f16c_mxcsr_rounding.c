@@ -7,7 +7,7 @@
  *   const_loop  a loop-invariant input converted once per rounding mode. A
  *               compiler that hoists the conversion out of the loop, past the
  *               _MM_SET_ROUNDING_MODE that changes the result, is wrong here.
- *               (GCC 16.2 -O2 and Clang 23.1.7 -O2 are wrong on this exact
+ *               (GCC 16.2 -O2 and Clang 23.1.8 -O2 are wrong on this exact
  *               loop: they return the nearest-even value for round-up.)
  *   grid        the narrowing grid of f16c_scalar.c, converted under each
  *               mode, in the 128-bit and 256-bit forms. Lane i of the 256-bit

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pinned compiler identity for the SV-03 differential harnesses.
 
-Hosted runners expose the verified Clang 23.1.7 oracle as ``$CLANG`` (an
+Hosted runners expose the verified Clang 23.1.8 oracle as ``$CLANG`` (an
 absolute path), not necessarily as a ``clang-23`` executable on ``PATH``.
 The first hosted run exposed exactly this mismatch: a harness that resolved
 ``tool("clang-23")`` failed while its own ``--clang "$CLANG"`` argument was
@@ -25,8 +25,8 @@ from typing import Iterable
 
 EXPECTED_VERSIONS: dict[str, str] = {
     "gcc16": "16.2.0",
-    "clang23": "23.1.7",
-    "icx2026": "2026.2.0",
+    "clang23": "23.1.8",
+    "icx2026": "2026.3.0",
 }
 VERSION_ARGS: dict[str, tuple[str, ...]] = {
     "gcc16": ("-dumpfullversion",),
@@ -75,7 +75,7 @@ def extract_version(name: str, text: str) -> str:
 
 
 def version_matches(name: str, token: str) -> bool:
-    """Pure predicate: exact GCC/Clang release, any 2026.2.x ICX patch."""
+    """Pure predicate: exact GCC/Clang release, any 2026.3.x ICX patch."""
     expected = EXPECTED_VERSIONS.get(name)
     if expected is None:
         return False
@@ -140,8 +140,8 @@ def self_test() -> list[str]:
             failures.append(f"{name} accepted wrong version {wrong}")
     if version_matches("system-cc", "16.2.0"):
         failures.append("unknown compiler family accepted")
-    sample = "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.0 (2026.2.0.20261001)"
-    if extract_version("icx2026", sample) != "2026.2.0":
+    sample = "Intel(R) oneAPI DPC++/C++ Compiler 2026.3.0 (2026.3.0.20261001)"
+    if extract_version("icx2026", sample) != "2026.3.0":
         failures.append("ICX version extraction missed the pinned release")
     if extract_version("icx2026", "Intel(R) oneAPI 2025.2.0") != "":
         failures.append("ICX version extraction accepted a wrong release")

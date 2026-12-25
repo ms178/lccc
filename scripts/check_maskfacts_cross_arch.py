@@ -20,7 +20,7 @@ accepted two identical builds would be vacuous.
 
 TOOLS (hash-verified cache, see scripts/restore_agent_toolchain_cache.py)
     clang-23 (integrated assembler), mold 3.0.0 (multi-target linker),
-    qemu-i386 / qemu-aarch64 / qemu-riscv64 11.1.3, readelf 2.47.
+    qemu-i386 / qemu-aarch64 / qemu-riscv64 11.2.0, readelf 2.47.
     No cross sysroot is needed: the fixtures are static and libc-free.
 
 Usage: scripts/check_maskfacts_cross_arch.py [--self-test] [--json PATH]

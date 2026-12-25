@@ -20,9 +20,9 @@ Both pass states are built: `CCC_NO_COND_LOAD_SINK=1` is the mutation control.
 The ON build MUST have strictly fewer emitted instructions than OFF on every
 ISA, so a harness that accepted two identical builds would be vacuous.
 
-TOOLS (hash-verified `harness-cache-9` toolchain prefix)
+TOOLS (hash-verified `harness-cache-10` toolchain prefix)
     clang-23 (integrated assembler), mold 3.0.0 (multi-target linker),
-    qemu-i386 / qemu-aarch64 / qemu-riscv64 11.1.3, readelf 2.47.
+    qemu-i386 / qemu-aarch64 / qemu-riscv64 11.2.0, readelf 2.47.
     No cross sysroot: the fixture is static and libc-free.
 
 Usage: scripts/check_cond_load_sink_cross_arch.py [--self-test] [--json PATH]
@@ -53,7 +53,7 @@ CACHE_BIN = Path(
     os.environ.get("LCCC_AGENT_CACHE_PREFIX", str(Path.home() / ".cache/lccc/agent-toolchains"))
 ) / "bin"
 QEMU_PREFIX = Path(
-    os.environ.get("LCCC_QEMU_PREFIX", str(CACHE_BIN.parent / "qemu-user-11.1.3-x86_64"))
+    os.environ.get("LCCC_QEMU_PREFIX", str(CACHE_BIN.parent / "qemu-user-11.2.0-x86_64"))
 ) / "bin"
 
 TARGETS = (

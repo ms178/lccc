@@ -64,7 +64,7 @@ QEMU_I386=${QEMU_I386:-}
 if [[ -z $QEMU_I386 ]]; then
     for candidate in "$(dirname -- "$CCC")/qemu-i386" \
                      "$HOME/.cache/lccc/agent-toolchains/bin/qemu-i386" \
-                     "$HOME/.cache/lccc/qemu-user-11.1.3-x86_64/bin/qemu-i386" \
+                     "$HOME/.cache/lccc/qemu-user-11.2.0-x86_64/bin/qemu-i386" \
                      "$(command -v qemu-i386 || true)"; do
         if [[ -n $candidate && -x $candidate ]]; then
             QEMU_I386=$candidate

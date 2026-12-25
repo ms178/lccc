@@ -8,8 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "scripts/ci_install_valgrind_current.sh"
-COMMIT = "5a4657de12a8ed16b07175e1769df4dad31f80f2"
-DIGEST = "3e6c1aa8c8bbf14cbc8c70a0eb1c7bb40b8515c8f93e23191c8ceffeadab91fa"
+COMMIT = "a9959f12df07ff99b17f5c29e091489a8ef962b8"
+DIGEST = "4f5a3ff95c49f96b659c129dc10f4b20e42002ed49ab1b3b2d8ed9f875bdddf7"
 
 
 class ValgrindProvisioning(unittest.TestCase):
@@ -24,7 +24,7 @@ class ValgrindProvisioning(unittest.TestCase):
         for directory in ("bin", "libexec/valgrind"):
             (prefix / directory).mkdir(parents=True, exist_ok=True)
         launcher = prefix / "bin/valgrind"
-        launcher.write_text("#!/bin/sh\nprintf '%s\\n' valgrind-3.28.0\n")
+        launcher.write_text("#!/bin/sh\nprintf '%s\\n' valgrind-3.28.1\n")
         files = [launcher]
         for arch in ("amd64", "x86"):
             tool = prefix / f"libexec/valgrind/callgrind-{arch}-linux"
@@ -92,7 +92,7 @@ class ValgrindProvisioning(unittest.TestCase):
             marker = root / "network-attempted"
             mocks = {
                 "compiler": """#!/bin/sh
-if [ "$1" = -dumpfullversion ]; then echo 16.2.0; exit 0; fi
+if [ "$1" = -dumpfullversion ]; then echo 16.2.1; exit 0; fi
 cat >/dev/null
 echo 'asm/types.h: missing mock i386 header' >&2
 exit 1

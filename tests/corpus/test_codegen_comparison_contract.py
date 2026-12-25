@@ -108,15 +108,15 @@ class ComparisonContracts(unittest.TestCase):
         self.assertTrue(any('incomparable static call scopes' in s for s in report['failures']))
 
     def test_native_oracle_is_dispatched_locally_and_retains_identity(self):
-        metadata = {'id': 'icx2026.2', 'semver': '2026.2.1', 'binary_sha256': 'a' * 64}
+        metadata = {'id': 'icx2026.3', 'semver': '2026.3.1', 'binary_sha256': 'a' * 64}
         with patch.object(cmp.godbolt, 'oracle_assembly', return_value=(metadata, ['f:', '  ret'])) as native, \
              patch.object(cmp, '_remote_lines') as remote:
-            row, = cmp.compare_file(Path(__file__), local='', oracles=['icx2026.2'],
+            row, = cmp.compare_file(Path(__file__), local='', oracles=['icx2026.3'],
                                     plan=cmp.FlagPlan('-O2'), function='f', artifact_dir=None,
                                     mode='static')
-        native.assert_called_once_with('icx2026.2', Path(__file__), '-O2')
+        native.assert_called_once_with('icx2026.3', Path(__file__), '-O2')
         remote.assert_not_called()
-        self.assertEqual(row.to_dict()['native_oracles'], {'icx2026.2': metadata})
+        self.assertEqual(row.to_dict()['native_oracles'], {'icx2026.3': metadata})
         self.assertFalse(row.errors)
 
     def test_offline_native_resolution_never_starts_a_provisioner(self):
@@ -126,7 +126,7 @@ class ComparisonContracts(unittest.TestCase):
                  patch.dict(cmp.godbolt._LOCAL_BINARIES, {}, clear=True), \
                  patch.object(cmp.godbolt.subprocess, 'run') as process:
                 with self.assertRaisesRegex(cmp.godbolt.GodboltError, 'offline'):
-                    cmp.godbolt.local_oracle_binary('icx2026.2')
+                    cmp.godbolt.local_oracle_binary('icx2026.3')
                 process.assert_not_called()
         finally:
             cmp.godbolt.CACHE_ONLY.reset(token)
@@ -136,7 +136,7 @@ class ComparisonContracts(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as status:
                 cmp.main([str(Path(__file__)), '--local', 'none', '--mode', 'runtime',
-                          '--oracles', 'icx2026.2'])
+                          '--oracles', 'icx2026.3'])
             self.assertEqual(status.exception.code, 2)
             remote.assert_not_called()
 
@@ -153,12 +153,12 @@ class ComparisonContracts(unittest.TestCase):
         self.assertIsNone(row.lccc_runtime_over_best)
 
     def test_m32_flag_translates_to_i686_target_for_icx_only(self):
-        plan = cmp.translate_flags('-m32 -O2', ['gcc16.2', 'clang', 'icc', 'icx', 'icx2026.2'])
+        plan = cmp.translate_flags('-m32 -O2', ['gcc16.2', 'clang', 'icc', 'icx', 'icx2026.3'])
         self.assertEqual(plan.for_compiler('gcc16.2'), '-m32 -O2')
         self.assertEqual(plan.for_compiler('clang'), '-m32 -O2')
         self.assertEqual(plan.for_compiler('icc'), '-m32 -O2')
         self.assertEqual(plan.for_compiler('icx'), '--target=i686-unknown-linux-gnu -O2')
-        self.assertEqual(plan.for_compiler('icx2026.2'), '-m32 -O2')
+        self.assertEqual(plan.for_compiler('icx2026.3'), '-m32 -O2')
         self.assertTrue(any('icx: -m32 -> --target=i686-unknown-linux-gnu' in n for n in plan.notes))
 
         strict = cmp.translate_flags('-m32 -O2', ['icx'], strict=True)

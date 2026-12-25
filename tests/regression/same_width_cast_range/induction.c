@@ -7,7 +7,7 @@
  * `i < n`, and stops at `n <= UINT32_MAX`, so the increment never wraps.
  *
  * The harness compiles this fixture with LCCC, GCC 16.2, Clang 23.1.5 and
- * (in the authenticated hosted lane) ICX 2026.2, then compares a checksum
+ * (in the authenticated hosted lane) ICX 2026.3, then compares a checksum
  * over every `n` in 0..4096 and a deterministic 4096-byte bitmap.  It also
  * compiles with `CCC_SIMPLIFY_SKIP=cast_sign_range` to prove the improvement
  * belongs to that fold.  The assembly and final-IR censuses are the

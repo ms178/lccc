@@ -26,7 +26,7 @@ GCC16=${GCC16:-gcc-16}
 # path when present; never silently fall back to the runner's default clang.
 CLANG23=${CLANG23:-${CLANG:-clang-23}}
 # Optional fourth oracle.  The hosted icx-oracle job passes its verified
-# ICX 2026.2 binary here; locally Intel's APT repo is unreachable, so this
+# ICX 2026.3 binary here; locally Intel's APT repo is unreachable, so this
 # leg is reported as a SKIP rather than faked with a surrogate compiler.
 ICX=${ICX:-icx}
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -38,7 +38,7 @@ expect='-13.50'
 
 # ── pure predicates (exercised by --self-test) ────────────────────────────
 exact_release_ok() { [[ $1 == "$2" ]]; }
-icx_release_ok() { [[ $1 == *2026.2.* ]]; }
+icx_release_ok() { [[ $1 == *2026.3.* ]]; }
 
 # One version query per pinned oracle.  Failing closed here prevents a
 # runner-image GCC/Clang of the wrong release from being reported as a
@@ -52,7 +52,7 @@ require_release() {  # require_release <label> <cc> <flag> <expected|icx2026>
     first=${text%%$'\n'*}
     if [[ $expected == icx2026 ]]; then
         if ! icx_release_ok "$first"; then
-            echo "FAIL: $label must be ICX 2026.2, got: $first"
+            echo "FAIL: $label must be ICX 2026.3, got: $first"
             return 1
         fi
     elif ! exact_release_ok "$first" "$expected"; then
@@ -111,9 +111,9 @@ if [[ ${1:-} == --self-test ]]; then
         || { echo 'self-test: exact GCC release rejected'; exit 1; }
     ! exact_release_ok 16.1.0 16.2.0 \
         || { echo 'self-test: wrong GCC release accepted'; exit 1; }
-    ! exact_release_ok 23.0.0 23.1.7 \
+    ! exact_release_ok 23.0.0 23.1.8 \
         || { echo 'self-test: wrong Clang release accepted'; exit 1; }
-    icx_release_ok 'Intel(R) oneAPI DPC++/C++ Compiler 2026.2.0' \
+    icx_release_ok 'Intel(R) oneAPI DPC++/C++ Compiler 2026.3.0' \
         || { echo 'self-test: pinned ICX release rejected'; exit 1; }
     ! icx_release_ok 'Intel(R) oneAPI DPC++/C++ Compiler 2025.2.0' \
         || { echo 'self-test: wrong ICX release accepted'; exit 1; }
@@ -150,7 +150,7 @@ else
     echo "SKIP gcc16 ($GCC16 unavailable)"
 fi
 if command -v "$CLANG23" >/dev/null 2>&1; then
-    require_release clang23 "$CLANG23" -dumpversion 23.1.7 || exit 1
+    require_release clang23 "$CLANG23" -dumpversion 23.1.8 || exit 1
     compile_run clang23 "$CLANG23"
 elif [[ -n ${CLANG:-} || ${CI:-} == true ]]; then
     echo "FAIL: pinned clang23 oracle unavailable ($CLANG23)"
@@ -162,7 +162,7 @@ if command -v "$ICX" >/dev/null 2>&1; then
     require_release icx2026 "$ICX" --version icx2026 || exit 1
     compile_run icx2026 "$ICX"
 elif [[ $ICX != icx ]]; then
-    echo "FAIL: explicitly requested ICX 2026.2 oracle unavailable ($ICX)"
+    echo "FAIL: explicitly requested ICX 2026.3 oracle unavailable ($ICX)"
     exit 1
 else
     echo "SKIP icx2026 ($ICX unavailable; local sandbox cannot reach Intel PPA)"

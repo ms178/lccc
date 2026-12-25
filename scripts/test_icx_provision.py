@@ -13,20 +13,20 @@ import icx_provision as icx
 
 class PackageIdentity(unittest.TestCase):
     def test_release_line_and_patch_macro(self):
-        self.assertEqual(icx.semver('2026.2.0-123'), '2026.2.0')
-        self.assertEqual(icx.macro_for('2026.2.1-123'), '20260201')
-        for version in ('2026.1.1-325', '2027.2.0-1', '(none)', '2026.2.100-1', '2026.2.0;id'):
+        self.assertEqual(icx.semver('2026.3.0-123'), '2026.3.0')
+        self.assertEqual(icx.macro_for('2026.3.1-123'), '20260301')
+        for version in ('2026.1.1-325', '2027.2.0-1', '(none)', '2026.3.100-1', '2026.3.0;id'):
             with self.subTest(version=version), self.assertRaises(icx.ProvisionError):
                 icx.semver(version)
 
     def record(self, **changes):
-        fields = dict(Package=icx.PACKAGES[0], Version='2026.2.0-123', Architecture='amd64',
+        fields = dict(Package=icx.PACKAGES[0], Version='2026.3.0-123', Architecture='amd64',
                       Filename='pool/main/icx.deb', SHA256='a' * 64)
         fields.update(changes)
         return '\n'.join(f'{k}: {v}' for k, v in fields.items()) + '\n'
 
     def test_exact_package_record(self):
-        data = icx.package_record(self.record(), icx.PACKAGES[0], '2026.2.0-123')
+        data = icx.package_record(self.record(), icx.PACKAGES[0], '2026.3.0-123')
         self.assertEqual(data['SHA256'], 'a' * 64)
 
     def test_invalid_or_duplicate_records_fail_closed(self):
@@ -34,11 +34,11 @@ class PackageIdentity(unittest.TestCase):
                      self.record(Filename='pool/../evil.deb'), self.record(Package='other'),
                      self.record() + '\n' + self.record()):
             with self.subTest(text=text), self.assertRaises(icx.ProvisionError):
-                icx.package_record(text, icx.PACKAGES[0], '2026.2.0-123')
+                icx.package_record(text, icx.PACKAGES[0], '2026.3.0-123')
 
     def test_continuation_lines_are_not_fields(self):
         text = self.record() + 'Description: test\n SHA256: bad\n'
-        data = icx.package_record(text, icx.PACKAGES[0], '2026.2.0-123')
+        data = icx.package_record(text, icx.PACKAGES[0], '2026.3.0-123')
         self.assertEqual(data['SHA256'], 'a' * 64)
 
     def test_insecure_mirrors_rejected_without_network(self):
@@ -72,12 +72,12 @@ class SnapshotPublication(unittest.TestCase):
         binary = work / 'install/opt/compiler/bin/icx'
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b'offline compiler fixture -- never executed\n')
-        return {'release_line': '2026.2', 'semver': '2026.2.1', 'repository': repository,
+        return {'release_line': '2026.3', 'semver': '2026.3.1', 'repository': repository,
                 'packages': []}
 
     def test_validates_before_publication_and_reuses_snapshot(self):
         with patch.object(icx, 'resolve', side_effect=self.fake_resolve) as resolve, \
-             patch.object(icx, 'probe', return_value='20260201'):
+             patch.object(icx, 'probe', return_value='20260301'):
             binary = icx.install(self.prefix)
             self.assertTrue(binary.is_file())
             manifest = json.loads((self.prefix / icx.MANIFEST).read_text())
@@ -105,7 +105,7 @@ class SnapshotPublication(unittest.TestCase):
 
     def test_changed_snapshot_digest_is_refused(self):
         with patch.object(icx, 'resolve', side_effect=self.fake_resolve), \
-             patch.object(icx, 'probe', return_value='20260201'):
+             patch.object(icx, 'probe', return_value='20260301'):
             binary = icx.install(self.prefix)
             binary.write_bytes(b'tampered')
             with self.assertRaisesRegex(icx.ProvisionError, 'digest changed'):
@@ -114,7 +114,7 @@ class SnapshotPublication(unittest.TestCase):
     def test_manifest_path_cannot_escape_prefix(self):
         self.prefix.mkdir()
         (self.prefix / icx.MANIFEST).write_text(json.dumps({
-            'release_line': '2026.2', 'binary': '../outside',
+            'release_line': '2026.3', 'binary': '../outside',
         }))
         with self.assertRaisesRegex(icx.ProvisionError, 'escapes'):
             icx.validate(self.prefix)
@@ -145,7 +145,7 @@ class AuthenticatedResolution(unittest.TestCase):
                 def fake_run(args, **kwargs):
                     calls.append(args)
                     if args[:2] == ['apt-cache', 'policy']:
-                        return '  Candidate: 2026.2.1-123\n'
+                        return '  Candidate: 2026.3.1-123\n'
                     if args[:2] == ['apt-cache', 'show']:
                         name, version = args[2].split('=')
                         digest = hashlib.sha256(name.encode()).hexdigest()
@@ -164,10 +164,10 @@ class AuthenticatedResolution(unittest.TestCase):
                             icx.resolve(work, icx.REPOSITORY)
                     else:
                         data = icx.resolve(work, icx.REPOSITORY)
-                        self.assertEqual(data['semver'], '2026.2.1')
+                        self.assertEqual(data['semver'], '2026.3.1')
                         self.assertEqual(len(data['packages']), 5)
                         download = next(c for c in calls if c[:2] == ['apt-get', 'download'])
-                        self.assertTrue(all(c.endswith('=2026.2.1-123') for c in download[2:]))
+                        self.assertTrue(all(c.endswith('=2026.3.1-123') for c in download[2:]))
                     self.assertIn(['apt-get', 'update', '--error-on=any'], calls)
 
 

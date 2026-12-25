@@ -99,8 +99,8 @@ def main():
     if gcc_version != "16.2.0":
         raise ValueError(f"GCC 16.2.0 oracle required, found {gcc_version!r}")
     clang_version = run([args.clang, "-dumpversion"]).decode().strip()
-    if clang_version != "23.1.7":
-        raise ValueError(f"Clang 23.1.7 oracle required, found {clang_version!r}")
+    if clang_version != "23.1.8":
+        raise ValueError(f"Clang 23.1.8 oracle required, found {clang_version!r}")
 
     verified_env = os.environ | {
         "CCC_VERIFY_IR": "abort",

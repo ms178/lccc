@@ -81,7 +81,7 @@ Eleven Rust analysis cases cover the cross-address root, shared-offset fixed poi
 store fallback, ordinary uses, ambiguous definitions, effectful/FP producers, incomplete metadata and a 256-case independent oracle. Target tests cover default refusal and 156 x86 store profiles. Runner tests cover
 failure propagation, stale artifacts, guard construction, command parsing,
 JSON completeness, invalid timeouts and pipe-inheriting descendant termination. GCC CI runs the default and mixed-sign
-four-strided page-boundary probes; the existing authenticated ICX 2026.2 lane
+four-strided page-boundary probes; the existing authenticated ICX 2026.3 lane
 runs the same cases against its vendor snapshot.
 
 ## Assembly oracles

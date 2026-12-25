@@ -23,7 +23,9 @@ LOCK = ROOT / "engineering/toolchains/agent-cache-lock.json"
 CLANG_INSTALLER = ROOT / "scripts/ci_install_clang_oracle.sh"
 GDB_INSTALLER = ROOT / "scripts/ci_install_gdb_oracle.sh"
 
-OBSOLETE = ("1.97.0", "23.1.4", "23.1.5", "23.1.6", "11.1.2", "v7.3-x86_64", "2.42.1")
+OBSOLETE = ("1.97.0", "1.99.1", "23.1.4", "23.1.5", "23.1.6", "23.1.7",
+            "11.1.2", "11.1.3", "v7.3-x86_64", "7.3.1", "3.28.0",
+            "2026.2", "2026-09", "2.42.1")
 
 
 def publisher_text() -> str:
@@ -106,16 +108,16 @@ class PublisherContract(unittest.TestCase):
         self.assertIn("::error title=agent-cache publisher::", text)
 
     def test_default_tag_is_the_refreshed_cache(self) -> None:
-        self.assertIn("TAG=${TAG:-harness-cache-9}", publisher_text())
+        self.assertIn("TAG=${TAG:-harness-cache-10}", publisher_text())
 
     def test_reviewed_lock_has_no_obsolete_payload(self) -> None:
         lock = json.loads(LOCK.read_text(encoding="utf-8"))
-        self.assertEqual(lock["tag"], "harness-cache-9")
+        self.assertEqual(lock["tag"], "harness-cache-10")
         self.assertIn("gdb", lock["tools"])
         self.assertEqual(lock["tools"]["gdb"]["version"], "18.1")
-        self.assertEqual(lock["tools"]["clang"]["version"], "23.1.7")
-        self.assertEqual(lock["tools"]["qemu"]["version"], "11.1.3")
-        self.assertEqual(lock["tools"]["kernel-relocs"]["version"], "7.3.1")
+        self.assertEqual(lock["tools"]["clang"]["version"], "23.1.8")
+        self.assertEqual(lock["tools"]["qemu"]["version"], "11.2.0")
+        self.assertEqual(lock["tools"]["kernel-relocs"]["version"], "7.4")
         self.assertNotIn("rust-msrv", lock["tools"])
         for name, spec in lock["tools"].items():
             for needle in OBSOLETE:

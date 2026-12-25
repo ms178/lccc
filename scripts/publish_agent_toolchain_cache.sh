@@ -6,7 +6,7 @@
 # job); all bytes are verified before they enter the tag.
 set -Eeuo pipefail
 
-TAG=${TAG:-harness-cache-9}
+TAG=${TAG:-harness-cache-10}
 REMOTE=${REMOTE:-origin}
 WORK=${WORK:-${RUNNER_TEMP:-/tmp}/agent-toolchain-cache}
 REPO=${GITHUB_REPOSITORY:-ms178/lccc}
@@ -39,7 +39,7 @@ on_error() {
 }
 trap on_error ERR
 
-need git curl tar xz zstd sha256sum split dpkg-deb python3 gh gcc cc make docker
+need git curl tar xz zstd sha256sum split python3 gh gcc cc make docker
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
@@ -70,9 +70,18 @@ verify "$FILES/gcc-16.2.0-bookworm-x86_64.tar.xz" 4fa6af4f6b29991e31631af18d8396
 verify "$FILES/debs-bookworm.tar.xz" 24a4be08d5c6a28aed78f424ebdc9596f85cc2e8ebd0ba230f99a2bf9cdfb20d
 verify "$FILES/binutils-2.47-source.tar.xz" 154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff
 
-log "materialising Arm A64 ISA XML 2026-09 from harness-cache-2"
-blob harness-cache-2 ISA_A64_xml_A_profile-2026-09_md.tar.gz "$FILES/ISA_A64_xml_A_profile-2026-09_md.tar.gz"
-verify "$FILES/ISA_A64_xml_A_profile-2026-09_md.tar.gz" 62917cba0da668deb6c28005231f4b94d1044cd52dbe4a4729fcc26d1642d827
+log "downloading the pinned Arm A64 ISA XML release"
+ARM_XML_RELEASE=$(sed -n 's/^ARM_XML_RELEASE="\(.*\)"$/\1/p' scripts/ensure_arm_a64_xml.sh)
+ARM_XML_DIRNAME=$(sed -n 's/^ARM_XML_DIRNAME="\(.*\)"$/\1/p' scripts/ensure_arm_a64_xml.sh)
+ARM_XML_SHA=$(sed -n 's/^ARM_XML_TARBALL_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' scripts/ensure_arm_a64_xml.sh)
+ARM_XML_URL=$(sed -n 's/^ARM_XML_URL="\(.*\)"$/\1/p' scripts/ensure_arm_a64_xml.sh)
+[ -n "$ARM_XML_RELEASE" ] && [ -n "$ARM_XML_DIRNAME" ] && [ -n "$ARM_XML_SHA" ] && [ -n "$ARM_XML_URL" ] \
+    || die "cannot read the Arm XML pins from scripts/ensure_arm_a64_xml.sh"
+fetch "$FILES/$ARM_XML_DIRNAME.tar.gz" "$ARM_XML_URL"
+verify "$FILES/$ARM_XML_DIRNAME.tar.gz" "$ARM_XML_SHA"
+# The upstream archive also contains the superseded 2026-09 member and
+# PDFs; the cache root names only the current 2026-12 member.
+ARM_XML_ROOT="$ARM_XML_DIRNAME"
 
 log "downloading the locked Rust 1.100.1 release asset"
 RUST_SHA=$(python3 -c 'import json;print(json.load(open("engineering/toolchains/cache-lock.json"))["tools"]["rust"]["sha256"])')
@@ -202,39 +211,34 @@ tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
 
 # Every QEMU field is read out of scripts/ensure_qemu_user.sh, the script that
 # enforces the pin at install time. A second copy of the version/digest here is
-# exactly how this cache came to hold mold 2.42.1 for three weeks.
+# exactly how this cache came to hold mold 2.42.1 for three weeks. The static
+# user-mode payload is published as a content-pinned release asset.
 QEMU_VERSION=$(sed -n 's/^QEMU_VERSION=\([0-9.]*\)$/\1/p' scripts/ensure_qemu_user.sh)
-QEMU_DEB_VERSION=$(sed -n 's/^DEB_VERSION=\(.*\)$/\1/p' scripts/ensure_qemu_user.sh)
-QEMU_SHA=$(sed -n 's/^DEB_SHA256=\([0-9a-f]\{64\}\)$/\1/p' scripts/ensure_qemu_user.sh)
-QEMU_SHA1=$(sed -n 's/^DEB_SHA1=\([0-9a-f]\{40\}\)$/\1/p' scripts/ensure_qemu_user.sh)
-[ -n "$QEMU_VERSION" ] && [ -n "$QEMU_DEB_VERSION" ] && [ -n "$QEMU_SHA" ] && [ -n "$QEMU_SHA1" ] \
+QEMU_ASSET=$(sed -n 's/^QEMU_ASSET="\(.*\)"$/\1/p' scripts/ensure_qemu_user.sh)
+QEMU_ROOT=$(sed -n 's/^QEMU_ROOT="\(.*\)"$/\1/p' scripts/ensure_qemu_user.sh)
+QEMU_SHA=$(sed -n 's/^QEMU_SHA256=\([0-9a-f]\{64\}\)$/\1/p' scripts/ensure_qemu_user.sh)
+[ -n "$QEMU_VERSION" ] && [ -n "$QEMU_ASSET" ] && [ -n "$QEMU_ROOT" ] && [ -n "$QEMU_SHA" ] \
     || die "cannot read the QEMU pins from scripts/ensure_qemu_user.sh"
-QEMU_DEB="qemu-user_${QEMU_DEB_VERSION}_amd64.deb"
 
-log "downloading QEMU user $QEMU_VERSION from Debian sid"
-fetch "$SRC/$QEMU_DEB" "https://deb.debian.org/debian/pool/main/q/qemu/$QEMU_DEB" || \
-    fetch "$SRC/$QEMU_DEB" "https://snapshot.debian.org/file/$QEMU_SHA1"
-verify "$SRC/$QEMU_DEB" "$QEMU_SHA"
+log "downloading QEMU user $QEMU_VERSION static payload ($QEMU_ASSET)"
+gh release download harness-cache-4 --repo "$REPO" --pattern "$QEMU_ASSET" --dir "$SRC" --clobber
+verify "$SRC/$QEMU_ASSET" "$QEMU_SHA"
+cp "$SRC/$QEMU_ASSET" "$FILES/$QEMU_ASSET"
 : > "$FILES/debian-debs.sha256"
-printf '%s  %s (Debian qemu-user %s)\n' "$QEMU_SHA" "$QEMU_DEB" "$QEMU_DEB_VERSION" >> "$FILES/debian-debs.sha256"
+printf '%s  %s (static QEMU user %s build)\n' "$QEMU_SHA" "$QEMU_ASSET" "$QEMU_VERSION" \
+    >> "$FILES/debian-debs.sha256"
 rm -rf "$EXTRACT/qemu"; mkdir -p "$EXTRACT/qemu"
-dpkg-deb -x "$SRC/$QEMU_DEB" "$EXTRACT/qemu"
-QEMU_ROOT="qemu-user-$QEMU_VERSION-x86_64"
-rm -rf "$STAGE/$QEMU_ROOT"; mkdir -p "$STAGE/$QEMU_ROOT/bin"
+tar -xJf "$FILES/$QEMU_ASSET" -C "$EXTRACT/qemu" "$QEMU_ROOT"
 for a in aarch64 arm i386 riscv64; do
-    install -m755 "$EXTRACT/qemu/usr/bin/qemu-$a" "$STAGE/$QEMU_ROOT/bin/qemu-$a"
-    "$STAGE/$QEMU_ROOT/bin/qemu-$a" --version | head -1 | grep -F "$QEMU_VERSION" >/dev/null \
+    [ -x "$EXTRACT/qemu/$QEMU_ROOT/bin/qemu-$a" ] || die "$QEMU_ASSET lacks qemu-$a"
+    "$EXTRACT/qemu/$QEMU_ROOT/bin/qemu-$a" --version | head -1 | grep -F "$QEMU_VERSION" >/dev/null \
         || die "qemu-$a is not $QEMU_VERSION"
 done
-printf '%s  %s\n' "$QEMU_SHA" "$QEMU_DEB (Debian qemu-user $QEMU_DEB_VERSION)" > "$STAGE/$QEMU_ROOT/PIN"
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T1 -6' \
-    -cf "$FILES/$QEMU_ROOT.tar.xz" -C "$STAGE" "$QEMU_ROOT"
-
 # The kver, the source tree and the six digests are all read from
 # tests/linker/setup_kernel_tools.sh -- the script whose gate verifies the very
 # same sources. The publisher used to carry a second copy of the pin table and
 # of the (torvalds) tree URL, which cannot survive a stable-release bump:
-# v7.3.1 does not exist in the torvalds tree at all.
+# v7.3.1 did not exist in the torvalds tree at all.
 KVER=$(sed -n 's/^PINNED_KVER=\(v[0-9.]*\)$/\1/p' tests/linker/setup_kernel_tools.sh)
 KBASE=$(sed -n 's|^BASE="\(https://[^"]*\)"$|\1|p' tests/linker/setup_kernel_tools.sh)
 [ -n "$KVER" ] && [ -n "$KBASE" ] || die "cannot read the kernel relocs pins from tests/linker/setup_kernel_tools.sh"
@@ -306,15 +310,15 @@ __attribute__((noreturn)) void _start(void) {
 }
 C
 "$GCC_BIN" -m32 -nostdlib -static -no-pie -fno-pie -Wl,-e,_start -B"$BI/bin" "$TEST/probe32.c" -o "$TEST/probe32"
-"$STAGE/$QEMU_ROOT/bin/qemu-i386" "$TEST/probe32" || [ $? = 42 ] || die "qemu-i386 did not run the 32-bit probe"
+"$EXTRACT/qemu/$QEMU_ROOT/bin/qemu-i386" "$TEST/probe32" || [ $? = 42 ] || die "qemu-i386 did not run the 32-bit probe"
 
 log "writing metadata"
-python3 - "$FILES" "$TAG" "$STAGE/$KREL_ROOT" "$CLANG_VERSION" "$QEMU_VERSION" "$KVER" "$GDB_VERSION" <<'PY'
+python3 - "$FILES" "$TAG" "$STAGE/$KREL_ROOT" "$CLANG_VERSION" "$QEMU_VERSION" "$KVER" "$GDB_VERSION" "$ARM_XML_RELEASE" "$ARM_XML_DIRNAME" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path
 files=Path(sys.argv[1]); tag=sys.argv[2]; clang_version=sys.argv[4]
 qemu_version=sys.argv[5]; kver=sys.argv[6].removeprefix('v')
-gdb_version=sys.argv[7]
+gdb_version=sys.argv[7]; arm_version=sys.argv[8]; arm_root=sys.argv[9]
 def digest(p):
     with open(p,'rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
 tools={}
@@ -329,7 +333,7 @@ for name,ver,fn in [
  ('gcc','16.2.0','gcc-16.2.0-bookworm-x86_64.tar.xz'),
  ('debs-bookworm','bookworm','debs-bookworm.tar.xz'),
  ('binutils-source','2.47','binutils-2.47-source.tar.xz'),
- ('arm-a64-xml','2026-09','ISA_A64_xml_A_profile-2026-09_md.tar.gz'),
+ ('arm-a64-xml',arm_version,arm_root+'.tar.gz'),
  ('clang',clang_version,f'clang-{clang_version}-linux-x64.tar.xz'),
  ('gdb',gdb_version,f'gdb-{gdb_version}-linux-x64.tar.xz'),
  ('rust','1.100.1','rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz'),
@@ -354,7 +358,7 @@ from pathlib import Path
 cache=json.loads(Path(sys.argv[1]).read_text()); files=Path(sys.argv[2])
 banned_names={'rust-msrv','clang-tag-tree'}
 bad=[n for n in list(cache['tools'])+cache.get('priority',[]) if n in banned_names]
-obsolete=('1.97.0','23.1.4','23.1.5','23.1.6','11.1.2','v7.3-x86_64','2.42.1')
+obsolete=('1.97.0','1.99.1','23.1.4','23.1.5','23.1.6','23.1.7','11.1.2','11.1.3','v7.3-x86_64','7.3.1','3.28.0','2026.2','2026-09','2.42.1')
 for name,spec in cache['tools'].items():
     if any(s in spec['file'] for s in obsolete):
         bad.append(f"{name}={spec['file']}")

@@ -2,7 +2,7 @@
  *
  * No -mf16c: the conversion is the branchless software sequence. With
  * FENV_ACCESS on, the rounding mode is observable, so every result must follow
- * MXCSR.RC as GCC -O0 and Clang 23.1.7 do (verified by hand: the tie 1+2^-11 is
+ * MXCSR.RC as GCC -O0 and Clang 23.1.8 do (verified by hand: the tie 1+2^-11 is
  * 0x3c00 under nearest and 0x3c01 under up). Before the fix this sequence
  * ignored MXCSR and returned nearest-even for every mode.
  *

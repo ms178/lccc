@@ -2,22 +2,21 @@
 
 `cache-lock.json` pins content-addressed Rust and Clang release assets on the
 existing `harness-cache-4` release. `agent-cache-lock.json` pins the immutable
-`harness-cache-9` tag, its commit/tree/CACHE.json hashes and each tool archive.
+`harness-cache-10` tag, its commit/tree/CACHE.json hashes and each tool archive.
 These are restoration inputs, not disposable measurement dumps.
 
 ## One Clang revision and one slice
 
-ABI tests, research comparisons, release assets and the GitHub-only tag now use
-**Clang 23.1.7**. The previous split between 23.1.5 general CI and 23.1.6 research
-is removed. The slice includes Clang, LLD, resource headers and x86-64 ASan/UBSan.
+ABI tests, research comparisons, release assets and the GitHub-only tag use
+**Clang 23.1.8**. The slice includes Clang, LLD, resource headers and x86-64
+ASan/UBSan.
 
-- Official `LLVM-23.1.7-Linux-X64.tar.zst`: 1,201,033,408 bytes;
-  SHA-256 `bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0`.
-- Both cache transports carry the same 108,562,228-byte archive;
-  SHA-256 `44a1719ac03153ceb3d8155cfcbbf85d9942c5dafffdb1862660a6ddf84df123`.
-- [Publication run](https://github.com/ms178/lccc/actions/runs/47518018350)
-  used source `8292370f2ea6bea38df503d35c874eabe9d29854` and reused the
-  reviewed non-Clang tag blobs without rebuilding or relabelling them.
+- Official `LLVM-23.1.8-Linux-X64.tar.zst`: 1,196,156,092 bytes;
+  SHA-256 `d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b`.
+- Both cache transports carry the same 107,695,884-byte archive;
+  SHA-256 `eb817e8eef3b1c7f0a270137ca4e2fc13538c39abcd3c00732ea606d83779291`.
+- `harness-cache-10` reuses the reviewed non-Clang tag blobs without
+  rebuilding or relabelling them.
 
 ```sh
 # Ordinary network: reviewed release assets.
@@ -26,7 +25,7 @@ python3 scripts/restore_toolchain_cache.py --prefix /path/to/oracles
 python3 scripts/restore_agent_toolchain_cache.py --prefix /path/to/tools
 . /path/to/tools/env.sh
 # CI/export wrapper; also checks headers, LLD and sanitizer execution.
-bash scripts/ci_install_clang_oracle.sh --prefix /path/to/clang-23.1.7
+bash scripts/ci_install_clang_oracle.sh --prefix /path/to/clang-23.1.8
 ```
 
 Archive hashes are checked before secure extraction. The slice is staged and
@@ -51,8 +50,8 @@ identity, plus live CI/local selections. Its online mode separately checks
 upstream releases. The release-only publisher reuses the reviewed Clang tag
 archive verbatim instead of repacking an installation with extra cache markers.
 
-Other current tools remain GCC 16.2.0, Rust 1.100.1, GDB 18.1 (`-march=haswell`),
-binutils 2.47, mold 3.0.0, QEMU user 11.1.3, kernel relocs v7.3.1 and Arm A64
-ISA XML 2026-09, plus the bookworm runtime snapshot. ICX 2026.2 and Valgrind
-3.28.0 have their own enforcing provisioners. The repository tracks Rust stable
+Other current tools are GCC 16.2.0, Rust 1.100.1, GDB 18.1 (`-march=haswell`),
+binutils 2.47, mold 3.0.0, QEMU user 11.2.0, kernel relocs v7.4 and Arm A64
+ISA XML 2026-12, plus the bookworm runtime snapshot. ICX 2026.3 and Valgrind
+3.28.1 have their own enforcing provisioners. The repository tracks Rust stable
 without a declared MSRV floor.

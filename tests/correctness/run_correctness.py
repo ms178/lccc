@@ -150,7 +150,7 @@ int main(void){
 # The counts are strictly inside the DEFINED range for the operation width
 # (after integer promotion), so the program's result is fully specified by C
 # and every conforming compiler must produce it. Counts outside that range are
-# undefined -- GCC 16.2, Clang 23.1.5 and ICX 2026.2 all deliberately fold
+# undefined -- GCC 16.2, Clang 23.1.5 and ICX 2026.3 all deliberately fold
 # `3u << 33` to 0 while masking a runtime count to 5 bits and computing 6, so
 # such a case discriminates nothing and would only pin lccc to one arbitrary
 # choice. That is exactly why `BitTest`/`BitSet`/`BitClear`, whose *result* is

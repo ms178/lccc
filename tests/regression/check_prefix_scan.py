@@ -2,7 +2,7 @@
 """Prefix-scan correctness, firing/refusal, policy and exact vendor contracts.
 
 QEMU is a correctness test, never a performance result. A local assembler may
-be supplied independently of the exact Clang 23.1.7 semantic comparator.
+be supplied independently of the exact Clang 23.1.8 semantic comparator.
 """
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def stencil_codegen(compiler: str, flags: list[str], arch: str, packed: bool, tm
 
 
 def stencil_oracles(compilers: list[str], icx: str | None) -> list[str]:
-    # ICX 2026.2.1 demonstrably drops signed-byte wrapping in a packed load,
+    # ICX 2026.3.1 demonstrably drops signed-byte wrapping in a packed load,
     # including with strict FP and a separately compiled GCC driver. It is
     # excluded by owner policy, not counted as a passing stencil oracle.
     # Integer scan comparisons/timings remain separately checksum-gated.
@@ -150,8 +150,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", default=str(ROOT / "target/fastbuild/lccc"))
     ap.add_argument("--gcc", default="gcc-16")
-    ap.add_argument("--clang", help="exact Clang 23.1.7 semantic oracle")
-    ap.add_argument("--icx", help="authenticated ICX 2026.2 semantic oracle")
+    ap.add_argument("--clang", help="exact Clang 23.1.8 semantic oracle")
+    ap.add_argument("--icx", help="authenticated ICX 2026.3 semantic oracle")
     ap.add_argument("--cross", action="store_true")
     ap.add_argument("--assembler", help="cross assembly only, not a semantic oracle")
     ap.add_argument("--ld")
@@ -164,10 +164,10 @@ def main() -> None:
         return
     if run([args.gcc, "-dumpfullversion"]).stdout.strip() != "16.2.0":
         raise ValueError("GCC 16.2.0 is required")
-    if args.clang and run([args.clang, "-dumpversion"]).stdout.strip() != "23.1.7":
-        raise ValueError("exact Clang 23.1.7 required; use --assembler for other assembly-only tools")
+    if args.clang and run([args.clang, "-dumpversion"]).stdout.strip() != "23.1.8":
+        raise ValueError("exact Clang 23.1.8 required; use --assembler for other assembly-only tools")
     if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"]).stdout):
-        raise ValueError("ICX 2026.2 required")
+        raise ValueError("ICX 2026.3 required")
     compilers = [args.gcc] + ([args.clang] if args.clang else []) + ([args.icx] if args.icx else [])
     report = {"git_head": run(["git", "rev-parse", "HEAD"]).stdout.strip(),
               "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [SOURCE, STENCIL_SOURCE]},

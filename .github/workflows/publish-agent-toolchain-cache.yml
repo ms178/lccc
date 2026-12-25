@@ -6,7 +6,7 @@ on:
       tag:
         description: Immutable orphan tag to create (must not already exist)
         required: true
-        default: harness-cache-9
+        default: harness-cache-10
       clang_only:
         description: Refresh Clang in both transports, reusing other reviewed tag blobs
         type: boolean

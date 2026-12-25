@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the Clang oracle the ext_vector_type gates compare against:
-# Clang 23.1.7, EXACTLY (tests/regression/lib/clang_oracle.sh states why the
+# Clang 23.1.8, EXACTLY (tests/regression/lib/clang_oracle.sh states why the
 # version is part of the contract). Hosted CI and developers without that
 # release on PATH both use this script; it is idempotent and cache-friendly.
 #
@@ -12,7 +12,7 @@
 # Usage:
 #   scripts/ci_install_clang_oracle.sh [--prefix DIR] [--print-bin]
 #
-# Exit status 0 means `$PREFIX/bin/clang -dumpversion` prints 23.1.7. Under
+# Exit status 0 means `$PREFIX/bin/clang -dumpversion` prints 23.1.8. Under
 # GitHub Actions the script also exports CLANG=<that binary> through
 # $GITHUB_ENV so every later step's gate resolves the oracle via $CLANG.
 #
@@ -21,13 +21,13 @@
 # old payload; the incremental publisher fetches the official archive anew.
 set -Eeuo pipefail
 
-VERSION=23.1.7
+VERSION=23.1.8
 ASSET="LLVM-$VERSION-Linux-X64.tar.zst"
 URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-$VERSION/$ASSET"
-# `gh api repos/llvm/llvm-project/releases/tags/llvmorg-23.1.7 --jq
-#  '.assets[] | select(.name=="LLVM-23.1.7-Linux-X64.tar.zst") | .digest'`
-# (published 2026-12-02; digest and byte size from the release asset metadata)
-SHA256=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
+# `gh api repos/llvm/llvm-project/releases/tags/llvmorg-23.1.8 --jq
+#  '.assets[] | select(.name=="LLVM-23.1.8-Linux-X64.tar.zst") | .digest'`
+# (published 2026-12-15; digest and byte size from the release asset metadata)
+SHA256=d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b
 
 prefix=${LCCC_CLANG_ORACLE_PREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/lccc/clang-oracle/$VERSION}
 print_bin=0

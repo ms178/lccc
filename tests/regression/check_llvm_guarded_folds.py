@@ -32,7 +32,7 @@ RANGE_YS = (
 
 
 def icx_identity_ok(text):
-    """Accept only the authenticated ICX 2026.2.x release family."""
+    """Accept only the authenticated ICX 2026.3.x release family."""
     return bool(ICX_VERSION.search(text))
 
 
@@ -281,9 +281,9 @@ def self_test():
     # older ICX or a doctored version string must not silently turn the
     # four-compiler runtime comparison into a three-compiler one.
     if not icx_identity_ok(
-        "Intel(R) oneAPI DPC++/C++ Compiler 2026.2.0 (2026.2.0.20261001)"
+        "Intel(R) oneAPI DPC++/C++ Compiler 2026.3.0 (2026.3.0.20261001)"
     ):
-        raise AssertionError("ICX 2026.2 identity predicate rejected the pinned release")
+        raise AssertionError("ICX 2026.3 identity predicate rejected the pinned release")
     if icx_identity_ok("Intel(R) oneAPI DPC++/C++ Compiler 2025.2.0"):
         raise AssertionError("ICX identity predicate accepted an obsolete release")
     print(f"PASS guarded folds self-test: {len(mutations) + 2} verdict mutations rejected")
@@ -294,9 +294,9 @@ def main():
     ap.add_argument("--compiler", default=os.environ.get("CCC", str(ROOT / "target/fastbuild/lccc")))
     ap.add_argument("--gcc", default=os.environ.get("GCC", "gcc-16"))
     ap.add_argument("--clang")
-    ap.add_argument("--icx", help="ICX 2026.2 binary for the fourth runtime oracle")
+    ap.add_argument("--icx", help="ICX 2026.3 binary for the fourth runtime oracle")
     ap.add_argument("--require-icx", action="store_true",
-                    help="fail closed unless the pinned ICX 2026.2 oracle ran")
+                    help="fail closed unless the pinned ICX 2026.3 oracle ran")
     ap.add_argument("--baseline")
     ap.add_argument("--linker")
     ap.add_argument("--baseline-linker")
@@ -317,7 +317,7 @@ def main():
     report_gcc_oracle(args.gcc, gcc_version,
                       gcc_oracle_identity(gcc_version, args.allow_gcc16_snapshot))
     if args.clang and not re.search(r"\b23\.1\.7\b", run([args.clang, "--version"]).decode()):
-        raise ValueError("Clang 23.1.7 required")
+        raise ValueError("Clang 23.1.8 required")
     if args.require_icx and not args.icx:
         raise ValueError("--require-icx but no --icx oracle was supplied")
     if args.icx:
@@ -325,7 +325,7 @@ def main():
                              timeout=30, text=True, errors="replace")
         icx_text = (icx.stdout or "") + (icx.stderr or "")
         if icx.returncode or not icx_identity_ok(icx_text):
-            raise ValueError("ICX 2026.2 required")
+            raise ValueError("ICX 2026.3 required")
         version = ICX_VERSION.search(icx_text).group(0)
         print(f"oracle: icx: {version}")
     env = os.environ | {"CCC_VERIFY_IR": "abort", "CCC_VERIFY_REGALLOC": "1"}

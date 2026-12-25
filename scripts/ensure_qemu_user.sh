@@ -2,69 +2,46 @@
 # ensure_qemu_user.sh — (re)provision the pinned QEMU user-mode emulators
 # (qemu-aarch64, qemu-arm, qemu-i386, qemu-riscv64) after a harness wipe.
 #
-# Why this exists, and why the pin is 11.1.3
+# Why this exists, and why the pin is 11.2.0
 # ------------------------------------------
 # The cross/i686 execution gates run foreign binaries through
-# `qemu-<arch>` resolved BY NAME.  The repository's offline transport
-# for them was the `harness-cache-3` tag: four binaries extracted from
-# Ubuntu's qemu-user-static 1:8.2.2+ds-0ubuntu1.18 — a 2024 build, two
-# QEMU major releases behind the latest public QEMU release (11.1.3,
-# download.qemu.org).  A gateway emulator that old misjudges modern
-# guest code and silently turns "the emulator is stale" into compiler
-# verdicts, which is exactly the failure the oracle pins elsewhere in
-# this tree exist to prevent.
+# `qemu-<arch>` resolved BY NAME.  An old emulator misjudges modern guest
+# code and silently turns "the emulator is stale" into compiler verdicts.
+# QEMU upstream ships source, not static user-mode binaries, and Debian sid
+# had not yet packaged the 11.2.0 final release when this pin was refreshed
+# (it carried 11.1.4 and an 11.2.0~rc2 pre-release).  The harness therefore
+# publishes a content-pinned static build assembled from the verified
+# upstream source tarball:
 #
-# Provenance of the new pin
-# -------------------------
-# QEMU upstream ships source, not static user-mode binaries.  Debian's
-# `qemu-user` package is "QEMU user mode emulation (static binaries)"
-# (it replaced `qemu-user-static` in Debian's 1:9.1.0 packaging) and
-# Debian sid carries the exact latest upstream version, 11.1.3+ds-1
-# (Built-Using: gcc-16 16.2.0-4, glibc 2.43-7).
-# This script pins that `.deb` BY CONTENT:
+#   * Source: qemu-11.2.0.tar.xz
+#     SHA-256 baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5
+#   * Payload: qemu-user-11.2.0-x86_64.tar.xz on the harness-cache-4
+#     release, SHA-256 3b12d9615df02d768c65057c0d4bedc63183634e80faffc6b8af1578d2fb7ece
+#     carrying usr/bin-equivalent static qemu-{aarch64,arm,i386,riscv64}.
 #
-#   * SHA-256 as published in Debian sid's signed Packages index
-#     (dists/sid/main/binary-amd64/Packages.xz, `qemu-user` stanza);
-#   * SHA-1 of the same bytes, used ONLY as the snapshot.debian.org
-#     content-addressed retrieval key when the live Debian pool has
-#     pruned this (superseded) pool file.  The SHA-256 check applies
-#     identically to bytes from either transport, so the fallback can
-#     never smuggle a different package past the pin.
-#
-# Only the four emulators the gates name are installed out of the
-# ~73 MB package.  A pre-existing install is reused ONLY when every
-# binary's `--version` reports 11.1.3 — an 8.2.2-era install in the
-# same prefix is replaced, never vouched for by its directory name,
-# so "update the old ones correctly" is the fast path's job too.
+# Both the transport bytes and every extracted binary's `--version` banner
+# are checked against the pin, so a stale 11.1.3/11.1.4 tree in the prefix
+# is replaced rather than vouched for by its directory name.
 #
 # Usage: scripts/ensure_qemu_user.sh [install-prefix] [--print-bin]
-#   install-prefix defaults to ${LCCC_QEMU_PREFIX:-$HOME/.cache/lccc/qemu-user-11.1.3};
+#   install-prefix defaults to ${LCCC_QEMU_PREFIX:-$HOME/.cache/lccc/qemu-user-11.2.0};
 #   binaries land at <prefix>/bin/qemu-<arch>.  The download cache is
 #   ${QEMU_DL_DIR:-$HOME/.cache/dl}, the same channel ensure_gas_247.sh
-#   and ensure_arm_a64_xml.sh use: a pre-placed .deb there must hash to
+#   and ensure_arm_a64_xml.sh use: a pre-placed archive there must hash to
 #   the same pin before it is adopted.
 #
 # scripts/ensure_qemu_user.sh --self-test
-#   exercises the version probe against fake emulators (11.1.3 accepted;
-#   8.2.2, the superseded 11.1.2 pin, lookalikes and a missing arch are all
+#   exercises the version probe against fake emulators (11.2.0 accepted;
+#   8.2.2, the superseded 11.1.3 pin, lookalikes and a missing arch are all
 #   rejected) with no network.
-#
-# Re-verified 2026-11-05 against the live sid index AND by downloading the
-# 72,595,524-byte .deb and checking it against the pinned SHA-256.
 set -euo pipefail
 
-QEMU_VERSION=11.1.3
-DEB_VERSION=11.1.3+ds-1
-DEB_NAME="qemu-user_${DEB_VERSION}_amd64.deb"
-# Debian sid Packages index (dists/sid/main/binary-amd64/Packages.xz),
-# `qemu-user` stanza, 2026-11-05; the .deb was then downloaded in full and
-# checked against this digest.  DEB_SHA1 is the same file's SHA-1, used only
-# as the snapshot.debian.org content-addressed key.
-DEB_SHA256=5fa915e759f314400cf7d64a2745747e6baa50a180c938b3e8d281ce57ede452
-DEB_SHA1=df5ab4a6de0ab31b9a5215eb03929285dcbe4d7e
-DEB_URLS=(
-    "https://deb.debian.org/debian/pool/main/q/qemu/$DEB_NAME"
-    "https://snapshot.debian.org/file/$DEB_SHA1"
+QEMU_VERSION=11.2.0
+QEMU_ASSET="qemu-user-${QEMU_VERSION}-x86_64.tar.xz"
+QEMU_ROOT="qemu-user-${QEMU_VERSION}-x86_64"
+QEMU_SHA256=3b12d9615df02d768c65057c0d4bedc63183634e80faffc6b8af1578d2fb7ece
+QEMU_URLS=(
+    "https://github.com/ms178/lccc/releases/download/harness-cache-4/$QEMU_ASSET"
 )
 ARCHES=(aarch64 arm i386 riscv64)
 
@@ -75,7 +52,7 @@ for arg in "$@"; do
     case $arg in
         --print-bin) print_bin=1 ;;
         --self-test) self_test=1 ;;
-        -h|--help) sed -n '2,48p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
         --*) echo "ensure_qemu_user: unknown argument: $arg" >&2; exit 2 ;;
         *) [ -z "$prefix" ] || { echo "ensure_qemu_user: only one prefix may be given" >&2; exit 2; }
            prefix=$arg ;;
@@ -83,7 +60,7 @@ for arg in "$@"; do
 done
 prefix=${prefix:-${LCCC_QEMU_PREFIX:-$HOME/.cache/lccc/qemu-user-$QEMU_VERSION}}
 dl_dir=${QEMU_DL_DIR:-$HOME/.cache/dl}
-deb_cache=$dl_dir/$DEB_NAME
+tarball=$dl_dir/$QEMU_ASSET
 bindir=$prefix/bin
 
 _sha256_is() {  # _sha256_is <file> <expected-hex>: whole-digest equality
@@ -94,8 +71,8 @@ _sha256_is() {  # _sha256_is <file> <expected-hex>: whole-digest equality
 
 # _version_ok <bin-dir>: every required emulator exists and its first
 # `--version` line carries the pinned version as a whole token.
-# "qemu-i386 version 11.1.2 (Debian 1:11.1.2+ds-3)" is accepted;
-# 8.2.2, 11.1.20 and a missing arch are not.
+# "qemu-i386 version 11.2.0 (static)" is accepted; 8.2.2, 11.1.3,
+# 11.2.20 and a missing arch are not.
 _version_ok() {
     local dir=$1 arch line
     for arch in "${ARCHES[@]}"; do
@@ -109,12 +86,12 @@ _version_ok() {
 }
 
 run_self_test() {
-    local td arch fake
+    local td fake
     td=$(mktemp -d)
     # Expand now: at EXIT time the function's locals are out of scope
     # and `set -u` would abort the cleanup with an unbound variable.
     trap "rm -rf '$td'" EXIT
-    mkdir -p "$td/good" "$td/old" "$td/lookalike" "$td/missing"
+    mkdir -p "$td/good" "$td/old" "$td/lookalike" "$td/missing" "$td/superseded"
     _mk() {  # _mk <dir> <banner-version>
         local d=$1 v=$2 a
         for a in "${ARCHES[@]}"; do
@@ -124,14 +101,15 @@ run_self_test() {
     }
     _mk "$td/good" "$QEMU_VERSION"
     _mk "$td/old" "8.2.2"
-    _mk "$td/lookalike" "11.1.20"
+    _mk "$td/lookalike" "11.2.20"
+    _mk "$td/superseded" "11.1.3"
     _mk "$td/missing" "$QEMU_VERSION"; rm "$td/missing/qemu-arm"
     _version_ok "$td/good"      || { echo "self-test FAIL: $QEMU_VERSION set rejected"; exit 1; }
     ! _version_ok "$td/old"      || { echo "self-test FAIL: 8.2.2 set accepted"; exit 1; }
-    ! _version_ok "$td/lookalike" || { echo "self-test FAIL: 11.1.20 lookalike accepted"; exit 1; }
-    ! _version_ok "$td/superseded" || { echo "self-test FAIL: superseded 11.1.2 set accepted"; exit 1; }
+    ! _version_ok "$td/lookalike" || { echo "self-test FAIL: 11.2.20 lookalike accepted"; exit 1; }
+    ! _version_ok "$td/superseded" || { echo "self-test FAIL: superseded 11.1.3 set accepted"; exit 1; }
     ! _version_ok "$td/missing"  || { echo "self-test FAIL: incomplete set accepted"; exit 1; }
-    echo "ensure_qemu_user self-test: PASS (accept $QEMU_VERSION; reject 8.2.2, superseded 11.1.2, 11.1.20, incomplete)"
+    echo "ensure_qemu_user self-test: PASS (accept $QEMU_VERSION; reject 8.2.2, superseded 11.1.3, 11.2.20, incomplete)"
 }
 
 if [ "$self_test" = 1 ]; then
@@ -146,30 +124,27 @@ if _version_ok "$bindir"; then
     exit 0
 fi
 
-for tool in curl sha256sum tar; do
+for tool in curl sha256sum tar xz; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ensure_qemu_user: $tool is required" >&2; exit 2; }
 done
-command -v dpkg-deb >/dev/null 2>&1 || command -v ar >/dev/null 2>&1 || {
-    echo "ensure_qemu_user: dpkg-deb or ar is required to unpack the .deb" >&2; exit 2; }
 
-# Download (or adopt a pre-placed .deb) and verify the pin before any
-# extraction.  Walk the URL chain: the live pool carries the file
-# today; snapshot.debian.org keeps it by content hash forever.
+# Download (or adopt a pre-placed archive) and verify the pin before any
+# extraction.  The release asset is content-pinned by SHA-256.
 mkdir -p "$dl_dir"
-if ! _sha256_is "$deb_cache" "$DEB_SHA256"; then
+if ! _sha256_is "$tarball" "$QEMU_SHA256"; then
     fetched=0
-    for url in "${DEB_URLS[@]}"; do
+    for url in "${QEMU_URLS[@]}"; do
         echo "qemu-user: fetching $url" >&2
-        if curl -fsSL --retry 3 --retry-delay 2 -o "$deb_cache.part" "$url" \
-           && _sha256_is "$deb_cache.part" "$DEB_SHA256"; then
-            mv "$deb_cache.part" "$deb_cache"
+        if curl -fsSL --retry 3 --retry-delay 2 -o "$tarball.part" "$url" \
+           && _sha256_is "$tarball.part" "$QEMU_SHA256"; then
+            mv "$tarball.part" "$tarball"
             fetched=1
             break
         fi
-        rm -f "$deb_cache.part"
+        rm -f "$tarball.part"
     done
     [ "$fetched" = 1 ] || {
-        echo "qemu-user: FATAL: no transport delivered bytes matching the pinned SHA-256 ($DEB_SHA256)" >&2
+        echo "qemu-user: FATAL: no transport delivered bytes matching the pinned SHA-256 ($QEMU_SHA256)" >&2
         exit 1
     }
 fi
@@ -179,17 +154,14 @@ fi
 # stale previous install is replaced only by a verified new one.
 staging=$prefix/.staging.$$
 rm -rf "$staging"
-mkdir -p "$staging/root" "$staging/bin"
+mkdir -p "$staging/extract" "$staging/bin"
 trap 'rm -rf "$staging"' EXIT
-if command -v dpkg-deb >/dev/null 2>&1; then
-    dpkg-deb -x "$deb_cache" "$staging/root"
-else
-    ( cd "$staging/root" && ar x "$deb_cache" && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary )
-fi
+tar -xJf "$tarball" -C "$staging/extract" "$QEMU_ROOT/bin"
 for arch in "${ARCHES[@]}"; do
-    [ -x "$staging/root/usr/bin/qemu-$arch" ] || {
-        echo "qemu-user: FATAL: $DEB_NAME contains no usr/bin/qemu-$arch" >&2; exit 1; }
-    install -m755 "$staging/root/usr/bin/qemu-$arch" "$staging/bin/qemu-$arch"
+    src="$staging/extract/$QEMU_ROOT/bin/qemu-$arch"
+    [ -x "$src" ] || {
+        echo "qemu-user: FATAL: $QEMU_ASSET contains no $QEMU_ROOT/bin/qemu-$arch" >&2; exit 1; }
+    install -m755 "$src" "$staging/bin/qemu-$arch"
 done
 _version_ok "$staging/bin" || {
     echo "qemu-user: FATAL: extracted emulators do not all report $QEMU_VERSION" >&2; exit 1; }
@@ -197,13 +169,13 @@ _version_ok "$staging/bin" || {
 mkdir -p "$prefix"
 rm -rf "$bindir"
 mv "$staging/bin" "$bindir"
-printf '%s  %s\n' "$DEB_SHA256" "$DEB_NAME (Debian qemu-user $DEB_VERSION; QEMU $QEMU_VERSION)" \
+printf '%s  %s (QEMU %s static user-mode build)\n' "$QEMU_SHA256" "$QEMU_ASSET" "$QEMU_VERSION" \
     > "$prefix/.lccc-qemu-pin"
 rm -rf "$staging"
 trap - EXIT
 
 _version_ok "$bindir" || { echo "qemu-user: FATAL: post-install version check failed" >&2; exit 1; }
-echo "qemu-user: installed $bindir (QEMU $QEMU_VERSION, Debian qemu-user $DEB_VERSION)"
+echo "qemu-user: installed $bindir (QEMU $QEMU_VERSION)"
 for arch in "${ARCHES[@]}"; do
     "$bindir/qemu-$arch" --version | head -n 1
 done

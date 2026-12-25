@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Install the current Valgrind/Callgrind release in a private, verified prefix.
-# Source: the VALGRIND_3_28_0 tag mirrored from upstream, pinned to its commit
+# Source: the VALGRIND_3_28_1 tag mirrored from upstream, pinned to its commit
 # and codeload archive digest. No distribution Valgrind or compiler fallback.
 set -Eeuo pipefail
 
-version=3.28.0
-commit=5a4657de12a8ed16b07175e1769df4dad31f80f2
-digest=3e6c1aa8c8bbf14cbc8c70a0eb1c7bb40b8515c8f93e23191c8ceffeadab91fa
+version=3.28.1
+commit=a9959f12df07ff99b17f5c29e091489a8ef962b8
+digest=4f5a3ff95c49f96b659c129dc10f4b20e42002ed49ab1b3b2d8ed9f875bdddf7
 prefix=${LCCC_VALGRIND_PREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/lccc/valgrind/$version}
 print_bin=0
 while (( $# )); do
@@ -50,7 +50,9 @@ export CC=${CC:-gcc-16}
 export CXX=${CXX:-g++-16}
 for compiler in "$CC" "$CXX"; do
     command -v "$compiler" >/dev/null || fail "missing compiler: $compiler"
-    [[ $("$compiler" -dumpfullversion) = 16.2.0 ]] || fail "$compiler must be GCC 16.2.0"
+    # The host GCC point release is not the oracle identity: 16.2.1 is the
+    # same GCC 16.2 line and builds the same Valgrind tree as 16.2.0.
+    [[ $("$compiler" -dumpfullversion) =~ ^16\.2(\.[0-9]+)?$ ]] || fail "$compiler must be GCC 16.2.x"
 done
 # The research lane puts the authenticated GAS pair and current mold on PATH.
 # Reject old assembler/linker defaults before a build can hide their use.

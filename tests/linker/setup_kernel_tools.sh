@@ -20,17 +20,16 @@
 # to compile with a confusing error).
 #
 # Usage:
-#   tests/linker/setup_kernel_tools.sh [--kver v7.3] [--prefix DIR]
+#   tests/linker/setup_kernel_tools.sh [--kver v7.4] [--prefix DIR]
 #
 # The suite picks the tool up from $LCCC_RELOCS_TOOL, defaulting to
 # ${LCCC_ORACLE_PREFIX:-$HOME/tools}/bin/relocs; without it the test reports
 # SKIP, which `run_linker_tests.py --strict` (CI) turns into a failure.
 #
-# Every fetched file is pinned by SHA-256 (the v7.3 contents — Linux 7.3,
-# the latest mainline release at the 2026-10-27 cache refresh; only
-# relocs.c differs from the previous v6.12 pins), so a changed tag, a
-# proxy or an HTML error page fails here instead of building something
-# else.  Another --kver needs its own pins: --no-verify is for exploration
+# Every fetched file is pinned by SHA-256 (the v7.4 contents — Linux 7.4,
+# the latest stable release at the 2026-12-24 cache refresh; all six files
+# are byte-identical to the v7.3.1 pins), so a changed tag, a proxy or an
+# HTML error page fails here instead of building something else.  Another --kver needs its own pins: --no-verify is for exploration
 # only, never CI.
 #
 # The built tool is stamped ($SRC/.lccc-kver: kver + the pins it was
@@ -42,7 +41,7 @@
 # ============================================================================
 set -euo pipefail
 
-PINNED_KVER=v7.3.1
+PINNED_KVER=v7.4
 KVER=${KVER:-$PINNED_KVER}
 PREFIX=${LCCC_ORACLE_PREFIX:-$HOME/tools}
 VERIFY=1
@@ -61,12 +60,11 @@ if [[ $VERIFY == 1 && $KVER != "$PINNED_KVER" ]]; then
   exit 1
 fi
 
-# The v7.3.1 contents.  These six digests are BYTE-IDENTICAL to the v7.3
-# pins: nothing under arch/x86/tools/ changed in the 7.3.1 point release, so
-# the bump moves the label (and the tree the sources come from), not the
-# bytes.  Cross-checked 2026-11-05 across two independent transports of the
-# v7.3.1 tag -- kernel.org's stable cgit and the gregkh/linux GitHub mirror --
-# and all six agreed.  One definition feeds
+# The v7.4 contents.  These six digests are BYTE-IDENTICAL to the v7.3.1
+# pins: nothing under arch/x86/tools/ changed between 7.3.1 and 7.4, so the
+# bump moves the label (and the tree the sources come from), not the bytes.
+# Verified against the pinned digest of the kernel.org v7.4 source release
+# and the six files staged from that tarball on 2026-12-24. One definition feeds
 # both the `sha256sum -c` gate and the build stamp, so the two can
 # never disagree about what "the pinned sources" means.
 PINS='acbeca7b2fb6f84502c96385edf117f5170756d743373a7a581b5b46427803f7  relocs.c
@@ -102,11 +100,9 @@ if [[ -x "$BIN/relocs" ]]; then
   echo "relocs present but stamp/sources do not prove $KVER; rebuilding"
 fi
 
-# The STABLE tree, not torvalds': v7.3.1 is a stable-only tag and does not
-# exist in Linus' tree at all (measured 2026-11-05: the same cgit `plain`
-# fetch answers 404 for ?h=v7.3.1 on torvalds/linux.git and 200 on
-# stable/linux.git).  The stable tree carries mainline tags too, so it serves
-# every --kver this script can be asked for.
+# The STABLE tree, not torvalds': v7.4 is a stable-only tag (mainline is
+# already further ahead), and the same cgit `plain` fetch on stable/linux.git
+# serves every --kver this script can be asked for.
 BASE="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain"
 
 fetch_sources() {

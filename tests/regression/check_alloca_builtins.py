@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GP-18 aligned alloca: GCC diagnostics, exact runtime values, four-target audit.
 
-Clang 23.1.7 does not implement the GCC max-hint spelling or floating alignment
+Clang 23.1.8 does not implement the GCC max-hint spelling or floating alignment
 arguments. It checks the shared subset, not a substituted oracle for those
 GNU-specific contracts. Cross execution is freestanding correctness, not timing.
 """
@@ -384,8 +384,8 @@ def main():
     candidate = Path(args.lccc).resolve()
     if checked([args.gcc, '-dumpfullversion'], env).strip() != b'16.2.0':
         raise ValueError('requires exact GCC 16.2.0')
-    if args.clang and checked([args.clang, '-dumpversion'], env).strip() != b'23.1.7':
-        raise ValueError('requires exact Clang 23.1.7')
+    if args.clang and checked([args.clang, '-dumpversion'], env).strip() != b'23.1.8':
+        raise ValueError('requires exact Clang 23.1.8')
     with tempfile.TemporaryDirectory(prefix='lccc-aligned-alloca-') as td:
         tmp = Path(td)
         diagnostics = diagnose(args.gcc, tmp, env) + diagnose(candidate, tmp, env)

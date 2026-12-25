@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pinned LLVM 23.1.7 CI/research slice: Clang, LLD and x86-64 ASan/UBSan.
+"""Pinned LLVM 23.1.8 CI/research slice: Clang, LLD and x86-64 ASan/UBSan.
 
 The ABI, research, release and tag caches use this same official LLVM revision.
 Only selected tools are unpacked from its multi-GiB distribution. Requires zstd
 and a working host C linker/libc.
 
-  python3 scripts/restore_llvm_oracle_slice.py --prefix /large/drive/llvm-23.1.7
+  python3 scripts/restore_llvm_oracle_slice.py --prefix /large/drive/llvm-23.1.8
 
 --archive reuses a downloaded official archive (the same size/SHA checks apply).
 No system directories are modified, and an unverified existing prefix is never
@@ -30,12 +30,12 @@ import urllib.request
 
 from restore_agent_toolchain_cache import validate_restore_prefix
 
-VERSION = '23.1.7'
+VERSION = '23.1.8'
 TOP = f'LLVM-{VERSION}-Linux-X64'
 URL = f'https://github.com/llvm/llvm-project/releases/download/llvmorg-{VERSION}/{TOP}.tar.zst'
-# GitHub release metadata, published 2026-12-02.
-SHA256 = 'bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0'
-ARCHIVE_SIZE = 1201033408
+# GitHub release metadata, published 2026-12-15.
+SHA256 = 'd14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b'
+ARCHIVE_SIZE = 1196156092
 RECEIPT = '.lccc-llvm-slice.json'
 BINARIES = {'bin/clang', 'bin/clang-23', 'bin/lld', 'bin/lld-23', 'bin/ld.lld'}
 

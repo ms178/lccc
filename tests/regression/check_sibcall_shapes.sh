@@ -478,7 +478,7 @@ echo "PASS: per-instruction void-call identity and runtime hook order"
 # --- Branch-arm sibling calls, frame-less tails, tail-call liveness ---------
 # backend::x86::ret_dup hands each call arm the shared return block's
 # `Return`, so `if (c) f(); else g();` / `return c ? f(x) : g(x);` end in two
-# `jmp`s (GCC 16.2, Clang 23.1.5 and ICX 2026.2 all emit that).  A function
+# `jmp`s (GCC 16.2, Clang 23.1.5 and ICX 2026.3 all emit that).  A function
 # whose every call converts owes no call-alignment pad (no `subq $8`), and
 # the `# LCCC_TAIL_CALL` marker lets the liveness oracle delete argument-
 # staging copies the tail callee never reads (`movq %rdi, %rax`).
@@ -499,7 +499,7 @@ int const_arm(int c, int x) { return c ? g1(x) : 0; }
 extern long sink7(long, long, long, long, long, long, long), gl(long);
 long arm7(int c, long v) { if (c) return sink7(v, v, v, v, v, v, 7); return gl(v); }
 /* The callee's int result must be sign-extended after it returns: never a
- * tail call (gcc-16.2 / clang-23.1.7: call g1; cltq). */
+ * tail call (gcc-16.2 / clang-23.1.8: call g1; cltq). */
 long widen(int x) { return g1(x); }
 int mixed(int c, int x) { int r = g1(x); if (c) return g2(r); return r + 1; }
 C

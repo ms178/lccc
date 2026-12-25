@@ -101,11 +101,11 @@ DEFAULT_ORACLES = ("gcc16.2", "clang", "icc", "icx")
 # This oracle's Clang alias is 23.1.0 (`cclang2310`); `audit` checks whether
 # Compiler Explorer still serves that as its newest release. The repository's own oracle pin -- the one
 # `tests/regression/lib/clang_oracle.sh`, CI and
-# scripts/ci_install_clang_oracle.sh enforce -- is 23.1.7, because CE can lag
+# scripts/ci_install_clang_oracle.sh enforce -- is 23.1.8, because CE can lag
 # upstream point releases and a local install does not have to. Neither is
 # wrong, but they are not the same binary: a "matches Clang" claim made here
 # is measured against 23.1.0, while a claim made by a regression gate is
-# measured against 23.1.7. Record which one a table came from. `audit` below
+# measured against 23.1.8. Record which one a table came from. `audit` below
 # reports CE's newest, and the local pin is reported by
 # scripts/check_toolchain_cache_freshness.py.
 #
@@ -523,9 +523,9 @@ def _compile_local(executable: str, source: Path, flags: str) -> list[str]:
 # prefix selects the newest authenticated Intel APT build in that line;
 # manifests and measurement records retain the actual patch/build identity.
 LOCAL_ORACLES: dict[str, dict[str, Any]] = {
-    "icx2026.2": {
-        "name": "Intel oneAPI DPC++/C++ 2026.2.x (local)",
-        "release_line": "2026.2",
+    "icx2026.3": {
+        "name": "Intel oneAPI DPC++/C++ 2026.3.x (local)",
+        "release_line": "2026.3",
         "compilerType": "local-icx",
         "env": "LCCC_ICX_BIN",
         "provision": "ensure_icx_2026.sh",

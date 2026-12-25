@@ -18,7 +18,7 @@ before the legacy `gcc`/`g++` shims are created. Restoring a working apt bundle
 alone establishes dependencies, not the comparison release.
 
 The compact GCC slice has no ASan/UBSan runtime. SIMD **fixture sanitation**
-uses the separately verified Clang 23.1.7 runtime (`LCCC_SANITIZER_CC`) when
+uses the separately verified Clang 23.1.8 runtime (`LCCC_SANITIZER_CC`) when
 that library absence is proven; source errors cannot trigger the switch, and
 this never changes the GCC comparison or its reported identity. A `gcc` PATH shim is not an
 independent sanitizer installation. The fixture compiler is the installer's

@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Validate dispatcher golden words against the Arm A64 ISA XML package.
 
-Documentation law (pinned 2026-10-07)
+Documentation law (pinned 2026-12-24)
 --------------------------------------
 The authoritative Arm documentation for this tree is
 
   * Arm Architecture Reference Manual for A-profile architecture,
     ARM DDI 0487, document version **M.d** (latest), and
-  * its machine-readable A64 ISA package, release **2026-09**
-    (`build-manifest.json` -> `artifact.release_version` =
-    ``2026-09_md``).
+  * its machine-readable A64 ISA package, release **2026-12**
+    (`ISA_A64_xml_A_profile-2026-12_na`; the 2026-12 package ships no
+    build-manifest.json, so identity is the exact member name plus the
+    pinned SHA-256 of `index.xml` and `encodingindex.xml`).
 
 Every older package is NAK'd: the script refuses to run against a
-directory whose build-manifest does not declare a `2026-09` release, so
-a stale extract can never silently re-bless old encodings.
+directory that does not match the pinned 2026-12 identities, so a stale
+extract can never silently re-bless old encodings.
 
 What it checks
 --------------
@@ -33,7 +34,7 @@ between the GAS-2.47-pinned encoding this tree ships and the current Arm
 documentation, and fails the run (exit 1).  Unparsable candidate files
 and unresolvable rows are failures too — this gate is fail-closed.
 
-Diagram/`bitdiffs` forms handled (all measured in the 2026-09 package):
+Diagram/`bitdiffs` forms handled (all measured in the 2026-12 package):
 constant `<c>` bits, `x` don't-cares, parenthesized constants `(1)`,
 constraint prose (`!= 11111`) as variable spans, bitdiffs
 `field == lit` with optional parens and `x` don't-cares inside the
@@ -41,7 +42,7 @@ literal, and `field != lit` predicates.
 
 Usage
 -----
-    python3 scripts/aarch64_doccheck_2026_09.py \
+    python3 scripts/aarch64_doccheck_2026_12.py \
         [--xml-dir DIR] [--goldens TSV]
 
 Defaults: the documented extract under `/home/user/dl/` and the
@@ -58,15 +59,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 DEFAULT_XML_DIR = Path.home() / (
-    ".cache/arm-isa-a64-2026-09/ISA_A64_xml_A_profile-2026-09_md"
+    ".cache/arm-isa-a64-2026-12/ISA_A64_xml_A_profile-2026-12_na"
 )
 # Fallback for a workspace where scripts/ensure_arm_a64_xml.sh has not run
 # yet but the extract is already on disk (e.g. a manually staged review).
 FALLBACK_XML_DIRS = (
-    Path("/home/user/dl/isa-a64-2026-09/ISA_A64_xml_A_profile-2026-09_md"),
+    Path("/home/user/dl/isa-a64-2026-12/ISA_A64_xml_A_profile-2026-12_na"),
 )
 DEFAULT_GOLDENS = Path("tests/aarch64/dispatcher-goldens.tsv")
-REQUIRED_RELEASE = "2026-09"
+REQUIRED_RELEASE = "2026-12"
+REQUIRED_DIRNAME = "ISA_A64_xml_A_profile-2026-12_na"
+INDEX_SHA256 = "905dd3dd5537ff89514e21ce0d43bf180b84d2c45e5e498dfdcc502165185b93"
+ENCODINGINDEX_SHA256 = "225ddec8e5742865ba9e69e7568c3125fd0ece7926f4bdfb85b14fc81b4b1bcb"
 
 # A constraint tuple: fixed mask/value in absolute word bits, plus the
 # named-field table {name: (field_mask, field_ones, pinned_mask)}.
@@ -90,7 +94,7 @@ Variant = tuple[int, int, list[Pattern]]
 
 # ── cross-mnemonic aliases (explicit, never silent) ──────────────────
 #
-# The 2026-09 package publishes no scalar UXTW iform or alias page —
+# The 2026-12 package publishes no scalar UXTW iform or alias page —
 # `UXTW <Xd>, <Wn>` appears only as an extend specifier (ADD-extended
 # option table) and as part of the SVE zeroing triplet UXTB/UXTH/UXTW
 # (grep of heading/docvar/aliaspageid/encodingindex confirms; UXTH and
@@ -120,22 +124,35 @@ def fail(msg: str) -> None:
 
 
 def check_manifest(xml_dir: Path) -> None:
-    manifest = xml_dir / "build-manifest.json"
-    if not manifest.is_file():
-        fail(f"missing {manifest} (not an Arm ISA XML extract?)")
-    try:
-        data = json.loads(manifest.read_text())
-    except json.JSONDecodeError as e:
-        fail(f"unreadable manifest {manifest}: {e}")
-    rel = data.get("artifact", {}).get("release_version", "")
-    if REQUIRED_RELEASE not in rel:
-        fail(
-            f"NAK'd documentation release {rel!r}: this tree pins the "
-            f"{REQUIRED_RELEASE} package (ARM DDI 0487 M.d); older "
-            "extracts must not be used as an oracle"
-        )
-    print(f"doccheck: manifest release_version = {rel} (pinned OK)")
+    """Verify package identity without relying on a build-manifest.json.
 
+    The 2026-12 Arm release omitted build-manifest.json (measured: the
+    archive's 2026-12 member contains index.xml, encodingindex.xml and
+    instruction XML only).  Its immutable identity is the member name
+    plus SHA-256 of the two index files; an older or doctored extract
+    cannot satisfy them.
+    """
+    import hashlib
+
+    if xml_dir.name != REQUIRED_DIRNAME:
+        fail(
+            f"NAK'd documentation extract {xml_dir.name!r}: this tree pins "
+            f"the {REQUIRED_RELEASE} package ({REQUIRED_DIRNAME}, ARM DDI "
+            "0487 M.d); older extracts must not be used as an oracle"
+        )
+    for filename, expected in (("index.xml", INDEX_SHA256),
+                               ("encodingindex.xml", ENCODINGINDEX_SHA256)):
+        path = xml_dir / filename
+        if not path.is_file():
+            fail(f"missing {path} (not an Arm ISA XML extract?)")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != expected:
+            fail(
+                f"NAK'd {filename} sha256 {actual}: pinned {REQUIRED_RELEASE} "
+                f"identity is {expected}"
+            )
+    print(f"doccheck: package identity = {REQUIRED_DIRNAME} "
+          f"(index sha256 pinned OK)")
 
 # ── regdiagram / bitdiffs parsing ─────────────────────────────────────
 
@@ -240,7 +257,13 @@ def _split_top(spec: str) -> list[str]:
 
 
 def _lit(term: str, fmask: int) -> "list[tuple[int, int]] | None":
-    """(mask, value) pairs for `011`, `(0)`, or `{00x, 010}` against `fmask`."""
+    """(mask, value) pairs for `011`, `(0)`, `'011'`, or `{'00x', '010'}`.
+
+    The 2026-12 XML quotes every literal (`sf == '0'`, `op2 IN {'00x',
+    '010'}`); the 2026-09 XML did not.  Strip the quote wrappers before the
+    existing bit-string parser so both transports share one path.
+    """
+    term = term.replace("'", "").strip()
     top = fmask.bit_length() - 1
     alts: list[str] = []
     m = re.fullmatch(r"\(\s*([01xX ]+)\s*\)", term)
@@ -325,7 +348,7 @@ def apply_bitdiffs(
                     return None
                 # Inside a negation `IN` is one term's alternative list (the
                 # msr_imm.xml shape).  A POSITIVE top-level `f IN {a, b}`
-                # (gic_sys.xml, 2026-09) is handled below as its own op: the
+                # (gic_sys.xml, 2026-12) is handled below as its own op: the
                 # field must take a listed value, which is structurally the
                 # same reject form as `!=` — forbid the set's complement.
                 fname, lit = im.group(1), im.group(2)
@@ -481,7 +504,7 @@ def check_cross_mnemonic(
         if ok:
             note = (
                 f"{mnem}: validated via cross-mnemonic alias "
-                f"({target} with {pins}) — the Arm XML 2026-09 package "
+                f"({target} with {pins}) — the Arm XML 2026-12 package "
                 "publishes no scalar UXTW iform"
             )
             return True, note
@@ -611,7 +634,7 @@ def selftest() -> int:
     expect(enc("imm12 != 0") is None,
            "a literal narrower than its field must be refused, not zero-extended")
 
-    # Positive `CRm IN {0001, 0010}` (gic_sys.xml, 2026-09 package): the field
+    # Positive `CRm IN {0001, 0010}` (gic_sys.xml, 2026-12 package): the field
     # must take a listed value; the complement is rejected, nothing folds.
     v = enc("CRm IN {0001, 0010}")
     expect(v is not None, "positive `IN {{...}}` must be understood")
@@ -668,7 +691,7 @@ def main() -> int:
         fail(
             f"XML directory not found: {args.xml_dir} "
             "(run scripts/ensure_arm_a64_xml.sh to provision the pinned "
-            "2026-09 package)"
+            "2026-12 package)"
         )
     check_manifest(xml_dir)
 

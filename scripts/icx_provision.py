@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Rootless ICX 2026.2 provisioning from Intel's authenticated APT repository.
+"""Rootless ICX 2026.3 provisioning from Intel's authenticated APT repository.
 
-The first install selects the newest 2026.2.x build, then freezes its five
+The first install selects the newest 2026.3.x build, then freezes its five
 package versions, SHA-256 digests and compiler identity in a private manifest.
 An existing prefix is a reproducible snapshot, not a moving 'latest' symlink.
 Use a new prefix to explicitly refresh that snapshot. No host APT state changes.
@@ -20,7 +20,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-RELEASE = "2026.2"
+RELEASE = "2026.3"
 REPOSITORY = "https://apt.repos.intel.com/oneapi"
 KEY_URL = "https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB"
 # Compiler + CPU-only C/C++ support, not the entire oneAPI toolkit.
@@ -53,7 +53,7 @@ def run(args: list[str], *, env: dict[str, str] | None = None,
 
 
 def semver(version: str) -> str:
-    match = re.fullmatch(r"(2026\.2\.[0-9]+)(?:-[A-Za-z0-9.+~]+)?", version)
+    match = re.fullmatch(r"(2026\.3\.[0-9]+)(?:-[A-Za-z0-9.+~]+)?", version)
     if not match or int(match[1].rsplit('.', 1)[1]) > 99:
         raise ProvisionError(f"not a supported ICX {RELEASE} package version: {version!r}")
     return match[1]
@@ -216,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) > 1 or (args and args[0].startswith('-')):
         print('usage: ensure_icx_2026.sh [PREFIX]', file=sys.stderr)
         return 2
-    default = os.environ.get('LCCC_ICX_PREFIX', str(Path.home() / '.cache/intel-icx-2026.2'))
+    default = os.environ.get('LCCC_ICX_PREFIX', str(Path.home() / '.cache/intel-icx-2026.3'))
     try:
         print(install(Path(args[0] if args else default)))
     except (ProvisionError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

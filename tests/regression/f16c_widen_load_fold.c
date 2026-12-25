@@ -2,7 +2,7 @@
  *
  * The 256-bit form reads exactly the 16 bytes the load reads, so the load folds
  * into the convert (`vcvtph2ps (%rdi), %ymm0`, one instruction as GCC 16.2 and
- * Clang 23.1.7 emit).  The 64-bit `_mm_cvtph_ps(_mm_loadl_epi64(p))` form reads
+ * Clang 23.1.8 emit).  The 64-bit `_mm_cvtph_ps(_mm_loadl_epi64(p))` form reads
  * only 8 bytes.  A guard page checks that no lowering reads past those 8 bytes:
  * the source ends exactly at a page boundary with an unmapped page after it, so
  * any over-read faults.

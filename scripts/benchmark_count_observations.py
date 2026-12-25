@@ -31,8 +31,8 @@ def main():
     baseline.add_argument("--baseline", help="saved pre-change compiler")
     baseline.add_argument("--baseline-disable-passes", help="explicit same-binary ablation, not a pre-change performance claim")
     ap.add_argument("--gcc", default="gcc-16")
-    ap.add_argument("--clang", required=True, help="exact Clang 23.1.7")
-    ap.add_argument("--icx", required=True, help="authenticated ICX 2026.2")
+    ap.add_argument("--clang", required=True, help="exact Clang 23.1.8")
+    ap.add_argument("--icx", required=True, help="authenticated ICX 2026.3")
     ap.add_argument("--pairs", type=int, default=15)
     ap.add_argument("--rounds", type=int, default=134217728)
     ap.add_argument("--output", type=Path, required=True)
@@ -55,10 +55,10 @@ def main():
     report["versions"] = {name: command([cc, "--version"]).decode().splitlines()[0] for name, cc in compilers.items()}
     if not re.search(r"\b16\.2(?:\.0)?\b", report["versions"]["gcc"]):
         raise ValueError("GCC 16.2 required")
-    if command([args.clang, "-dumpversion"]).decode().strip() != "23.1.7":
-        raise ValueError("Clang 23.1.7 required")
+    if command([args.clang, "-dumpversion"]).decode().strip() != "23.1.8":
+        raise ValueError("Clang 23.1.8 required")
     if not re.search(r"\b2026\.2(?:\.\d+)?\b", report["versions"]["icx"]):
-        raise ValueError("ICX 2026.2 required")
+        raise ValueError("ICX 2026.3 required")
     with tempfile.TemporaryDirectory() as tmp:
         for case, name in enumerate(["bounded-popcount", "zero-preimage", "nonzero-implication"]):
             bins = {}

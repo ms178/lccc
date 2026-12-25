@@ -9,8 +9,8 @@ Tools actually used (all pinned/verified by the CI lane):
                       decoder is version-independent: 2.40 prints `FDE cie=`
                       rows, 2.47 additionally prints `fde=[` search-table rows.
   * Callgrind      -- dynamic instruction refs on the host CPU (perf stand-in)
-  * GCC 16.2 / Clang 23.1.5 / ICX 2026.2 (optional) -- differential oracles
-  * QEMU 11.1.3    -- used by the companion four-ISA execution gate
+  * GCC 16.2 / Clang 23.1.8 / ICX 2026.3 (optional) -- differential oracles
+  * QEMU 11.2.0    -- used by the companion four-ISA execution gate
 
 `objtool`, `pahole` and `perf` are NOT installed in this sandbox or on the
 hosted runner.  Rather than fake them, this gate performs the equivalent

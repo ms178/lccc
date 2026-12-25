@@ -4,7 +4,7 @@
 This is the *measurement* counterpart of ``tests/corpus/test_numeric_o_levels.py``
 and ``tests/corpus/test_ofast_composition.py``. Those modules pin GCC 16.2.0 and
 Clang 23.1.5 (both available in the sandbox); the authenticated ``icx-oracle``
-lane in ``.github/workflows/ci.yml`` is the only place where an ICX 2026.2 binary
+lane in ``.github/workflows/ci.yml`` is the only place where an ICX 2026.3 binary
 exists, so the third comparison oracle is measured here instead of guessed.
 
 Invariants asserted for **every** compiler, including ICX:
@@ -16,7 +16,7 @@ Invariants asserted for **every** compiler, including ICX:
 
 For LCCC, GCC 16.2.0 and Clang 23.1.5 the gate additionally asserts that the
 ``__FAST_MATH__`` macro is withdrawn too, and that the reduction probe is
-non-vacuous. **ICX 2026.2 measured differently on both** (first failing run of
+non-vacuous. **ICX 2026.3 measured differently on both** (first failing run of
 the authenticated lane, 2026-11-06):
 
 * ICX's ``-Ofast`` emits the same assembly as its ``-O3`` on this packed FP
@@ -24,7 +24,7 @@ the authenticated lane, 2026-11-06):
 * ICX keeps ``__FAST_MATH__`` defined after ``-Ofast -O4`` / ``-O9`` / ``-O2``,
   while GCC 16.2, Clang 23.1.5 and LCCC withdraw it.
 
-ICX 2026.2 is built on an older LLVM than Clang 23.1.5, which explains the
+ICX 2026.3 is built on an older LLVM than Clang 23.1.5, which explains the
 macro divergence. LCCC follows GCC/Clang: a stale ``__FAST_MATH__`` after the
 compiler has withdrawn fast-math codegen is a correctness hazard for source
 that branches on the macro. These two ICX values are therefore **reported and
@@ -140,7 +140,7 @@ def check(compilers: dict[str, str], source: Path) -> tuple[list[str], dict]:
         if m["o3_rc"] != 0 or not m["o3"]:
             problems.append(f"{name}: -O3 did not produce assembly")
             continue
-        # ICX 2026.2 genuinely does not vectorize this reduction at -Ofast:
+        # ICX 2026.3 genuinely does not vectorize this reduction at -Ofast:
         # measured in the authenticated lane. Report it, do not assert it.
         if m["ofast"] == m["o3"] and name != "icx":
             problems.append(f"{name}: probe is vacuous, -Ofast == -O3")
@@ -153,7 +153,7 @@ def check(compilers: dict[str, str], source: Path) -> tuple[list[str], dict]:
                 problems.append(f"{name}: {flags} reference did not compile")
             elif digest != expected:
                 problems.append(f"{name}: {flags} did not withdraw implicit fast-math")
-            # ICX 2026.2 keeps the macro after withdrawal (older LLVM base).
+            # ICX 2026.3 keeps the macro after withdrawal (older LLVM base).
             # GCC 16.2 / Clang 23.1.5 / LCCC withdraw it -- that is the policy
             # this PR implements, and it is asserted for those three only.
             if has_macro and name != "icx":
@@ -185,10 +185,10 @@ def report(data: dict) -> None:
             str(mac) for _d, _e, mac in icx["withdrawals"].values()
         )
         print(
-            "\nICX 2026.2 measured divergence: -Ofast==-O3 on this fixture = "
+            "\nICX 2026.3 measured divergence: -Ofast==-O3 on this fixture = "
             f"{str(icx['ofast'] == icx['o3'])}, __FAST_MATH__ after "
             f"-Ofast -O4/-O9/-O2 = [{macros_after}] "
-            "(GCC 16.2 / Clang 23.1.7 / LCCC = [0,0,0]; LCCC follows them "
+            "(GCC 16.2 / Clang 23.1.8 / LCCC = [0,0,0]; LCCC follows them "
             "because a stale fast-math macro after withdrawal is unsafe)."
         )
     print("\nMalformed spellings (exit status; 0 = accepted):")
@@ -232,7 +232,7 @@ def main(argv: list[str]) -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     if "icx" not in compilers:
-        print("ICX 2026.2 not available on this host: authenticated icx-oracle "
+        print("ICX 2026.3 not available on this host: authenticated icx-oracle "
               "lane supplies it (--require-icx there).")
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)

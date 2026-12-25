@@ -80,7 +80,7 @@ check_objects() {
     for spec in "${expected[@]}"; do
         read -r name size align <<<"$spec"
         if [[ $compiler == Clang && $name == global_ld3 ]]; then
-            # Clang 19.1.7 and ICX 2026.2 report sizeof/alignof as 64/64,
+            # Clang 19.1.7 and ICX 2026.3 report sizeof/alignof as 64/64,
             # but emit a 32-byte ELF object for this x87 vector initializer:
             # LLVM packs `<3 x x86_fp80>` at the 80-bit element size (30
             # bytes, allocated as 32) while the C object is 64. lccc matches
