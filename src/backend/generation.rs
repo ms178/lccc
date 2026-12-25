@@ -2497,6 +2497,88 @@ pub(crate) fn collect_folded_gep_links_all(
 /// definitions execute again each iteration.
 const COPY_INDEX_FOLD_ENABLED: bool = true;
 
+/// Whether a memory base is derived from a fixed or dynamic stack
+/// allocation. For stack-local arrays, the original address can remain a
+/// direct frame-relative SIB operand (for example disp(%rsp,index,scale)).
+/// Peeling a phi-eliminated index there can force the backend to materialise
+/// the frame address into a GPR and spill it, which is strictly worse.
+/// Follow only address/value transport definitions; loads, calls and external
+/// parameters are leaves.
+fn base_has_stack_allocation_origin(
+    func: &IrFunction,
+    stab: &BaseStability,
+    base: u32,
+) -> bool {
+    let mut defs: FxHashMap<u32, Vec<&Instruction>> = FxHashMap::default();
+    for block in &func.blocks {
+        for inst in &block.instructions {
+            if let Some(dest) = inst.dest() {
+                defs.entry(dest.0).or_default().push(inst);
+            }
+        }
+    }
+
+    let mut visited: FxHashSet<u32> = FxHashSet::default();
+    let mut pending = vec![base];
+    while let Some(value) = pending.pop() {
+        if !visited.insert(value) {
+            continue;
+        }
+        if stab.is_alloca.contains(&value) {
+            return true;
+        }
+        let Some(value_defs) = defs.get(&value) else {
+            continue;
+        };
+        for def in value_defs {
+            match def {
+                Instruction::Copy {
+                    src: Operand::Value(source),
+                    ..
+                }
+                | Instruction::Cast {
+                    src: Operand::Value(source),
+                    ..
+                } => pending.push(source.0),
+                Instruction::GetElementPtr { base, .. } => pending.push(base.0),
+                Instruction::BinOp {
+                    op: IrBinOp::Add | IrBinOp::Sub,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    for operand in [lhs, rhs] {
+                        if let Operand::Value(source) = operand {
+                            pending.push(source.0);
+                        }
+                    }
+                }
+                Instruction::Phi { incoming, .. } => {
+                    for (operand, _) in incoming {
+                        if let Operand::Value(source) = operand {
+                            pending.push(source.0);
+                        }
+                    }
+                }
+                Instruction::Select {
+                    true_val,
+                    false_val,
+                    ..
+                } => {
+                    for operand in [true_val, false_val] {
+                        if let Operand::Value(source) = operand {
+                            pending.push(source.0);
+                        }
+                    }
+                }
+                Instruction::Alloca { .. } | Instruction::DynAlloca { .. } => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// Copy/Phi-rooted SIB indexes that the allocator can safely home.
 ///
 /// This proof mirrors `collect_safe_folded_index_homes` in regalloc:
@@ -3087,6 +3169,17 @@ fn build_indexed_gep_map(
     retain_indexed_ptr_only_uses(func, &mut map, seg_indexed);
     retain_used(&mut map, use_counts);
     retain_single_consumer_copy_index_roots(&mut map, &safe_copy_index_roots);
+    // Keep stack-local Copy/Phi indexes on the original frame-relative path.
+    // The existing emitter already encodes these as direct stack-relative
+    // indexed operands; materialising an Alloca-derived base into another GPR
+    // adds LEAs and a spill without reducing the memory access. External,
+    // parameter and global bases retain the proven single-consumer Copy fold.
+    if !safe_copy_index_roots.is_empty() {
+        map.retain(|_, info| {
+            !safe_copy_index_roots.contains(&info.index.0)
+                || !base_has_stack_allocation_origin(func, stab, info.base.0)
+        });
+    }
     if map.is_empty() {
         return map;
     }
@@ -10977,18 +11070,27 @@ mod scale_ring_tests {
 mod safe_copy_index_root_tests {
 
     fn indexed_diamond(
+        stack_base: bool,
         mixed_root_def: bool,
         extra_root_use: bool,
         second_access: bool,
     ) -> IrFunction {
-        let mut entry = vec![Instruction::Alloca {
-            dest: Value(0),
-            ty: IrType::Ptr,
-            size: 1024,
-            align: 8,
-            volatile: false,
-            semantic_volatile: false,
-        }];
+        let entry = if stack_base {
+            vec![Instruction::Alloca {
+                dest: Value(0),
+                ty: IrType::Ptr,
+                size: 1024,
+                align: 8,
+                volatile: false,
+                semantic_volatile: false,
+            }]
+        } else {
+            vec![Instruction::ParamRef {
+                dest: Value(0),
+                param_idx: 0,
+                ty: IrType::Ptr,
+            }]
+        };
         let mut join = Vec::new();
         if mixed_root_def {
             join.push(def(3, 23));
@@ -11036,11 +11138,12 @@ mod safe_copy_index_root_tests {
                 volatile: false,
             });
         }
-        let mut func = IrFunction::new("indexed_copy_root".into(), IrType::I32, vec![], false);
+        let params = if stack_base { Vec::new() } else { vec![IrType::Ptr] };
+        let mut func = IrFunction::new("indexed_copy_root".into(), IrType::I32, params, false);
         func.blocks = vec![
             block(
                 0,
-                std::mem::take(&mut entry),
+                entry,
                 Terminator::CondBranch {
                     cond: Operand::Const(IrConst::I32(1)),
                     true_label: BlockId(1),
@@ -11077,7 +11180,7 @@ mod safe_copy_index_root_tests {
 
     #[test]
     fn indexed_gep_map_uses_the_proven_copy_root_as_its_sib_index() {
-        let func = indexed_diamond(false, false, false);
+        let func = indexed_diamond(false, false, false, false);
         let stability = analyze_base_stability(&func);
         let uses = count_value_uses(&func);
         let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
@@ -11094,7 +11197,7 @@ mod safe_copy_index_root_tests {
 
     #[test]
     fn indexed_gep_map_keeps_the_cast_for_unproven_copy_roots() {
-        let mixed = indexed_diamond(true, false, false);
+        let mixed = indexed_diamond(false, true, false, false);
         let stability = analyze_base_stability(&mixed);
         let uses = count_value_uses(&mixed);
         let indexed = build_indexed_gep_map(&mixed, &uses, &stability, false);
@@ -11104,7 +11207,7 @@ mod safe_copy_index_root_tests {
             "an explicitly typed multi-def BinOp root keeps the pre-existing typed peel"
         );
 
-        let multi_use = indexed_diamond(false, true, false);
+        let multi_use = indexed_diamond(false, false, true, false);
         let stability = analyze_base_stability(&multi_use);
         let uses = count_value_uses(&multi_use);
         let indexed = build_indexed_gep_map(&multi_use, &uses, &stability, false);
@@ -11116,8 +11219,20 @@ mod safe_copy_index_root_tests {
     }
 
     #[test]
+    fn indexed_gep_map_keeps_stack_local_copy_indexes_on_frame_relative_path() {
+        let func = indexed_diamond(true, false, false, false);
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        assert!(
+            !indexed.contains_key(&5),
+            "an Alloca-derived base must not use the Copy/Phi SIB peel: {indexed:?}"
+        );
+    }
+
+    #[test]
     fn indexed_gep_map_refuses_multi_consumer_copy_roots() {
-        let func = indexed_diamond(false, false, true);
+        let func = indexed_diamond(false, false, false, true);
         let stability = analyze_base_stability(&func);
         let uses = count_value_uses(&func);
         let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
