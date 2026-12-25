@@ -10975,6 +10975,158 @@ mod scale_ring_tests {
 
 #[cfg(test)]
 mod safe_copy_index_root_tests {
+
+    fn indexed_diamond(
+        mixed_root_def: bool,
+        extra_root_use: bool,
+        second_access: bool,
+    ) -> IrFunction {
+        let mut entry = vec![Instruction::Alloca {
+            dest: Value(0),
+            ty: IrType::Ptr,
+            size: 1024,
+            align: 8,
+            volatile: false,
+            semantic_volatile: false,
+        }];
+        let mut join = Vec::new();
+        if mixed_root_def {
+            join.push(def(3, 23));
+        }
+        join.push(Instruction::Cast {
+            dest: Value(4),
+            src: Operand::Value(Value(3)),
+            from_ty: IrType::I32,
+            to_ty: IrType::I64,
+        });
+        if extra_root_use {
+            join.push(Instruction::Cmp {
+                dest: Value(7),
+                op: IrCmpOp::Ne,
+                lhs: Operand::Value(Value(3)),
+                rhs: Operand::Const(IrConst::I32(0)),
+                ty: IrType::I32,
+            });
+        }
+        join.push(Instruction::GetElementPtr {
+            dest: Value(5),
+            base: Value(0),
+            offset: Operand::Value(Value(4)),
+            ty: IrType::Ptr,
+        });
+        join.push(Instruction::Load {
+            dest: Value(6),
+            ptr: Value(5),
+            ty: IrType::I32,
+            seg_override: AddressSpace::Default,
+            volatile: false,
+        });
+        if second_access {
+            join.push(Instruction::GetElementPtr {
+                dest: Value(8),
+                base: Value(0),
+                offset: Operand::Value(Value(4)),
+                ty: IrType::Ptr,
+            });
+            join.push(Instruction::Load {
+                dest: Value(9),
+                ptr: Value(8),
+                ty: IrType::I32,
+                seg_override: AddressSpace::Default,
+                volatile: false,
+            });
+        }
+        let mut func = IrFunction::new("indexed_copy_root".into(), IrType::I32, vec![], false);
+        func.blocks = vec![
+            block(
+                0,
+                std::mem::take(&mut entry),
+                Terminator::CondBranch {
+                    cond: Operand::Const(IrConst::I32(1)),
+                    true_label: BlockId(1),
+                    false_label: BlockId(2),
+                },
+            ),
+            block(
+                1,
+                vec![
+                    def(1, 7),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(1)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(
+                2,
+                vec![
+                    def(2, 19),
+                    Instruction::Copy {
+                        dest: Value(3),
+                        src: Operand::Value(Value(2)),
+                    },
+                ],
+                Terminator::Branch(BlockId(3)),
+            ),
+            block(3, join, Terminator::Return(Some(Operand::Value(Value(6))))),
+        ];
+        func.next_value_id = 10;
+        func
+    }
+
+    #[test]
+    fn indexed_gep_map_uses_the_proven_copy_root_as_its_sib_index() {
+        let func = indexed_diamond(false, false, false);
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        let info = indexed
+            .get(&5)
+            .expect("the single-access Copy-rooted GEP must survive the indexed-fold map");
+        assert_eq!(
+            info.index,
+            Value(3),
+            "the SIB map must carry the allocator-proven Copy/Phi root, not its widening Cast"
+        );
+        assert_eq!(info.index_ty, IrType::I32);
+    }
+
+    #[test]
+    fn indexed_gep_map_keeps_the_cast_for_unproven_copy_roots() {
+        let mixed = indexed_diamond(true, false, false);
+        let stability = analyze_base_stability(&mixed);
+        let uses = count_value_uses(&mixed);
+        let indexed = build_indexed_gep_map(&mixed, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "a mixed-definition root must not be peeled through the Cast"
+        );
+
+        let multi_use = indexed_diamond(false, true, false);
+        let stability = analyze_base_stability(&multi_use);
+        let uses = count_value_uses(&multi_use);
+        let indexed = build_indexed_gep_map(&multi_use, &uses, &stability, false);
+        assert_eq!(
+            indexed.get(&5).map(|info| info.index),
+            Some(Value(4)),
+            "a root with another visible use must retain its Cast"
+        );
+    }
+
+    #[test]
+    fn indexed_gep_map_refuses_multi_consumer_copy_roots() {
+        let func = indexed_diamond(false, false, true);
+        let stability = analyze_base_stability(&func);
+        let uses = count_value_uses(&func);
+        let indexed = build_indexed_gep_map(&func, &uses, &stability, false);
+        assert!(
+            !indexed.contains_key(&5) && !indexed.contains_key(&8),
+            "a Copy root shared by two GEP consumers must not extend hidden liveness: {indexed:?}"
+        );
+    }
+
     use super::*;
 
     fn block(label: u32, instructions: Vec<Instruction>, terminator: Terminator) -> BasicBlock {
