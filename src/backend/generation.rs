@@ -11064,6 +11064,20 @@ mod scale_ring_tests {
 
 #[cfg(test)]
 mod safe_copy_index_root_tests {
+    use crate::ir::reexports::IrParam;
+
+    fn param(ty: IrType) -> IrParam {
+        IrParam {
+            ty,
+            noalias: false,
+            struct_size: None,
+            struct_align: None,
+            param_align: None,
+            struct_eightbyte_classes: Vec::new(),
+            is_f128_sse: false,
+            fp_agg_class: None,
+        }
+    }
 
     fn indexed_diamond(
         stack_base: bool,
@@ -11137,7 +11151,7 @@ mod safe_copy_index_root_tests {
         let params = if stack_base {
             Vec::new()
         } else {
-            vec![IrType::Ptr]
+            vec![param(IrType::Ptr)]
         };
         let mut func = IrFunction::new("indexed_copy_root".into(), IrType::I32, params, false);
         func.blocks = vec![
