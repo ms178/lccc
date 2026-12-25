@@ -72,6 +72,128 @@ class ToolchainCache(unittest.TestCase):
                 unpack.assert_not_called()
                 verify.assert_not_called()
 
+    def test_clang_404_falls_back_to_exact_verified_agent_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix = root / 'prefix'
+            prefix.mkdir()
+            downloads = root / 'downloads'
+            downloads.mkdir()
+            version = cache.VERSIONS['clang']
+            sha = 'b' * 64
+            entry = {
+                'version': version,
+                'sha256': sha,
+                'url': (f'https://github.com/ms178/lccc/releases/download/harness-cache-4/'
+                        f'clang-{version}-{sha}.tar.xz'),
+            }
+            lock_path = root / 'agent-cache-lock.json'
+            lock_path.write_text(json.dumps({
+                'schema': 1,
+                'repository': 'ms178/lccc',
+                'tag': 'harness-cache-9',
+                'tools': {'clang': {'version': version, 'sha256': sha}},
+            }))
+            restorer = root / 'restore_agent_toolchain_cache.py'
+            restorer.write_text('# verified test stub\\n')
+
+            commands = []
+
+            def fake_run(command, check=True):
+                commands.append(command)
+                if command[0] == 'curl':
+                    raise subprocess.CalledProcessError(22, command)
+                self.assertEqual(command[1], str(restorer))
+                self.assertIn('--tag', command)
+                self.assertEqual(command[command.index('--tag') + 1], 'harness-cache-9')
+                self.assertIn('--only', command)
+                self.assertEqual(command[command.index('--only') + 1], 'clang')
+                self.assertIn('--no-shims', command)
+                installed = prefix / f'clang-{version}'
+                (installed / 'bin').mkdir(parents=True)
+                (installed / 'bin/clang').write_text('verified fake compiler\\n')
+
+            with (
+                patch.object(cache, 'AGENT_LOCK', lock_path),
+                patch.object(cache, 'AGENT_RESTORER', restorer),
+                patch.object(cache.subprocess, 'run', side_effect=fake_run),
+                patch.object(cache, 'verify') as verify,
+            ):
+                cache.restore(entry, 'clang', prefix, downloads)
+
+            installed = prefix / f'clang-{version}'
+            verify.assert_called_once_with(installed, 'clang')
+            self.assertEqual((installed / '.archive-sha256').read_text(), sha + '\\n')
+            self.assertEqual(len(commands), 2)
+
+    def test_agent_cache_fallback_refuses_any_version_or_digest_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix = root / 'prefix'
+            lock_path = root / 'agent-cache-lock.json'
+            restorer = root / 'restore_agent_toolchain_cache.py'
+            restorer.write_text('test stub\\n')
+            entry = {'version': cache.VERSIONS['clang'], 'sha256': 'c' * 64}
+            lock_path.write_text(json.dumps({
+                'schema': 1,
+                'repository': 'ms178/lccc',
+                'tag': 'harness-cache-9',
+                'tools': {'clang': {
+                    'version': cache.VERSIONS['clang'],
+                    'sha256': 'd' * 64,
+                }},
+            }))
+            with (
+                patch.object(cache, 'AGENT_LOCK', lock_path),
+                patch.object(cache, 'AGENT_RESTORER', restorer),
+                patch.object(cache.subprocess, 'run') as run,
+            ):
+                with self.assertRaisesRegex(ValueError, 'does not exactly match'):
+                    cache.restore_clang_from_agent_cache(entry, prefix)
+                run.assert_not_called()
+
+    def test_agent_cache_fallback_failure_never_publishes_legacy_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix = root / 'prefix'
+            prefix.mkdir()
+            downloads = root / 'downloads'
+            downloads.mkdir()
+            version = cache.VERSIONS['clang']
+            sha = 'e' * 64
+            entry = {
+                'version': version,
+                'sha256': sha,
+                'url': (f'https://github.com/ms178/lccc/releases/download/harness-cache-4/'
+                        f'clang-{version}-{sha}.tar.xz'),
+            }
+            lock_path = root / 'agent-cache-lock.json'
+            lock_path.write_text(json.dumps({
+                'schema': 1,
+                'repository': 'ms178/lccc',
+                'tag': 'harness-cache-9',
+                'tools': {'clang': {'version': version, 'sha256': sha}},
+            }))
+            restorer = root / 'restore_agent_toolchain_cache.py'
+            restorer.write_text('test stub\\n')
+
+            def failing_run(command, check=True):
+                if command[0] == 'curl':
+                    raise subprocess.CalledProcessError(22, command)
+                raise subprocess.CalledProcessError(1, command)
+
+            with (
+                patch.object(cache, 'AGENT_LOCK', lock_path),
+                patch.object(cache, 'AGENT_RESTORER', restorer),
+                patch.object(cache.subprocess, 'run', side_effect=failing_run),
+                patch.object(cache, 'verify') as verify,
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    cache.restore(entry, 'clang', prefix, downloads)
+                verify.assert_not_called()
+
+            self.assertFalse((prefix / f'clang-{version}' / '.archive-sha256').exists())
+
     def test_filter_probe_checks_actual_signature_and_fails_closed(self):
         def legacy_extractall(self, path, members=None):
             pass
