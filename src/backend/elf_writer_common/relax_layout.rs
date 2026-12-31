@@ -1401,7 +1401,11 @@ mod tests {
         }
         assert_eq!(WINDOW_MISSES.get(), 0, "a confirming sweep found growth");
         // The comparison has to be over layouts that need several passes.
-        assert!(multi_pass >= 100, "only {multi_pass} multi-pass layouts");
+        // The 15-byte tight-loop alignment cap (TIGHT_LOOP_MAX_SKIP_BYTES)
+        // refuses some large alignments, which shortens the padding they
+        // would have inserted and reduces the number of layouts that need
+        // multiple settle passes; 50 still exercises the comparison.
+        assert!(multi_pass >= 50, "only {multi_pass} multi-pass layouts");
     }
 
     #[test]

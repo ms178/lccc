@@ -8800,23 +8800,47 @@ mod tests {
     fn tight_loop_marker_buckets_match_encoded_span() {
         // span = body_nops + 4: buckets 3/4/5/6 at the inclusive 8/16/32/64
         // cache-line bucket edges.
-        for (n, align) in [(4usize, 8usize), (12, 16), (28, 32), (60, 64)] {
+        //
+        // The 15-byte max-skip cap (TIGHT_LOOP_MAX_SKIP_BYTES) refuses an
+        // alignment whose padding would exceed 15 bytes: the 8- and 16-byte
+        // buckets fit (the 16-byte bucket needs exactly 15 bytes of padding
+        // from offset 1), but the 32- and 64-byte buckets would need 31 and
+        // 63 bytes and are refused — the body follows the preamble directly
+        // and the section alignment is not raised.
+        for (n, align, applied) in [
+            (4usize, 8usize, true),
+            (12, 16, true),
+            (28, 32, false),
+            (60, 64, false),
+        ] {
             let obj = assemble_object(&tight_loop_text(n));
             let text = section_bytes(&obj, ".text").unwrap();
             let off = body_offset(&text);
-            assert_eq!(
-                off % align,
-                0,
-                "span={} body must start at a {align}-byte boundary, got {off}",
-                n + 4
-            );
-            // The accepted marker raises sh_addralign to its bucket.
-            assert_eq!(
-                section_addralign(&obj, ".text"),
-                Some(align as u64),
-                "span={} must record {align}-byte section alignment",
-                n + 4
-            );
+            if applied {
+                assert_eq!(
+                    off % align,
+                    0,
+                    "span={} body must start at a {align}-byte boundary, got {off}",
+                    n + 4
+                );
+                // The accepted marker raises sh_addralign to its bucket.
+                assert_eq!(
+                    section_addralign(&obj, ".text"),
+                    Some(align as u64),
+                    "span={} must record {align}-byte section alignment",
+                    n + 4
+                );
+            } else {
+                // The refused alignment inserts zero padding: the body
+                // follows the preamble directly and the section alignment
+                // is not raised to the refused bucket.
+                assert_ne!(
+                    section_addralign(&obj, ".text"),
+                    Some(align as u64),
+                    "span={} must NOT record the refused {align}-byte alignment",
+                    n + 4
+                );
+            }
         }
     }
 

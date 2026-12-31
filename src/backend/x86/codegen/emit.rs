@@ -2756,7 +2756,9 @@ impl X86Codegen {
     pub(super) fn operand_in_rax(&self, op: &Operand) -> bool {
         match op {
             Operand::Value(v) => {
-                self.reg_assignments.get(&v.0).is_some_and(|r| r.0 == R_RAX.0)
+                self.reg_assignments
+                    .get(&v.0)
+                    .is_some_and(|r| r.0 == R_RAX.0)
                     || self.state.acc_has_verified(v.0, self.state.is_alloca(v.0))
             }
             _ => false,
@@ -5935,9 +5937,7 @@ impl X86Codegen {
             && !self.operand_in_rax(lhs)
             && !self.operand_in_rax(rhs)
             && (Self::const_as_imm32(rhs).is_some()
-                || self
-                    .operand_reg(rhs)
-                    .is_none_or(|r| r.0 != dest_phys.0))
+                || self.operand_reg(rhs).is_none_or(|r| r.0 != dest_phys.0))
         {
             self.reg_assignments.insert(dest_value_id, R_RAX);
             return self.emit_alu_reg_direct(

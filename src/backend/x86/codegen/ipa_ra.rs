@@ -859,9 +859,8 @@ fn dest_only_family(mnem: &str, ops: &str) -> Option<u16> {
         "imul" if !ops.contains(',') => return None,
         // Destination-only: the operand after the last comma (or the sole
         // operand for 1-operand forms) is the only GP register written.
-        "mov" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor"
-        | "not" | "neg" | "inc" | "dec" | "shl" | "shr" | "sar" | "imul"
-        | "bswap" | "set" | "cmov" | "pop" => {}
+        "mov" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor" | "not" | "neg"
+        | "inc" | "dec" | "shl" | "shr" | "sar" | "imul" | "bswap" | "set" | "cmov" | "pop" => {}
         // Everything else (xchg, xadd, cmpxchg, div, mul, …): the
         // conservative all-mentioned mask is needed.
         _ => return None,
@@ -1179,7 +1178,8 @@ mod tests {
             ("    rep stosq\n", RAX | RCX | RSI | RDI),
             ("    cltq\n", RAX),
             ("    mulq %r8\n", RAX | RDX | R8),
-            ("    imulq %r8, %r9\n", R8 | R9),
+            // `imul` 2-operand form writes only its destination.
+            ("    imulq %r8, %r9\n", R9),
             ("    imulq %r8\n", RAX | RDX | R8),
             ("    lock cmpxchgq %rcx, (%r8)\n", RAX | RCX | R8),
             ("    cmpxchg16b (%rdi)\n", RAX | RDX | RDI),
@@ -1233,7 +1233,8 @@ mod tests {
     fn a_return_through_the_thunk_clobbers_what_a_ret_does() {
         let body = "    leal 1(%rdi, %rdi, 2), %eax\n";
         let plain = text_clobbers(&format!("{body}    ret\n"), &none);
-        assert_eq!(plain, Some(RAX | RDI));
+        // `leal` writes only its destination; the source mentions are reads.
+        assert_eq!(plain, Some(RAX));
         assert_eq!(
             text_clobbers(&format!("{body}    jmp __x86_return_thunk\n"), &none),
             plain
@@ -1284,7 +1285,8 @@ mod tests {
     fn data_sections_are_skipped_and_text_bytes_refused() {
         let jt =
             "    movq %rdi, %r8\n.section .rodata\n.LJT:\n    .long .L1-.LJT\n.text\n    ret\n";
-        assert_eq!(text_clobbers(jt, &none), Some(R8 | RDI));
+        // `mov` writes only its destination; the source mention is a read.
+        assert_eq!(text_clobbers(jt, &none), Some(R8));
         assert_eq!(
             text_clobbers(".section .text.hot,\"ax\",@progbits\n    .byte 1\n", &none),
             None
