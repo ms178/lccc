@@ -373,11 +373,23 @@ impl IpaRaState {
             {
                 return (0, Vec::new());
             }
-            let (Some(staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
+            let (Some(_staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
             else {
                 return (0, Vec::new());
             };
-            keep &= !(staging | clobbers);
+            // Subtract only the callee's TEXT clobbers. The staging mask
+            // (`_staging`, the caller's own argument-register writes) is NOT
+            // subtracted: the post-emission window write-state dataflow
+            // (`call_preserved_homes` / S11) classifies each call site's
+            // actual staging precisely — a staging mov that writes a
+            // different value marks the home stale and forces the consumer
+            // to reload, while a no-op staging (the argument already in its
+            // ABI register, the common `hot_web_loop` case) preserves the
+            // home. Subtracting staging here would drop a keep candidate at
+            // EVERY call site of the function whenever ANY call site stages
+            // that register, even where the staging is a no-op — GCC's
+            // `-fipa-ra` keeps the register in exactly that case.
+            keep &= !clobbers;
             if !callees.contains(name) {
                 callees.push(name.clone());
             }
@@ -815,6 +827,59 @@ fn target_clobbers(target: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option
     lookup(sym)
 }
 
+/// For 2-operand (or 1-operand) destination-writing instructions, return the
+/// family of the destination register — the only GP register the instruction
+/// writes. Source operands are reads. Returns `Some(0)` for read-only
+/// instructions (`cmp`/`test`/`push`: the operand(s) are never written to a
+/// GP register) and `None` for mnemonics where the conservative
+/// all-mentioned mask is required (`xchg`/`xadd`/`cmpxchg`: both operands
+/// or implicit registers are written).
+///
+/// This is *more precise* than the contract's conservative fallback (treat
+/// every mention as a write): `xor %rdi,%rax` writes only `%rax`, so the
+/// keep analysis can retain `%rdi` across a call to a callee whose text
+/// contains that instruction — exactly GCC's `-fipa-ra` behavior.
+fn dest_only_family(mnem: &str, ops: &str) -> Option<u16> {
+    // Strip the operation-size suffix.
+    let stem = mnem
+        .strip_suffix('q')
+        .or_else(|| mnem.strip_suffix('l'))
+        .or_else(|| mnem.strip_suffix('w'))
+        .or_else(|| mnem.strip_suffix('b'))
+        .unwrap_or(mnem);
+    match stem {
+        // Read-only: neither operand is written to a GP register.
+        // `cmp`/`test` set flags only; `push` writes the stack (RSP is not
+        // caller-saved) and reads its operand.
+        "cmp" | "test" | "push" => return Some(0),
+        // `imul` with a single operand (`imul %reg`) is the 1-operand form:
+        // the destination is the implicit RAX:RDX pair, not the named
+        // register. The implicit-write table handles it; use the conservative
+        // path here.
+        "imul" if !ops.contains(',') => return None,
+        // Destination-only: the operand after the last comma (or the sole
+        // operand for 1-operand forms) is the only GP register written.
+        "mov" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor"
+        | "not" | "neg" | "inc" | "dec" | "shl" | "shr" | "sar" | "imul"
+        | "bswap" | "set" | "cmov" | "pop" => {}
+        // Everything else (xchg, xadd, cmpxchg, div, mul, …): the
+        // conservative all-mentioned mask is needed.
+        _ => return None,
+    }
+    // The destination is the operand after the last comma (or the only
+    // operand for 1-operand forms).
+    let dst = ops.rsplit(',').next()?.trim();
+    // A memory destination writes no GP register (base/index regs are reads).
+    if !dst.starts_with('%') {
+        return Some(0);
+    }
+    let after = &dst[1..];
+    let len = after
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(after.len());
+    family_of(&after[..len]).ok()?
+}
+
 /// GP families one instruction writes, or `None` when it is not classified.
 fn insn_writes(t: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option<u16> {
     let mut s = t.trim();
@@ -857,7 +922,19 @@ fn insn_writes(t: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option<u16> {
             }
             target_clobbers(ops, lookup)
         }
-        _ => Some(named | implicit_writes(mnem, ops)?),
+        _ => {
+            // For destination-only instructions, only the destination
+            // register is a write — source operands are reads. This is more
+            // precise than the conservative all-mentioned mask and lets the
+            // keep analysis retain source registers across calls (GCC's
+            // `-fipa-ra` behavior). The implicit-write table is still
+            // consulted for instructions that have implicit GP writes
+            // (`div`, `mul`, `cpuid`, …).
+            if let Some(dest_fam) = dest_only_family(mnem, ops) {
+                return Some(dest_fam | implicit_writes(mnem, ops)?);
+            }
+            Some(named | implicit_writes(mnem, ops)?)
+        }
     }
 }
 

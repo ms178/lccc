@@ -2738,6 +2738,31 @@ impl X86Codegen {
         self.reg_assignments.get(&dest.0).copied()
     }
 
+    /// `true` when `reg` is an IPA-RA keep-candidate register: a SysV
+    /// call-argument register the keep analysis may preserve across calls
+    /// (`%rdi`/`%rsi`/`%r8`-`%r11`, PhysReg 14/15/12/13/11/10). Writing a
+    /// binop result into one of these clobbers it, which the scanner records
+    /// as a write — preventing the caller from keeping a value there across
+    /// a call. The codegen redirect in `emit_alu_reg_direct` avoids this by
+    /// computing into `%rax` instead.
+    pub(super) fn is_keep_candidate_phys(reg: PhysReg) -> bool {
+        matches!(reg.0, 10 | 11 | 12 | 13 | 14 | 15)
+    }
+
+    /// `true` when `op` is a `Value` already homed in `%rax` (or resident in
+    /// the accumulator cache). Used by the binop dest redirect to skip the
+    /// redirect when an operand already lives in `%rax` — the 2-operand ALU
+    /// form would then read and write the same register as the source.
+    pub(super) fn operand_in_rax(&self, op: &Operand) -> bool {
+        match op {
+            Operand::Value(v) => {
+                self.reg_assignments.get(&v.0).is_some_and(|r| r.0 == R_RAX.0)
+                    || self.state.acc_has_verified(v.0, self.state.is_alloca(v.0))
+            }
+            _ => false,
+        }
+    }
+
     /// Physical registers safe to use directly as an addressing base for
     /// vector loads/stores: the register-allocatable GPR set MINUS
     /// rdi/rsi/rdx (PhysReg 14/15/16), which the vector-intrinsic handlers use
@@ -5883,6 +5908,48 @@ impl X86Codegen {
             dest_value_id,
         ) {
             return;
+        }
+        // Redirect the binop destination away from IPA-RA keep-candidate
+        // registers (%rdi/%rsi/%r8-%r11). The register allocator may assign
+        // a binop's result to a call-argument register that the IPA-RA keep
+        // analysis wants to preserve across calls. Writing the result there
+        // clobbers the register — the scanner records the write, so the
+        // caller cannot keep a value in that register across a call to this
+        // function. GCC avoids this by computing into %rax (fixed scratch,
+        // always clobbered by calls) instead. Redirect the dest to %rax and
+        // reassign the value's home so consumers find the result there.
+        //
+        // The redirect is skipped when an operand is already homed in %rax
+        // (the 2-operand form would conflict with the source), when the
+        // dest is a fixed-scratch call-argument register (%rcx/%rdx) that
+        // the keep analysis never preserves, or when rhs is neither an
+        // immediate constant nor a value with a fresh home register — the
+        // register-register form would stage rhs through %rax
+        // (operand_to_rax), clobbering the lhs staged there. It is also
+        // skipped when rhs is homed in the dest register itself: after the
+        // redirect inserts dest -> %rax, rhs would share %rax with the
+        // result and the rhs_conflicts path would stage lhs into %rax,
+        // clobbering rhs (the unredirected form moves rhs to %rax first and
+        // stages lhs into dest, which is correct).
+        if Self::is_keep_candidate_phys(dest_phys)
+            && !self.operand_in_rax(lhs)
+            && !self.operand_in_rax(rhs)
+            && (Self::const_as_imm32(rhs).is_some()
+                || self
+                    .operand_reg(rhs)
+                    .is_none_or(|r| r.0 != dest_phys.0))
+        {
+            self.reg_assignments.insert(dest_value_id, R_RAX);
+            return self.emit_alu_reg_direct(
+                op,
+                lhs,
+                rhs,
+                R_RAX,
+                use_32bit,
+                is_unsigned,
+                dest_value_id,
+                ty,
+            );
         }
         let dest_name = phys_reg_name(dest_phys);
         // Safety: verify the 32-bit name is valid. The "rbpd" bug appears to be
