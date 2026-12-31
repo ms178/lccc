@@ -1129,13 +1129,6 @@ pub struct X86Codegen {
     /// live across some of its calls; 0 when IPA-RA does not apply. The
     /// function-wide union, recorded for the module verifier.
     pub(super) ipa_keep: u16,
-    /// `true` when the current function is summarizable: its emitted text
-    /// will be scanned by the IPA-RA scanner, so writing a binop result
-    /// into a keep-candidate register would be recorded as a clobber and
-    /// prevent callers from keeping that register across calls. The binop
-    /// dest redirect (`emit_alu_reg_direct`) fires only when this is set.
-    /// Set per function at emission start; cleared by `reset_for_function`.
-    pub(super) func_summarizable: bool,
     /// Per IPA-homed value: (family bit, FAT interval). A call at point `c`
     /// publishes, as `# LCCC_IPA_KEEP`, exactly the families of the values
     /// live ACROSS it (`start < c < end`); see [`Self::ipa_keep_at`].
@@ -1840,7 +1833,6 @@ impl X86Codegen {
             func_has_non_tail_calls: false,
             ipa: super::ipa_ra::IpaRaState::default(),
             ipa_keep: 0,
-            func_summarizable: false,
             ipa_keep_spans: Vec::new(),
             ipa_keep_callees: Vec::new(),
             fp_contract: crate::common::fp_contract::FpContract::default(),
@@ -2750,22 +2742,6 @@ impl X86Codegen {
     /// Get the callee-saved register assigned to a destination value, if any.
     pub(super) fn dest_reg(&self, dest: &Value) -> Option<PhysReg> {
         self.reg_assignments.get(&dest.0).copied()
-    }
-
-    /// `true` when `op` is a `Value` already homed in `%rax` (or resident in
-    /// the accumulator cache). Used by the binop dest redirect to skip the
-    /// redirect when an operand already lives in `%rax` — the 2-operand ALU
-    /// form would then read and write the same register as the source.
-    pub(super) fn operand_in_rax(&self, op: &Operand) -> bool {
-        match op {
-            Operand::Value(v) => {
-                self.reg_assignments
-                    .get(&v.0)
-                    .is_some_and(|r| r.0 == R_RAX.0)
-                    || self.state.acc_has_verified(v.0, self.state.is_alloca(v.0))
-            }
-            _ => false,
-        }
     }
 
     /// Physical registers safe to use directly as an addressing base for
@@ -5913,77 +5889,6 @@ impl X86Codegen {
             dest_value_id,
         ) {
             return;
-        }
-        // Redirect the binop destination away from IPA-RA keep-candidate
-        // registers (%rdi/%rsi/%r8-%r11). The register allocator may assign
-        // a binop's result to a call-argument register that the IPA-RA keep
-        // analysis wants to preserve across calls. Writing the result there
-        // clobbers the register — the scanner records the write, so the
-        // caller cannot keep a value in that register across a call to this
-        // function. GCC avoids this by computing into %rax (fixed scratch,
-        // always clobbered by calls) instead. Redirect the dest to %rax and
-        // reassign the value's home so consumers find the result there.
-        //
-        // The redirect only fires in summarizable LEAF functions (no calls):
-        // their emitted text is scanned by the IPA-RA scanner, and writing
-        // a binop result into a keep-candidate register would be recorded
-        // as a clobber that blocks callers from keeping that register.
-        // Functions with calls already have the keep-set mechanism
-        // (`ipa_keep`) handling register preservation, and redirecting in
-        // them would change codegen and break contracts that expect the
-        // allocator's chosen home.
-        //
-        // The redirect is skipped when an operand is already homed in %rax
-        // (the 2-operand form would conflict with the source), when the
-        // dest is a fixed-scratch call-argument register (%rcx/%rdx) that
-        // the keep analysis never preserves, or when rhs is neither an
-        // immediate constant nor a value with a fresh home register — the
-        // register-register form would stage rhs through %rax
-        // (operand_to_rax), clobbering the lhs staged there. It is also
-        // skipped when rhs is homed in the dest register itself: after the
-        // redirect inserts dest -> %rax, rhs would share %rax with the
-        // result and the rhs_conflicts path would stage lhs into %rax,
-        // clobbering rhs (the unredirected form moves rhs to %rax first and
-        // stages lhs into dest, which is correct).
-        if self.func_summarizable
-            && !self.func_has_calls
-            && crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys) != 0
-            && !self.operand_in_rax(lhs)
-            && !self.operand_in_rax(rhs)
-            && (Self::const_as_imm32(rhs).is_some()
-                || self.operand_reg(rhs).is_none_or(|r| r.0 != dest_phys.0))
-        {
-            // Move the value's home from the keep-candidate register to
-            // %rax in BOTH maps: `reg_assignments` (value -> register) and
-            // `home_sharers` (register -> values). The S11 write-state
-            // classifier reads `home_sharers`; without the update it would
-            // still see `dest_value_id` homed in the old keep-candidate
-            // register and classify the redirected write to %rax as a
-            // Clobber, forcing consumers to reload a value that was never
-            // stored to a slot.
-            if let Some(old_reg) = self.reg_assignments.get(&dest_value_id).copied() {
-                if old_reg.0 != R_RAX.0 {
-                    if let Some(sharers) = self.home_sharers.get_mut(&old_reg.0) {
-                        sharers.retain(|&v| v != dest_value_id);
-                    }
-                    self.home_sharers
-                        .entry(R_RAX.0)
-                        .or_default()
-                        .push(dest_value_id);
-                    self.index_home_liveness();
-                }
-            }
-            self.reg_assignments.insert(dest_value_id, R_RAX);
-            return self.emit_alu_reg_direct(
-                op,
-                lhs,
-                rhs,
-                R_RAX,
-                use_32bit,
-                is_unsigned,
-                dest_value_id,
-                ty,
-            );
         }
         let dest_name = phys_reg_name(dest_phys);
         // Safety: verify the 32-bit name is valid. The "rbpd" bug appears to be
@@ -10059,7 +9964,6 @@ impl ArchCodegen for X86Codegen {
         let callees = std::mem::take(&mut self.ipa_keep_callees);
         self.ipa.record(&func.name, self.ipa_keep, callees);
         self.ipa_keep = 0;
-        self.func_summarizable = false;
     }
 
     fn peephole_for_metric(&self, text: String) -> String {

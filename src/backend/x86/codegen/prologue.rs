@@ -1103,20 +1103,6 @@ impl X86Codegen {
             } else {
                 (0, Vec::new())
             };
-        // The current function is summarizable when its emitted text will be
-        // scanned by the IPA-RA scanner: a non-interposable, non-declaration,
-        // non-weak, non-naked, non-gnu-inline definition with no inline asm.
-        // The binop dest redirect fires only in such functions, so writing a
-        // binop result into a keep-candidate register is not recorded as a
-        // clobber that would block callers from keeping that register.
-        let binds_locally = super::ipa_ra::call_binds_locally(
-            func.is_static,
-            func.visibility.as_deref(),
-            self.state.pic_mode,
-            self.state.pie_mode,
-            self.state.shared_lib,
-        );
-        self.func_summarizable = super::ipa_ra::summarizable(func, binds_locally);
         let ipa_keep_regs: Vec<PhysReg> = super::ipa_ra::KEEP_PHYS
             .iter()
             .filter(|(fam, _)| ipa_keep & fam != 0)
