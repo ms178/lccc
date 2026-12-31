@@ -5940,6 +5940,23 @@ impl X86Codegen {
             && (Self::const_as_imm32(rhs).is_some()
                 || self.operand_reg(rhs).is_none_or(|r| r.0 != dest_phys.0))
         {
+            // Move the value's home from the keep-candidate register to
+            // %rax in BOTH maps: `reg_assignments` (value -> register) and
+            // `home_sharers` (register -> values). The S11 write-state
+            // classifier reads `home_sharers`; without the update it would
+            // still see `dest_value_id` homed in the old keep-candidate
+            // register and classify the redirected write to %rax as a
+            // Clobber, forcing consumers to reload a value that was never
+            // stored to a slot.
+            if let Some(old_reg) = self.reg_assignments.get(&dest_value_id).copied() {
+                if old_reg.0 != R_RAX.0 {
+                    if let Some(sharers) = self.home_sharers.get_mut(&old_reg.0) {
+                        sharers.retain(|&v| v != dest_value_id);
+                    }
+                    self.home_sharers.entry(R_RAX.0).or_default().push(dest_value_id);
+                    self.index_home_liveness();
+                }
+            }
             self.reg_assignments.insert(dest_value_id, R_RAX);
             return self.emit_alu_reg_direct(
                 op,
