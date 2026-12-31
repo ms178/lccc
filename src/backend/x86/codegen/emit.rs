@@ -2744,17 +2744,6 @@ impl X86Codegen {
         self.reg_assignments.get(&dest.0).copied()
     }
 
-    /// `true` when `reg` is an IPA-RA keep-candidate register: a SysV
-    /// call-argument register the keep analysis may preserve across calls
-    /// (`%rdi`/`%rsi`/`%r8`-`%r11`, PhysReg 14/15/12/13/11/10). Writing a
-    /// binop result into one of these clobbers it, which the scanner records
-    /// as a write — preventing the caller from keeping a value there across
-    /// a call. The codegen redirect in `emit_alu_reg_direct` avoids this by
-    /// computing into `%rax` instead.
-    pub(super) fn is_keep_candidate_phys(reg: PhysReg) -> bool {
-        matches!(reg.0, 10 | 11 | 12 | 13 | 14 | 15)
-    }
-
     /// `true` when `op` is a `Value` already homed in `%rax` (or resident in
     /// the accumulator cache). Used by the binop dest redirect to skip the
     /// redirect when an operand already lives in `%rax` — the 2-operand ALU
@@ -5927,8 +5916,9 @@ impl X86Codegen {
         // always clobbered by calls) instead. Redirect the dest to %rax and
         // reassign the value's home so consumers find the result there.
         //
-        // The redirect only fires when IPA-RA is active for this function
-        // (`ipa_keep != 0`): when no register is being kept across any call,
+        // The redirect only fires when the destination register's own family
+        // is in the function's keep set (`ipa_keep & dest_family != 0`):
+        // when that specific register is not being kept across any call,
         // redirecting would change codegen without any benefit and break
         // codegen contracts that expect the allocator's chosen home.
         //
@@ -5944,8 +5934,9 @@ impl X86Codegen {
         // result and the rhs_conflicts path would stage lhs into %rax,
         // clobbering rhs (the unredirected form moves rhs to %rax first and
         // stages lhs into dest, which is correct).
-        if self.ipa_keep != 0
-            && Self::is_keep_candidate_phys(dest_phys)
+        if self.ipa_keep
+            & crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys)
+            != 0
             && !self.operand_in_rax(lhs)
             && !self.operand_in_rax(rhs)
             && (Self::const_as_imm32(rhs).is_some()

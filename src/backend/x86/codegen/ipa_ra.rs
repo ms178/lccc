@@ -113,6 +113,17 @@ pub(crate) fn pool_families(pool: &[crate::backend::regalloc::PhysReg]) -> u16 {
         .fold(0, |m, (f, _)| m | f)
 }
 
+/// The family bit of a keep-candidate `PhysReg`, or 0 when `reg` is not a
+/// keep candidate. Used by the binop dest redirect in `emit.rs` to fire only
+/// when the destination register's own family is in the function's keep set
+/// — not merely when *some* keep candidate is active.
+pub(crate) fn keep_family_of_phys(reg: crate::backend::regalloc::PhysReg) -> u16 {
+    KEEP_PHYS
+        .iter()
+        .find(|(_, id)| id == &reg.0)
+        .map_or(0, |(f, _)| *f)
+}
+
 /// Return a stable callee-first order for a direct-call dependency graph.
 /// `deps[caller]` contains function indices that the caller invokes. A
 /// post-order DFS makes every acyclic callee available before its caller's
@@ -1196,13 +1207,16 @@ mod tests {
         for (text, want) in cases {
             assert_eq!(text_clobbers(text, &none), Some(*want), "{text}");
         }
-        // Callee-saved writes are the callee's own obligation.
+        // Callee-saved writes are the callee's own obligation: push/pop
+        // of %rbx write no caller-saved register, and `movq %rdi, %rbx`
+        // writes only its destination (%rbx, callee-saved) — %rdi is a
+        // read, not a write.
         assert_eq!(
             text_clobbers(
                 "    pushq %rbx\n    movq %rdi, %rbx\n    popq %rbx\n",
                 &none
             ),
-            Some(RDI)
+            Some(0)
         );
     }
 
