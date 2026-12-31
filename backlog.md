@@ -31,7 +31,7 @@ tranche; hosted GitHub checks remain required before closing it.
 Plan: [`engineering/toolchain-refresh-plan-2026-12.md`](engineering/toolchain-refresh-plan-2026-12.md);
 review: [`docs/reviews/toolchain-refresh-2026-12.md`](docs/reviews/toolchain-refresh-2026-12.md).
 This batch delivers only the tested subset recorded there: GCC 16.2 oracle
-toolchain-cache pin refresh already committed at `4ce260d93`; driver multilib,
+toolchain-cache pin refresh already committed at `b95eafad7`; driver multilib,
 OS-multilib, search-dir and versioned support-file discovery; PGO/AutoFDO
 missing/format honesty (including explicit `.gcda` and valid-AutoFDO refusal);
 preprocessor `-Wendif-labels`, `-Wunused-macros` and macro-redefinition

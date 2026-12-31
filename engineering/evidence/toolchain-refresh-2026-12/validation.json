@@ -2,9 +2,9 @@
   "schema": 1,
   "date": "2026-12-31",
   "branch": "backlog/toolchain-refresh-25",
-  "base_commit": "e50f44bc5",
-  "prior_commit": "4ce260d93",
-  "lccc_sha256": "9592c11ad9d3d1e07a812d0b5ef7483c9e5b031a1cb5754aa00c40c8b66ae9e5",
+  "base_commit": "bcaefa41c",
+  "prior_commit": "b95eafad7",
+  "lccc_sha256": "9e4fc90eca69f91baf6a13491365edf5f9298e1eec8c2e6463b483f24b6b91a2",
   "gcc_host": "16.2.1",
   "gcc_oracle": "16.2.0",
   "focused_gate": {
@@ -22,7 +22,7 @@
   },
   "related_local_checks": {
     "check_warning_compat_selftest": "PASS",
-    "check_warning_compat": "PASS (33 kinds, 428 cases; 88 precision programs; 3 skips; 7 GCC-only known-gap lines)",
+    "check_warning_compat": "PASS (33 kinds, 428 cases; 89 precision programs; 3 skips; 7 GCC-only known-gap lines)",
     "check_warning_precedence_oracle": "PASS",
     "check_pgo_io": "PASS (75/75)",
     "run_pgo_roundtrip": "PASS",
@@ -35,7 +35,7 @@
     "ci_lane_plan": "PASS",
     "ci_workflow_shell": "PASS",
     "cargo_fmt_check": "PASS",
-    "cargo_test_all_targets": "PASS (11177 passed, 0 failed, 10 ignored)",
+    "cargo_test_all_targets": "PASS (11196 passed, 0 failed, 10 ignored)",
     "emission_is_deterministic_control": "PASS (explicit SSE2 and V3 ISA emission; 2x corpus, no process-global dependency)"
   },
   "deferred": [

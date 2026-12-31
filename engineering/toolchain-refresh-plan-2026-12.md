@@ -1,7 +1,7 @@
 # Toolchain refresh — delivered 2026-12 subset plan
 
 Branch: `backlog/toolchain-refresh-25`, based on `main` at
-`e50f44bc5`. The branch already contains `4ce260d93` (publish
+`bcaefa41c`. The branch already contains `b95eafad7` (publish
 `harness-cache-10` and refresh pinned oracle caches).
 
 This round is a **truthful subset** of the 25-item toolchain-refresh work,
@@ -13,7 +13,7 @@ and [machine-readable evidence](evidence/toolchain-refresh-2026-12/validation.js
 
 | Area | Delivered contract |
 |---|---|
-| Cache refresh | `4ce260d93`: current Clang 23.1.8 / QEMU 11.2.0 / kernel-relocs v7.4 / Arm XML 2026-12 / ICX 2026.3 / Valgrind 3.28.1 pins and `harness-cache-10` metadata; obsolete cache-4 references removed from live scripts. |
+| Cache refresh | `b95eafad7`: current Clang 23.1.8 / QEMU 11.2.0 / kernel-relocs v7.4 / Arm XML 2026-12 / ICX 2026.3 / Valgrind 3.28.1 pins and `harness-cache-10` metadata; obsolete cache-4 references removed from live scripts. |
 | Driver mode queries | `-print-multi-directory` follows the last x86 mode flag (`-m32`/`-m16`/`-m64`); new `-print-multi-os-directory` returns canonical GCC 16.2 `../lib64`/`../lib32`. |
 | Driver search queries | `-print-search-dirs` derives `install`/`programs`/`libraries` from the installed versioned GCC tree with GNU `=`-prefixed lists. `-print-file-name=`/`-print-libgcc-file-name` search versioned installed GCC directories, including the `x86_64-pc-linux-gnu` i686 multilib layout. |
 | PGO honesty | `-fprofile-use` emits GCC-shaped `-Wmissing-profile` with GCC's `.gcda` auxiliary naming rules (compile/link, `-fprofile-dir`, absolute/relative `-o`, `.exe` stripping); native `.profraw` profiles stay silent; an existing GCC `.gcda` is explicitly refused instead of silently used. |

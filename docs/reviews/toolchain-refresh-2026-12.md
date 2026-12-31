@@ -2,8 +2,8 @@
 
 ## Disposition
 
-This branch (`backlog/toolchain-refresh-25`, based on `e50f44bc5` plus
-`4ce260d93`) delivers the tested subset described in the
+This branch (`backlog/toolchain-refresh-25`, based on `bcaefa41c` plus
+`b95eafad7`) delivers the tested subset described in the
 [plan](../../engineering/toolchain-refresh-plan-2026-12.md). It does **not**
 claim completion of every item in the 25-item refresh; the deferred list below
 is part of the disposition. GitHub CI remains the final merge gate.
@@ -58,13 +58,13 @@ oracle archive). `--self-test` passed before both runs.
   preprocess/syntax-only AutoFDO silence, and `LCCC_STRICT_OPTIONS` refusal.
 - Existing warning registry checks remain green (33-kind matrix, 428 cases;
   MB-01 tolerated policy and `-Wsign-compare=1` controls; precision sweep
-  88 programs with 3 compile-divergence skips and 7 GCC-only known-gap lines
+  89 programs with 3 compile-divergence skips and 7 GCC-only known-gap lines
   retained). `check_pgo_io.py` passed 75/75; `run_pgo_roundtrip.sh` and
   `check_driver_option_contract.sh --skip-trapv-matrix` passed;
   `check_asm_constraints.py` passed 21 rows × 2 modes; oracle
   `check_driver_queries.py` passed.
 - Full local `cargo test --profile fastbuild --all-targets --locked -j 16`
-  passed: **11177 passed, 0 failed, 10 ignored**. The suite initially exposed a
+  passed: **11196 passed, 0 failed, 10 ignored**. The suite initially exposed a
   pre-existing nondeterminism in `emission_is_deterministic`: another parallel
   unit test could republish the process-global x86 ISA between the two
   emissions and change `vmulsd` to `movapd`+`mulsd`. The emitter now has a
