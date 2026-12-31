@@ -1129,6 +1129,13 @@ pub struct X86Codegen {
     /// live across some of its calls; 0 when IPA-RA does not apply. The
     /// function-wide union, recorded for the module verifier.
     pub(super) ipa_keep: u16,
+    /// `true` when the current function is summarizable: its emitted text
+    /// will be scanned by the IPA-RA scanner, so writing a binop result
+    /// into a keep-candidate register would be recorded as a clobber and
+    /// prevent callers from keeping that register across calls. The binop
+    /// dest redirect (`emit_alu_reg_direct`) fires only when this is set.
+    /// Set per function at emission start; cleared by `reset_for_function`.
+    pub(super) func_summarizable: bool,
     /// Per IPA-homed value: (family bit, FAT interval). A call at point `c`
     /// publishes, as `# LCCC_IPA_KEEP`, exactly the families of the values
     /// live ACROSS it (`start < c < end`); see [`Self::ipa_keep_at`].
@@ -1833,6 +1840,7 @@ impl X86Codegen {
             func_has_non_tail_calls: false,
             ipa: super::ipa_ra::IpaRaState::default(),
             ipa_keep: 0,
+            func_summarizable: false,
             ipa_keep_spans: Vec::new(),
             ipa_keep_callees: Vec::new(),
             fp_contract: crate::common::fp_contract::FpContract::default(),
@@ -5916,11 +5924,12 @@ impl X86Codegen {
         // always clobbered by calls) instead. Redirect the dest to %rax and
         // reassign the value's home so consumers find the result there.
         //
-        // The redirect only fires when the destination register's own family
-        // is in the function's keep set (`ipa_keep & dest_family != 0`):
-        // when that specific register is not being kept across any call,
-        // redirecting would change codegen without any benefit and break
-        // codegen contracts that expect the allocator's chosen home.
+        // The redirect only fires when the current function is summarizable
+        // (its emitted text will be scanned by the IPA-RA scanner): when
+        // the function's text is not scanned, writing the result into a
+        // keep-candidate register is not recorded as a clobber, so there is
+        // no benefit to redirecting — and redirecting would change codegen
+        // and break contracts that expect the allocator's chosen home.
         //
         // The redirect is skipped when an operand is already homed in %rax
         // (the 2-operand form would conflict with the source), when the
@@ -5934,7 +5943,8 @@ impl X86Codegen {
         // result and the rhs_conflicts path would stage lhs into %rax,
         // clobbering rhs (the unredirected form moves rhs to %rax first and
         // stages lhs into dest, which is correct).
-        if self.ipa_keep & crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys) != 0
+        if self.func_summarizable
+            && crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys) != 0
             && !self.operand_in_rax(lhs)
             && !self.operand_in_rax(rhs)
             && (Self::const_as_imm32(rhs).is_some()
@@ -10046,6 +10056,7 @@ impl ArchCodegen for X86Codegen {
         let callees = std::mem::take(&mut self.ipa_keep_callees);
         self.ipa.record(&func.name, self.ipa_keep, callees);
         self.ipa_keep = 0;
+        self.func_summarizable = false;
     }
 
     fn peephole_for_metric(&self, text: String) -> String {
