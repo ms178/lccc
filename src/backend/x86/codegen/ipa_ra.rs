@@ -28,14 +28,18 @@
 //!    the restricted shape ([`call_staging`]: register-only scalar arguments,
 //!    no stack arguments, not variadic, no sret, no static chain) to a
 //!    summarized callee, the keep set is
-//!    `pool ∩ {%rsi,%rdi,%r8,%r9} \ ⋃(staged argument registers ∪ callee summary)`
+//!    `pool ∩ {%rsi,%rdi,%r8,%r9,%r10,%r11} \ ⋃(staged argument registers ∪ callee summary)`
 //!    ([`IpaRaState::keep_set`]). Those registers survive every call the
 //!    function makes, so the allocator treats them as callee-saved registers
-//!    that cost no save/restore. The candidates are exactly the argument
-//!    registers outside the fixed-scratch set (`%rax/%rcx/%rdx`) and the
-//!    staging-scratch set (`%r10` indirect target and static chain, `%r11`
-//!    stack-argument and realignment scratch): every hand-written call model
-//!    in the late peephole already treats them as READ at every call, which
+//!    that cost no save/restore. The candidates are the caller-saved GP
+//!    registers outside the fixed-scratch set (`%rax/%rcx/%rdx`): `%r10` and
+//!    `%r11` are staging scratch only for calls `call_staging` already
+//!    refuses (indirect targets, stack-argument relay and realignment, the
+//!    nested-function static chain), so a qualifying direct call with
+//!    register-only scalar arguments never writes them. The callee summary
+//!    and the post-peephole `verify` re-derive that from the final text and
+//!    fail closed on any growth; every hand-written call model in the late
+//!    peephole already treats the kept registers as READ at every call, which
 //!    is the conservative reading of "preserved".
 //! 3. **Markers.** Each call of such a function carries
 //!    `# LCCC_IPA_KEEP <mask>`; the peephole oracles model the call as
@@ -75,12 +79,31 @@ const R11: u16 = 1 << 11;
 /// SysV AMD64 caller-saved general-purpose families.
 pub(crate) const SYSV_CALLER_SAVED: u16 = RAX | RCX | RDX | RSI | RDI | R8 | R9 | R10 | R11;
 /// Families a caller may keep live across a call (see the module contract).
-const KEEP_CANDIDATES: u16 = RSI | RDI | R8 | R9;
+///
+/// GCC's `-fipa-ra` keeps every caller-saved GP register the callee does not
+/// write, including `%r10`/`%r11`.  LCCC keeps the same set: the fixed-scratch
+/// `%rax/%rcx/%rdx` are excluded because the call lowering stages through them
+/// for every call, but `%r10`/`%r11` are only staging scratch for calls that
+/// `call_staging` already refuses — indirect targets (`%r10`), stack-argument
+/// relay and dynamic realignment (`%r11`), and the nested-function static
+/// chain (`%r10`, a separate `SetStaticChain` def handled by ordinary
+/// liveness).  A `call_staging`-qualifying call is a direct call with
+/// register-only scalar arguments and no stack arguments, so its lowering
+/// never writes `%r10`/`%r11`; the callee summary and the post-peephole
+/// `verify` re-derive that from the final text and fail closed on any growth.
+const KEEP_CANDIDATES: u16 = RSI | RDI | R8 | R9 | R10 | R11;
 /// SysV GP argument registers in order.
 const ARG_ORDER: [u16; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 /// The keep candidates with their allocator `PhysReg` ids (x86-64 numbering:
-/// 12=r8, 13=r9, 14=rdi, 15=rsi).
-pub(crate) const KEEP_PHYS: [(u16, u8); 4] = [(R8, 12), (R9, 13), (RDI, 14), (RSI, 15)];
+/// 10=r11, 11=r10, 12=r8, 13=r9, 14=rdi, 15=rsi).
+pub(crate) const KEEP_PHYS: [(u16, u8); 6] = [
+    (R11, 10),
+    (R10, 11),
+    (R8, 12),
+    (R9, 13),
+    (RDI, 14),
+    (RSI, 15),
+];
 
 /// Allocator pool (`PhysReg` ids) to family bits, keep candidates only.
 pub(crate) fn pool_families(pool: &[crate::backend::regalloc::PhysReg]) -> u16 {
@@ -1292,19 +1315,26 @@ mod tests {
         assert_eq!(verify(&grown, &st).callees, vec!["helper".to_string()]);
         assert_eq!(verify(&grown, &st).callers, vec!["main".to_string()]);
         // Growth outside the keep candidates (a saved value moved into
-        // %r11 by the late peephole) falsifies no keep set.
+        // %rcx by the late peephole) falsifies no keep set.
         let scratch = good.replace(
             "    movq %rdi, %rax\n",
-            "    movq %rdi, %r11\n    movq %r11, %rax\n",
+            "    movq %rdi, %rcx\n    movq %rcx, %rax\n",
         );
         assert!(verify(&scratch, &st).is_empty());
         // ...but it still composes: a caller keeping %r11 would be caught
         // by the exact caller check (here a record that keeps it).
+        let r11_scratch = good.replace(
+            "    movq %rdi, %rax\n",
+            "    movq %rdi, %r11\n    movq %r11, %rax\n",
+        );
         let mut st11 = IpaRaState::new(true, FxHashSet::default(), FxHashSet::default(), false);
         st11.summaries.insert("helper".into(), RAX | RDI);
         st11.order.push("helper".into());
         st11.record("main", R11, vec!["helper".into()]);
-        assert_eq!(verify(&scratch, &st11).callers, vec!["main".to_string()]);
+        assert_eq!(
+            verify(&r11_scratch, &st11).callers,
+            vec!["main".to_string()]
+        );
         // A call the record does not cover (a late libcall).
         let extra = good.replace(
             "    ret\n.size main",
