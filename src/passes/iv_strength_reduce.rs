@@ -2310,6 +2310,127 @@ fn reverse_scale_source(inst: &Instruction) -> Option<(Value, Value, bool)> {
     }
 }
 
+/// One use of a value, classified by the KIND of instruction that reads it.
+///
+/// The reverse-affine matcher has to know not just HOW MANY times a value is
+/// read but HOW: the narrow `anchor - iv` subtraction may only be read by the
+/// I32->I64 widening casts that feed the address (otherwise its old narrow
+/// value stays live and the recurrence is not a rewrite but an addition), and
+/// the cast may only be read by an eligible scaled address use.
+///
+/// A `Copy` is tracked separately because the front end's CSE leaves COPY
+/// GLUE behind whenever two spellings of the same expression share one
+/// value: `perm[k - i]` used twice yields one `Sub` plus a `Copy` of it.
+/// Those glue copies are frequently DEAD (nothing reads the copy), and a dead
+/// copy does not keep the narrow value live -- counting it as a live use
+/// rejects the transform for the very shape it exists to accelerate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UseSite {
+    /// `dest = (I32)src` (or some other cast): the reader is a cast.
+    Cast {
+        dest: Value,
+        from_ty: IrType,
+        to_ty: IrType,
+    },
+    /// `dest = src`: the reader is a copy.
+    Copy { dest: Value },
+    /// Any other reader (arithmetic, memory access, branch, call, ...).
+    Other,
+}
+
+/// Record every value read by `inst` in `use_sites`, classified by the kind
+/// of instruction that reads it.
+fn classify_uses(inst: &Instruction, use_sites: &mut FxHashMap<u32, Vec<UseSite>>) {
+    match inst {
+        Instruction::Cast {
+            dest,
+            src: Operand::Value(source),
+            from_ty,
+            to_ty,
+        } => {
+            use_sites
+                .entry(source.0)
+                .or_default()
+                .push(UseSite::Cast {
+                    dest: *dest,
+                    from_ty: *from_ty,
+                    to_ty: *to_ty,
+                });
+            return;
+        }
+        Instruction::Copy {
+            dest,
+            src: Operand::Value(source),
+        } => {
+            use_sites
+                .entry(source.0)
+                .or_default()
+                .push(UseSite::Copy { dest: *dest });
+            return;
+        }
+        _ => {}
+    }
+    inst.for_each_used_value(|value| {
+        use_sites.entry(value).or_default().push(UseSite::Other);
+    });
+}
+
+/// Record every value read by a block's terminator in `use_sites`.
+fn classify_terminator_uses(
+    block: &crate::ir::reexports::BasicBlock,
+    use_sites: &mut FxHashMap<u32, Vec<UseSite>>,
+) {
+    block.terminator.for_each_used_value(|value| {
+        use_sites.entry(value).or_default().push(UseSite::Other);
+    });
+}
+
+/// Whether `id` is DEAD in `func`: every read of it is a copy into a value
+/// that is itself dead. A dead value keeps nothing live, so a copy of it
+/// cannot defeat the "the old value must not stay live" obligation.
+///
+/// The walk is bounded (SSA has no cycles, but the bound keeps the function
+/// total) and fails closed: an over-long chain or a cycle counts as LIVE.
+fn value_is_dead(
+    use_sites: &FxHashMap<u32, Vec<UseSite>>,
+    id: u32,
+    depth: usize,
+) -> bool {
+    const MAX_DEAD_COPY_CHAIN: usize = 16;
+    if depth > MAX_DEAD_COPY_CHAIN {
+        return false;
+    }
+    let Some(sites) = use_sites.get(&id) else {
+        return true;
+    };
+    for site in sites {
+        match site {
+            UseSite::Copy { dest } => {
+                if !value_is_dead(use_sites, dest.0, depth + 1) {
+                    return false;
+                }
+            }
+            UseSite::Cast { .. } | UseSite::Other => return false,
+        }
+    }
+    true
+}
+
+/// The number of reads of `id` that actually keep it live. A copy into a
+/// dead value is not one of them.
+fn live_use_count(use_sites: &FxHashMap<u32, Vec<UseSite>>, id: u32) -> usize {
+    let Some(sites) = use_sites.get(&id) else {
+        return 0;
+    };
+    sites
+        .iter()
+        .filter(|site| match site {
+            UseSite::Copy { dest } => !value_is_dead(use_sites, dest.0, 0),
+            UseSite::Cast { .. } | UseSite::Other => true,
+        })
+        .count()
+}
+
 /// Find x86-64 address uses of `anchor - iv` where `iv` is an I32 unit-step
 /// induction variable starting at zero. For defined signed arithmetic,
 /// sign-extending the difference and stepping it down in I64 produces exactly
@@ -2365,7 +2486,7 @@ fn find_reverse_affine_exprs(
     let mut definition_blocks = FxHashMap::default();
     let mut definition_types: FxHashMap<u32, IrType> = FxHashMap::default();
     let mut copy_sources: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut use_counts: FxHashMap<u32, usize> = FxHashMap::default();
+    let mut use_sites: FxHashMap<u32, Vec<UseSite>> = FxHashMap::default();
     for (bi, block) in func.blocks.iter().enumerate() {
         for inst in &block.instructions {
             if let Some(dest) = inst.dest() {
@@ -2381,11 +2502,9 @@ fn find_reverse_affine_exprs(
             {
                 copy_sources.insert(dest.0, source.0);
             }
-            inst.for_each_used_value(|value| *use_counts.entry(value).or_insert(0) += 1);
+            classify_uses(inst, &mut use_sites);
         }
-        block
-            .terminator
-            .for_each_used_value(|value| *use_counts.entry(value).or_insert(0) += 1);
+        classify_terminator_uses(block, &mut use_sites);
     }
 
     // The reverse difference is an index only when it reaches a GEP offset
@@ -2525,7 +2644,7 @@ fn find_reverse_affine_exprs(
                 // I32->I64 casts. Every cast must feed only an eligible scaled
                 // address or a direct GEP offset; otherwise its old value
                 // remains live and the extra recurrence is not justified.
-                if use_counts.get(&sub_dest.0).copied().unwrap_or(0) != casts.len() {
+                if live_use_count(&use_sites, sub_dest.0) != casts.len() {
                     continue;
                 }
                 let mut uses = Vec::new();
@@ -2535,7 +2654,7 @@ fn find_reverse_affine_exprs(
                         complete = false;
                         break;
                     };
-                    if use_counts.get(&cast.0).copied().unwrap_or(0) != cast_uses.len() {
+                    if live_use_count(&use_sites, cast.0) != cast_uses.len() {
                         complete = false;
                         break;
                     }
@@ -5936,6 +6055,22 @@ mod tests {
         func
     }
 
+    /// Give `value` a reader that is not an address use, so the value stays
+    /// LIVE. A copy whose destination nobody reads is DEAD and must not
+    /// block the reverse-affine recurrence (see
+    /// `reverse_affine_accepts_dead_cse_glue_copy`).
+    fn observe_value(func: &mut IrFunction, value: Value) {
+        let dest = Value(func.next_value_id);
+        func.next_value_id += 1;
+        func.blocks[2].instructions.push(Instruction::Cmp {
+            dest,
+            op: IrCmpOp::Slt,
+            lhs: Operand::Value(value),
+            rhs: Operand::Const(IrConst::I32(0)),
+            ty: IrType::I32,
+        });
+    }
+
     fn reverse_affine_exit_fixture(wrap_signed_overflow: bool) -> IrFunction {
         let mut func = reverse_affine_fixture(wrap_signed_overflow);
         // Model `anchor = bound - 1` in the preheader, with the exact SSA value
@@ -6280,6 +6415,10 @@ mod tests {
             },
         );
         func.next_value_id = 12;
+        // The copy must be LIVE: a dead copy does not keep the sign extension
+        // observed, and a dead copy is accepted (see
+        // `reverse_affine_accepts_dead_cse_glue_copy`).
+        observe_value(&mut func, Value(11));
 
         ivsr_function(&mut func);
         assert!(
@@ -6411,6 +6550,10 @@ mod tests {
             },
         );
         func.next_value_id = 12;
+        // The copy must be LIVE: a dead copy does not keep the narrow value
+        // observed, and a dead copy is accepted (see
+        // `reverse_affine_accepts_dead_cse_glue_copy`).
+        observe_value(&mut func, Value(11));
         ivsr_function(&mut func);
         assert_eq!(
             func.blocks[1]
@@ -6426,6 +6569,43 @@ mod tests {
                 .count(),
             0,
             "the recurrence must not replace a subtraction also observed as I32"
+        );
+    }
+
+    #[test]
+    fn reverse_affine_accepts_dead_cse_glue_copy() {
+        // The front end's CSE leaves COPY GLUE behind when two spellings of
+        // one address share a value: `perm[k - i]` used twice yields a single
+        // `Sub` plus a `Copy` of it. That copy is normally DEAD, and a dead
+        // copy does not keep the narrow subtraction live -- so it must not
+        // block the reverse-affine recurrence that the transform exists to
+        // accelerate. (Measured on fannkuch: the `perm[k - i]` swap loop went
+        // from a per-iteration 32-bit subtract plus sign extension to a
+        // descending 64-bit recurrence.)
+        let mut func = reverse_affine_fixture(false);
+        func.blocks[2].instructions.insert(
+            1,
+            Instruction::Copy {
+                dest: Value(11),
+                src: Operand::Value(Value(3)),
+            },
+        );
+        func.next_value_id = 12;
+        assert!(ivsr_function(&mut func) > 0);
+        assert_eq!(
+            func.blocks[1]
+                .instructions
+                .iter()
+                .filter(|inst| matches!(
+                    inst,
+                    Instruction::Phi {
+                        ty: IrType::I64,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "a dead copy of the narrow subtraction must not block the recurrence"
         );
     }
 
