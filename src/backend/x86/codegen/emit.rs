@@ -5924,12 +5924,14 @@ impl X86Codegen {
         // always clobbered by calls) instead. Redirect the dest to %rax and
         // reassign the value's home so consumers find the result there.
         //
-        // The redirect only fires when the current function is summarizable
-        // (its emitted text will be scanned by the IPA-RA scanner): when
-        // the function's text is not scanned, writing the result into a
-        // keep-candidate register is not recorded as a clobber, so there is
-        // no benefit to redirecting — and redirecting would change codegen
-        // and break contracts that expect the allocator's chosen home.
+        // The redirect only fires in summarizable LEAF functions (no calls):
+        // their emitted text is scanned by the IPA-RA scanner, and writing
+        // a binop result into a keep-candidate register would be recorded
+        // as a clobber that blocks callers from keeping that register.
+        // Functions with calls already have the keep-set mechanism
+        // (`ipa_keep`) handling register preservation, and redirecting in
+        // them would change codegen and break contracts that expect the
+        // allocator's chosen home.
         //
         // The redirect is skipped when an operand is already homed in %rax
         // (the 2-operand form would conflict with the source), when the
@@ -5944,6 +5946,7 @@ impl X86Codegen {
         // clobbering rhs (the unredirected form moves rhs to %rax first and
         // stages lhs into dest, which is correct).
         if self.func_summarizable
+            && !self.func_has_calls
             && crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys) != 0
             && !self.operand_in_rax(lhs)
             && !self.operand_in_rax(rhs)
