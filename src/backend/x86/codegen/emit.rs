@@ -5927,6 +5927,11 @@ impl X86Codegen {
         // always clobbered by calls) instead. Redirect the dest to %rax and
         // reassign the value's home so consumers find the result there.
         //
+        // The redirect only fires when IPA-RA is active for this function
+        // (`ipa_keep != 0`): when no register is being kept across any call,
+        // redirecting would change codegen without any benefit and break
+        // codegen contracts that expect the allocator's chosen home.
+        //
         // The redirect is skipped when an operand is already homed in %rax
         // (the 2-operand form would conflict with the source), when the
         // dest is a fixed-scratch call-argument register (%rcx/%rdx) that
@@ -5939,7 +5944,8 @@ impl X86Codegen {
         // result and the rhs_conflicts path would stage lhs into %rax,
         // clobbering rhs (the unredirected form moves rhs to %rax first and
         // stages lhs into dest, which is correct).
-        if Self::is_keep_candidate_phys(dest_phys)
+        if self.ipa_keep != 0
+            && Self::is_keep_candidate_phys(dest_phys)
             && !self.operand_in_rax(lhs)
             && !self.operand_in_rax(rhs)
             && (Self::const_as_imm32(rhs).is_some()
