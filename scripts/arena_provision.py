@@ -92,8 +92,30 @@ DEBS_SHA256 = "24a4be08d5c6a28aed78f424ebdc9596f85cc2e8ebd0ba230f99a2bf9cdfb20d"
 # oracle through one code path, one digest and one identity probe.
 CLANG_VERSION = "23.1.7"
 GDB_VERSION = "18.1"
+# The prebuilt GDB 18.1 payload pinned in this repository's
+# `harness-cache-10` tag (same reviewed MANIFEST.sha256 entry).
+GDB_BLOB = "ccb6a7e5e1da87c41485e8052417ab2d4c55ce4c"
+GDB_SIZE = 4_193_832
+GDB_SHA256 = "9a38ba86018d05019d7bd5926d730f58d2042077e91d9745adbe070f7aec3e6f"
 GCC_REPO = "ms178/lccc"
 GCC_TAG = "harness-cache-1"
+# qemu-user (i386/aarch64/riscv64).  `check_kernel_codegen_contracts.py`
+# RUNS the freestanding cross-target objects under these emulators and
+# treats a missing emulator as a FAILURE, not a skip ("missing target
+# compilers or emulators are failures, not passes").  The Debian mirrors
+# are not reachable from this sandbox, so the emulators travel the same
+# digest-pinned git-blob route as the other toolchains.
+QEMU_VERSION = "11.2.0"
+QEMU_BLOB = "8e5f2af78a1b152807b14dfa95c45b211c8ccaee"
+QEMU_SIZE = 21_312_140
+QEMU_SHA256 = "3b12d9615df02d768c65057c0d4bedc63183634e80faffc6b8af1578d2fb7ece"
+QEMU_EMULATORS = ("qemu-i386", "qemu-aarch64", "qemu-arm", "qemu-riscv64")
+# mold, the fast linker.  The `gnu-retain-sections` gate drives `--gc-sections`
+# through mold to prove the retain/GC contract, and resolves `mold` by NAME.
+MOLD_VERSION = "3.0.0"
+MOLD_BLOB = "3c3fffd80fdddab77820694d8d0faf4d834c241b"
+MOLD_SIZE = 14_067_330
+MOLD_SHA256 = "6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189"
 
 
 def api_json(url: str, timeout: int = 300) -> dict:
@@ -359,16 +381,132 @@ def install_clang(prefix: Path) -> Path:
     return clang
 
 
-def install_gdb(prefix: Path) -> Path:
-    """Provision the pinned GDB oracle (18.1, built with -march=haswell).
+def install_qemu_user(prefix: Path) -> Path:
+    """Install the pinned qemu-user emulators, once per sandbox.
 
-    Opt-in (`--with-gdb`) because it is a from-source build of several
-    minutes, and only the DWARF/debug-info gates need it -- but when those
-    gates run without a gdb on PATH they SKIP their debugger cross-check and
-    still exit 0, so a session that touches debug info must ask for it.
+    The emulators are static binaries, so the prefix copy is enough to run
+    a freestanding i686/arm/riscv object; they are ALSO linked into
+    /usr/local/bin when that is writable, because the CI gate resolves them
+    by name (`shutil.which("qemu-i386")`) rather than through this prefix.
+    """
+    marker = prefix / ".qemu-verified"
+    root = prefix / f"qemu-user-{QEMU_VERSION}"
+    if marker_ok(marker, QEMU_SHA256, (root / "bin/qemu-i386",)):
+        return root
+    downloads = prefix / "dl"
+    downloads.mkdir(parents=True, exist_ok=True)
+    archive = downloads / f"qemu-user-{QEMU_VERSION}-x86_64.tar.xz"
+    blob(GCC_REPO, QEMU_BLOB, QEMU_SIZE, archive)
+    if sha256(archive) != QEMU_SHA256:
+        raise RuntimeError("qemu-user archive SHA-256 mismatch")
+    with tempfile.TemporaryDirectory(prefix="lccc-qemu-", dir=prefix) as td:
+        with tarfile.open(archive, "r:xz") as source:
+            extract_untrusted(source, Path(td))
+        roots = [item for item in Path(td).iterdir() if item.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError("qemu-user archive has an unexpected layout")
+        for name in QEMU_EMULATORS:
+            if not (roots[0] / "bin" / name).is_file():
+                raise RuntimeError(f"qemu-user archive lacks {name}")
+        shutil.copytree(roots[0], root, dirs_exist_ok=True)
+    marker.write_text(QEMU_SHA256 + "\n")
+    print(f"[arena] qemu-user {QEMU_VERSION}")
+    return root
+
+
+def install_mold(prefix: Path) -> Path:
+    """Install the pinned mold linker, once per sandbox.
+
+    The `gnu-retain-sections` gate drives `--gc-sections` through mold to
+    prove the retain/GC contract and resolves `mold` by NAME; without it the
+    gate fails instead of skipping.
+    """
+    marker = prefix / ".mold-verified"
+    root = prefix / f"mold-{MOLD_VERSION}"
+    if marker_ok(marker, MOLD_SHA256, (root / "bin/mold",)):
+        return root
+    downloads = prefix / "dl"
+    downloads.mkdir(parents=True, exist_ok=True)
+    archive = downloads / f"mold-{MOLD_VERSION}-x86_64-linux.tar.gz"
+    blob(GCC_REPO, MOLD_BLOB, MOLD_SIZE, archive)
+    if sha256(archive) != MOLD_SHA256:
+        raise RuntimeError("mold archive SHA-256 mismatch")
+    with tempfile.TemporaryDirectory(prefix="lccc-mold-", dir=prefix) as td:
+        with tarfile.open(archive, "r:gz") as source:
+            extract_untrusted(source, Path(td))
+        roots = [item for item in Path(td).iterdir() if item.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError("mold archive has an unexpected layout")
+        shutil.copytree(roots[0], root, dirs_exist_ok=True)
+    if not (root / "bin/mold").is_file():
+        raise RuntimeError("mold archive lacks bin/mold")
+    marker.write_text(MOLD_SHA256 + "\n")
+    publish_binary(root / "bin/mold")
+    print(f"[arena] mold {MOLD_VERSION}")
+    return root
+
+
+def publish_binary(source: Path) -> None:
+    """Put one tool on the default PATH when that is permitted.
+
+    The CI gates resolve these tools by NAME, and they FAIL (not skip) when
+    they are absent.  A sandbox that cannot write /usr/local/bin keeps the
+    prefix copy and puts it on PATH instead.
+    """
+    target = Path("/usr/local/bin")
+    if not os.access(target, os.W_OK):
+        print(f"[arena] /usr/local/bin is not writable; {source.name} stays in the prefix")
+        return
+    try:
+        shutil.copy2(source, target / source.name)
+    except OSError as error:
+        print(f"[arena] could not publish {source.name}: {error}")
+
+
+def publish_emulators(root: Path) -> None:
+    """Put the emulators on the default PATH when that is permitted.
+
+    The kernel-codegen gate looks them up by name.  A sandbox without
+    write access to /usr/local/bin keeps the prefix copy, and the caller
+    adds it to PATH instead; this must never fail the provisioning.
+    """
+    target = Path("/usr/local/bin")
+    if not os.access(target, os.W_OK):
+        print("[arena] /usr/local/bin is not writable; emulators stay in the prefix")
+        return
+    for name in QEMU_EMULATORS:
+        publish_binary(root / "bin" / name)
+
+
+def install_gdb(prefix: Path) -> Path:
+    """Provision the pinned GDB oracle (18.1).
+
+    Two routes, same version pin:
+
+    * the PREBUILT payload pinned as a git blob in this repository's
+      `harness-cache-10` tag, and
+    * a from-source build with `-march=haswell`
+      (`scripts/ci_install_gdb_oracle.sh`).
+
+    The prebuilt route is preferred because it needs neither the GNU
+    mirrors (unreachable here) nor a build toolchain, and because it
+    restores the exact reviewed bytes.  The from-source route stays as the
+    fallback for a sandbox that cannot reach the blob API.
+
+    Opt-in (`--with-gdb`) either way, and only the DWARF/debug-info gates
+    need it -- but when those gates run without a gdb on PATH they SKIP
+    their debugger cross-check and still exit 0, so a session that touches
+    debug info must ask for it.
     """
     root = prefix / f"gdb-{GDB_VERSION}"
     gdb = root / "bin/gdb"
+    if gdb.is_file() and marker_ok(root / ".verified", GDB_SHA256, (gdb,)):
+        print(f"[arena] gdb: {run([str(gdb), '--version']).splitlines()[0]}")
+        return gdb
+    try:
+        return install_gdb_prebuilt(prefix, root)
+    except Exception as error:  # noqa: BLE001 -- the source build may still work
+        print(f"[arena] prebuilt gdb unavailable ({error}); building from source")
     installer = REPO / "scripts" / "ci_install_gdb_oracle.sh"
     if not installer.is_file():
         raise RuntimeError(f"missing GDB installer: {installer}")
@@ -381,6 +519,51 @@ def install_gdb(prefix: Path) -> Path:
         raise RuntimeError(f"GDB installer succeeded but {gdb} is missing")
     print(f"[arena] gdb: {run([str(gdb), '--version']).splitlines()[0]}")
     return gdb
+
+
+def install_gdb_prebuilt(prefix: Path, root: Path) -> Path:
+    """Restore the pinned prebuilt GDB 18.1 from this repository's blob."""
+    downloads = prefix / "dl"
+    downloads.mkdir(parents=True, exist_ok=True)
+    archive = downloads / f"gdb-{GDB_VERSION}-linux-x64.tar.xz"
+    blob(GCC_REPO, GDB_BLOB, GDB_SIZE, archive)
+    if sha256(archive) != GDB_SHA256:
+        raise RuntimeError("gdb archive SHA-256 mismatch")
+    with tempfile.TemporaryDirectory(prefix="lccc-gdb-", dir=prefix) as td:
+        with tarfile.open(archive, "r:xz") as source:
+            extract_untrusted(source, Path(td))
+        roots = [item for item in Path(td).iterdir() if item.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError("gdb archive has an unexpected layout")
+        shutil.copytree(roots[0], root, dirs_exist_ok=True)
+    gdb = root / "bin/gdb"
+    if not gdb.is_file():
+        raise RuntimeError("gdb archive lacks bin/gdb")
+    (root / ".verified").write_text(GDB_SHA256 + "\n")
+    publish_gdb(root)
+    print(f"[arena] gdb: {run([str(gdb), '--version']).splitlines()[0]}")
+    return gdb
+
+
+def publish_gdb(root: Path) -> None:
+    """Put the debugger on the default PATH when that is permitted.
+
+    The DWARF gates resolve `gdb` by NAME, and they FAIL (not skip) when
+    it is absent.  A sandbox that cannot write /usr/local/bin keeps the
+    prefix copy and puts it on PATH instead.
+    """
+    target = Path("/usr/local/bin")
+    if not os.access(target, os.W_OK):
+        print("[arena] /usr/local/bin is not writable; gdb stays in the prefix")
+        return
+    for name in ("gdb", "gdb-add-index", "gcore", "gstack"):
+        source = root / "bin" / name
+        if not source.is_file():
+            continue
+        try:
+            shutil.copy2(source, target / name)
+        except OSError as error:
+            print(f"[arena] could not publish {name}: {error}")
 
 
 def verify(gcc: Path, rust: Path) -> None:
@@ -409,6 +592,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify-only", action="store_true",
                         help="probe an existing install; never download or write")
     parser.add_argument("--skip-corpus", action="store_true")
+    parser.add_argument("--with-qemu", action="store_true",
+                        help="also install the pinned qemu-user emulators "
+                             "(the kernel-codegen contract gate runs the "
+                             "cross-target objects under them)")
     parser.add_argument("--with-gdb", action="store_true",
                         help="also build the pinned GDB oracle (needed by the "
                              "DWARF line-table gates, several minutes)")
@@ -431,6 +618,9 @@ def main(argv: list[str] | None = None) -> int:
     install_rust(prefix)
     install_multilib(prefix)
     install_clang(prefix)
+    install_mold(prefix)
+    if args.with_qemu:
+        publish_emulators(install_qemu_user(prefix))
     if args.with_gdb:
         install_gdb(prefix)
     verify(gcc, rust)
