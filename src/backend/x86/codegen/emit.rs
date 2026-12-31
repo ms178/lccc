@@ -5953,7 +5953,10 @@ impl X86Codegen {
                     if let Some(sharers) = self.home_sharers.get_mut(&old_reg.0) {
                         sharers.retain(|&v| v != dest_value_id);
                     }
-                    self.home_sharers.entry(R_RAX.0).or_default().push(dest_value_id);
+                    self.home_sharers
+                        .entry(R_RAX.0)
+                        .or_default()
+                        .push(dest_value_id);
                     self.index_home_liveness();
                 }
             }
