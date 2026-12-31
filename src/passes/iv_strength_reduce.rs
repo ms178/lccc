@@ -2348,14 +2348,11 @@ fn classify_uses(inst: &Instruction, use_sites: &mut FxHashMap<u32, Vec<UseSite>
             from_ty,
             to_ty,
         } => {
-            use_sites
-                .entry(source.0)
-                .or_default()
-                .push(UseSite::Cast {
-                    dest: *dest,
-                    from_ty: *from_ty,
-                    to_ty: *to_ty,
-                });
+            use_sites.entry(source.0).or_default().push(UseSite::Cast {
+                dest: *dest,
+                from_ty: *from_ty,
+                to_ty: *to_ty,
+            });
             return;
         }
         Instruction::Copy {
@@ -2391,11 +2388,7 @@ fn classify_terminator_uses(
 ///
 /// The walk is bounded (SSA has no cycles, but the bound keeps the function
 /// total) and fails closed: an over-long chain or a cycle counts as LIVE.
-fn value_is_dead(
-    use_sites: &FxHashMap<u32, Vec<UseSite>>,
-    id: u32,
-    depth: usize,
-) -> bool {
+fn value_is_dead(use_sites: &FxHashMap<u32, Vec<UseSite>>, id: u32, depth: usize) -> bool {
     const MAX_DEAD_COPY_CHAIN: usize = 16;
     if depth > MAX_DEAD_COPY_CHAIN {
         return false;
