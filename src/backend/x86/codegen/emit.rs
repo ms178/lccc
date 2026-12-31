@@ -5934,9 +5934,7 @@ impl X86Codegen {
         // result and the rhs_conflicts path would stage lhs into %rax,
         // clobbering rhs (the unredirected form moves rhs to %rax first and
         // stages lhs into dest, which is correct).
-        if self.ipa_keep
-            & crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys)
-            != 0
+        if self.ipa_keep & crate::backend::x86::codegen::ipa_ra::keep_family_of_phys(dest_phys) != 0
             && !self.operand_in_rax(lhs)
             && !self.operand_in_rax(rhs)
             && (Self::const_as_imm32(rhs).is_some()
