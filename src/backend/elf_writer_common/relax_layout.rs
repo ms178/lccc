@@ -943,11 +943,22 @@ impl Layout {
                     let verdict = self.tight_span(header, latch, changed, &repads);
                     let bucket = verdict.ok().map(|(.., align)| align);
                     tight(m as usize, verdict);
-                    self.markers[m as usize].tight = Some(bucket);
-                    Some((
-                        bucket.map_or(0, |align| align_padding(current, align, None)),
-                        ".lccc_tight_loop",
-                    ))
+                    // The padding the bucket asks for, before the max-skip
+                    // decision: the two differ when the alignment is
+                    // refused, and the refusal must be visible in the
+                    // recorded bucket (an alignment the section does not
+                    // have must not raise the section header alignment).
+                    let (padding, applied) = bucket.map_or((0, false), |align| {
+                        let raw = align_padding(current, align, None);
+                        let capped = align_padding(
+                            current,
+                            align,
+                            Some(crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES),
+                        );
+                        (capped, raw == capped)
+                    });
+                    self.markers[m as usize].tight = Some(bucket.filter(|_| applied));
+                    Some((padding, ".lccc_tight_loop"))
                 }
             };
             if let Some((needed, what)) = decided {

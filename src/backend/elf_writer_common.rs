@@ -6857,6 +6857,30 @@ impl<A: X86Arch> ElfWriterCore<A> {
                     needed_padding = 0;
                 }
             }
+            // The tight-loop tier asks for an UNCONDITIONAL alignment, so
+            // without a bound it may insert up to `align - 1` bytes of NOP
+            // padding — and that padding sits in the FALL-THROUGH path of
+            // the aligned block, so it is EXECUTED, not merely fetched.
+            //
+            // Measured (glibc_strstr, x86-64-v3, 2026-12-30): the inner
+            // Horspool loop header needed 56 bytes of 64-byte alignment, and
+            // the enclosing loop header falls through into it, so the 56
+            // NOP bytes ran once per outer iteration — 5.1 G of the
+            // program's 21.9 G instructions (23%) for nothing.  GCC 16.2
+            // caps every alignment at `ASM_OUTPUT_MAX_SKIP_ALIGN` (15
+            // bytes) for exactly this reason; Clang aligns to 16.
+            //
+            // The same bound applies here, so the tight tier aligns only
+            // when the padding is cheap.  The ordinary scalar cascade
+            // markers that follow this one still apply, so a skipped
+            // tight alignment degrades to GCC's 16/8 cascade instead of to
+            // no alignment at all.
+            if matches!(kind, AlignMarkerKind::TightLoop { .. })
+                && needed_padding as u64 > crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES
+            {
+                needed_padding = 0;
+                tight_resolved_align = None;
+            }
             // Relaxation only ever shrinks code, so the regenerated run can
             // grow past the original apply-time check (a `.p2align 29` in
             // .text whose offset moves down wants up to 512 MiB of NOPs).

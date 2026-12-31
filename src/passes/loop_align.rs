@@ -396,6 +396,23 @@ pub(crate) const TIGHT_LOOP_MAX_BYTES: u64 = 64;
 pub(crate) const TIGHT_LOOP_MIN_LOG2: u32 = 3;
 pub(crate) const TIGHT_LOOP_MAX_LOG2: u32 = 6;
 
+/// The most alignment padding the tight-loop tier may insert, in bytes.
+///
+/// GCC 16.2 caps EVERY alignment directive it emits at
+/// `ASM_OUTPUT_MAX_SKIP_ALIGN` (15 bytes, `config/i386/i386.h`): a
+/// directive whose padding would exceed the cap is dropped rather than
+/// materialized.  The cap exists because the padding of an aligned block
+/// sits in the fall-through path of its predecessor, so it is EXECUTED on
+/// every predecessor execution — not merely fetched.
+///
+/// lccc's tight tier asked for an UNCONDITIONAL 8/16/32/64-byte alignment
+/// with no cap, which turned a 56-byte gap into 56 executable NOP bytes on
+/// the hot path of `glibc_strstr`'s Horspool search (5.1 G of the
+/// program's 21.9 G instructions, 2026-12-30).  Capping the tier at
+/// GCC's 15 bytes keeps the alignment where it is cheap and reproduces
+/// GCC's "no alignment rather than an expensive one" rule.
+pub(crate) const TIGHT_LOOP_MAX_SKIP_BYTES: u64 = 15;
+
 /// Size bucket for a tight-loop body whose exact encoded span is
 /// `span_bytes`: `ceil(log2(span))` clamped to 8..=64, or `None` when the
 /// body does not fit one instruction-cache line (or is empty). This is
