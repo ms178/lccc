@@ -27,6 +27,24 @@ using them. This is a selection and validation queue, not a claim that 30 items
 are complete. The independent TOOLCHAIN-01 correction is in its first validated
 tranche; hosted GitHub checks remain required before closing it.
 
+**Toolchain refresh batch (2026-12-31, branch `backlog/toolchain-refresh-25`).**
+Plan: [`engineering/toolchain-refresh-plan-2026-12.md`](engineering/toolchain-refresh-plan-2026-12.md);
+review: [`docs/reviews/toolchain-refresh-2026-12.md`](docs/reviews/toolchain-refresh-2026-12.md).
+This batch delivers only the tested subset recorded there: GCC 16.2 oracle
+toolchain-cache pin refresh already committed at `4ce260d93`; driver multilib,
+OS-multilib, search-dir and versioned support-file discovery; PGO/AutoFDO
+missing/format honesty (including explicit `.gcda` and valid-AutoFDO refusal);
+preprocessor `-Wendif-labels`, `-Wunused-macros` and macro-redefinition
+diagnostics; and the measured inline-asm constraint grammar fixes. The
+following remain **not implemented** and are not claimed as fixed: semantic
+warning emitters (`-Wredundant-decls`, `-Wmissing-variable-declarations`,
+`-Wdeclaration-after-statement`, `-Woverride-init`, `-Wmissing-braces`,
+`-Wtype-limits`, `-Wdouble-promotion`, `-Wimplicit-fallthrough` emission and
+long-long pedantic diagnostics), C90/pedantic diagnostic parity, attribute
+argument validation, valid AutoFDO or GCC `.gcda` profile import, the PGO
+architecture redesign, and the immutable `harness-cache-11` pin refresh to
+Rust 1.101.0 + mold 3.1.0.
+
 **This file holds open work only, written so an implementation agent can start
 without asking questions.** An item with no reproducer or no stated acceptance
 test does not belong here. Re-run an item's reproducer before starting it; if it
@@ -516,6 +534,19 @@ and `-Wformat-security`, and supports suppression, demotion and
 `-Werror=format-security`. Clang 23.1.3 warns for the same source with different
 text; Clang 23.1.4 and ICX 2026.2 were unavailable, so no exact-version claim is
 made.
+
+**Toolchain-refresh delivery (2026-12-31).** `-Wendif-labels`,
+`-Wunused-macros` and macro-redefinition diagnostics (with system-header
+suppression and token/whitespace equivalence) are implemented, registered and
+gated by `tests/regression/check_toolchain_refresh_25.py`. The previously
+unimplemented semantic warning kinds (`-Wredundant-decls`,
+`-Wmissing-variable-declarations`, `-Wdeclaration-after-statement`,
+`-Woverride-init`, `-Wmissing-braces`, `-Wtype-limits`, `-Wdouble-promotion`,
+`-Wimplicit-fallthrough` emission and `-Wlong-long`) are **not** in the registry
+and remain open; malformed `-Wimplicit-fallthrough=` arguments are validated at
+the driver boundary while valid spellings remain explicitly tolerated. The 766
+tolerated-option policy (MB-01) is unchanged; `-Wsign-compare=1` stays tolerated
+with its existing MB-01 diagnostic.
 
 **Why.** The current gate is still a narrow compatibility sample, not a
 complete warning inventory or corpus-wide precision proof. Remaining work is
@@ -2298,6 +2329,17 @@ program, on x86-64 and i686.
 
 #### GP-14 · P2 · T — PGO interop and honesty
 
+**Current state (2026-12-31).** The honesty half is delivered and gated by
+`tests/regression/check_toolchain_refresh_25.py`: `-fprofile-use` emits
+GCC-shaped `-Wmissing-profile` diagnostics using GCC's `.gcda` auxiliary-name
+rules (compile/link, `-fprofile-dir`, absolute/relative `-o`, `.exe` stripping),
+an existing GCC `.gcda` is explicitly refused rather than treated as loaded, a
+native `.profraw` profile still suppresses the warning, and `-fauto-profile`
+distinguishes missing/magic/version failures and explicitly refuses a valid
+AutoFDO v3 header. **Still open:** importing GCC `.gcda` or valid AutoFDO
+summaries, the profile-format versioning/documentation audit, and the broader
+PGO architecture redesign.
+
 **Why.** lccc's PGO works but uses an incompatible `.profraw` scheme, accepts
 `-fauto-profile`/`-fprofile-use` silently when no profile exists, and does not
 document the format. Build systems that ship GCC `.gcda` files get no optimisation
@@ -2342,6 +2384,15 @@ asm; refusal path must be gate-tested too.
 **Effort** L · **ROI** 3.0.
 
 #### GP-17 · P0 · W — inline-asm constraint grammar
+
+**Current state (2026-12-31).** Measured subset delivered and gated against the
+GCC 16.2 oracle by `tests/regression/check_toolchain_refresh_25.py`:
+constraint-direction and alternative-count diagnostics ordered like GCC,
+`#`-comment syntax and malformed named-reference errors, named ties,
+`Z`/`V` classes with GCC's measured immediate and memory diagnostics, and
+`J`'s actual 0..63 range; diagnostic anchoring follows GCC's `asm` keyword.
+**Still open:** the complete target letter table, `%`-modifier arity table and
+`-Wasm-operand-widths`, plus the full runtime accepted-shape matrix.
 
 **Why.** lccc validates nothing: `"j"(i)`, `"V"(i)`, `"=f"(d)` as an *input* are all
 accepted; GCC rejects all three. 15 of 65 probe cases diverge, every one in the
@@ -2432,6 +2483,15 @@ inventory covers the gates' fixtures exactly.
 **Effort** L · **ROI** 3.8.
 
 #### GP-21 · P3 · F — driver query parity
+
+**Current state (2026-12-31).** `-print-multi-directory` now follows the last
+x86 mode flag (`-m16`/`-m64`/last `-m32`), `-print-multi-os-directory` answers
+the canonical GCC 16.2 `../lib64`/`../lib32` pair, `-print-search-dirs` reports
+real installed GCC paths with GNU `=`-prefixed lists, and
+`-print-file-name=`/`-print-libgcc-file-name` search versioned installed GCC
+directories including the host's `x86_64-pc-linux-gnu` multilib layout.
+**Still open:** the complete installation/prefix/sysroot query matrix and any
+queries outside the focused gate.
 
 **Why.** Configured-target identity, active multilib and version-query shapes
 have focused gates; whole driver-query honesty still needs a systematic audit of

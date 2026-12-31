@@ -348,6 +348,9 @@ impl Preprocessor {
                         if i < len && bytes[i] == b')' {
                             i += 1;
                             let is_def = self.macros.is_defined(name);
+                            if is_def {
+                                self.macros.mark_used(name);
+                            }
                             result.push_str(if is_def { "1" } else { "0" });
                         } else {
                             self.errors.push(super::pipeline::PreprocessorDiagnostic {
@@ -361,6 +364,9 @@ impl Preprocessor {
                         }
                     } else {
                         let is_def = self.macros.is_defined(name);
+                        if is_def {
+                            self.macros.mark_used(name);
+                        }
                         result.push_str(if is_def { "1" } else { "0" });
                     }
                 } else if ident == "__has_builtin" {

@@ -984,6 +984,9 @@ jobs:
         --lccc target/fastbuild/lccc --gcc gcc-16
         run_gate asm_constraints python3 tests/regression/check_asm_constraints.py \
         --lccc target/fastbuild/lccc --gcc gcc-16
+        run_gate toolchain_refresh_25_selftest python3 tests/regression/check_toolchain_refresh_25.py --self-test
+        run_gate toolchain_refresh_25 python3 tests/regression/check_toolchain_refresh_25.py \
+        --lccc target/fastbuild/lccc --gcc gcc-16
         run_gate driver_queries python3 tests/regression/check_driver_queries.py \
         --lccc target/fastbuild/lccc --gcc gcc-16
         run_gate option_effect_ledger python3 tests/regression/check_option_effect_ledger.py \

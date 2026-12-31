@@ -1336,6 +1336,11 @@ gate "has-builtin-features" fast \
 gate "asm-constraints" fast \
     python3 tests/regression/check_asm_constraints.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
+gate "toolchain-refresh-25-selftest" fast \
+    python3 tests/regression/check_toolchain_refresh_25.py --self-test
+gate "toolchain-refresh-25" fast \
+    python3 tests/regression/check_toolchain_refresh_25.py \
+        --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"
 gate "driver-queries" fast \
     python3 tests/regression/check_driver_queries.py \
         --lccc "$LCCC" --gcc "${GCC16:-gcc-16}"

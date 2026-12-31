@@ -160,6 +160,16 @@ pub fn load_profile(path: &str) -> std::io::Result<ProfileData> {
             ));
         }
     } else {
+        // A missing explicit profile path is the same "nothing to use" case as
+        // an empty directory: report NotFound so the driver emits only the
+        // GCC-compatible -Wmissing-profile diagnostic, not native "skipped"
+        // and "empty profile" warnings for a file that never existed.
+        if !p.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "profile file not found",
+            ));
+        }
         files.push(p.into());
     }
     let mut warned = 0;

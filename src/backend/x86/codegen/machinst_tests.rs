@@ -1180,18 +1180,30 @@ fn no_emitted_line_contains_an_unresolved_virtual_register() {
 fn emission_is_deterministic() {
     // The same instruction must always produce byte-identical text; anything
     // else makes build reproducibility and asm-diff testing impossible.
-    for inst in instruction_corpus() {
-        let a = {
-            let mut o = AsmOutput::new();
-            emit_machinst(&inst, &mut o);
-            o.buf
-        };
-        let b = {
-            let mut o = AsmOutput::new();
-            emit_machinst(&inst, &mut o);
-            o.buf
-        };
-        assert_eq!(a, b, "non-deterministic emission for {:?}", inst);
+    // Supply both the tuning row and ISA explicitly: another unit test may
+    // republish the process-global emitter permissions between the two calls.
+    let tune = crate::backend::x86::cpu_model::X86Tune::GENERIC;
+    for isa in [
+        crate::backend::x86::isa::X86Isa::SSE2,
+        crate::backend::x86::isa::X86Isa::V3,
+    ] {
+        for inst in instruction_corpus() {
+            let a = {
+                let mut o = AsmOutput::new();
+                emit_machinst_with_tune_and_isa(&inst, &mut o, &tune, false, isa);
+                o.buf
+            };
+            let b = {
+                let mut o = AsmOutput::new();
+                emit_machinst_with_tune_and_isa(&inst, &mut o, &tune, false, isa);
+                o.buf
+            };
+            assert_eq!(
+                a, b,
+                "non-deterministic emission for {:?} under {:?}",
+                inst, isa
+            );
+        }
     }
 }
 

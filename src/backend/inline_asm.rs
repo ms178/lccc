@@ -469,7 +469,9 @@ pub fn constraint_has_immediate_alt(constraint: &str) -> bool {
     if stripped.starts_with('[') && stripped.ends_with(']') {
         return false;
     }
-    stripped.chars().any(|c| matches!(c, 'I' | 'i' | 'n' | 'K'))
+    stripped
+        .chars()
+        .any(|c| matches!(c, 'I' | 'i' | 'n' | 'K' | 'Z'))
 }
 
 /// Check whether a constant value fits the immediate constraint range for a given
@@ -485,8 +487,9 @@ pub fn constraint_has_immediate_alt(constraint: &str) -> bool {
 ///   'K' - 0..0xFF (same as N for our purposes)
 ///   'M' - 0..3 (for lea scale)
 ///   'L' - 0xFF, 0xFFFF (mask constants)
-///   'J' - 0..0xFFFFFFFF (unsigned 32-bit)
+///   'J' - 0..63 (x86-64 64-bit sign-extended immediate)
 ///   'O' - 0..127 (unsigned 7-bit)
+///   'Z' - 0..0x7FFFFFFF (non-negative signed 32-bit)
 ///
 /// If the constraint contains 'i' or 'n', any constant fits. Otherwise, the value
 /// must fit the range of at least one uppercase immediate letter present.
@@ -503,7 +506,8 @@ pub fn constant_fits_immediate_constraint(constraint: &str, value: i64) -> bool 
             'N' | 'K' => (0..=255).contains(&value),
             'e' | 'E' => (-(1i64 << 31)..=((1i64 << 31) - 1)).contains(&value),
             'M' => (0..=3).contains(&value),
-            'J' => (0..=0xFFFF_FFFF).contains(&value),
+            'J' => (0..=63).contains(&value),
+            'Z' => (0..=0x7FFF_FFFF).contains(&value),
             'L' => value == 0xFF || value == 0xFFFF,
             'O' => (0..=127).contains(&value),
             'G' | 'H' => false, // floating-point immediate constraints, not integer

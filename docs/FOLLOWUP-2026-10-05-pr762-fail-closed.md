@@ -434,7 +434,7 @@ audit.  Live results on GAS 2.47 (both targets) and llvm-mc 23.1.2:
   `ARM_XML_DL_DIR` pre-place channel, only the 2026-09 member
   extracted, manifest re-checked after every install; a doctored
   tarball is rejected before extraction).
-- `scripts/aarch64_doccheck_2026_09.py` validates **all 423**
+- `scripts/aarch64_doccheck_2026_12.py` (this script was `scripts/aarch64_doccheck_2026_09.py`) validates **all 423**
   dispatcher-golden words against the XML's constant-bit diagrams
   (regdiagram boxes + `<bitdiffs>` constraints, `x` don't-cares,
   parenthesized constants, `!=` predicates, LE-byte golden words):

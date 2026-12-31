@@ -391,6 +391,25 @@ pub fn emit_machinst_with_tune(
     tune: &crate::backend::x86::cpu_model::X86Tune,
     div64_bypass_killed: bool,
 ) {
+    emit_machinst_with_tune_and_isa(
+        inst,
+        out,
+        tune,
+        div64_bypass_killed,
+        crate::backend::x86::isa::current(),
+    );
+}
+
+/// The fully explicit form of [`emit_machinst`]: tuning row, kill switch and
+/// ISA permission are all supplied by the caller, so emission does not read
+/// process-global state and cannot race a parallel test that republishes it.
+pub fn emit_machinst_with_tune_and_isa(
+    inst: &MachInst,
+    out: &mut AsmOutput,
+    tune: &crate::backend::x86::cpu_model::X86Tune,
+    div64_bypass_killed: bool,
+    isa: crate::backend::x86::isa::X86Isa,
+) {
     let bypass_div64 =
         crate::backend::x86::cpu_model::bypass_div64_enabled_for(tune, div64_bypass_killed);
     match inst {
@@ -564,7 +583,7 @@ pub fn emit_machinst_with_tune(
                     // Legacy SSE (`-mno-avx`): `movaps`/`movapd` has the same
                     // full-register, rename-eliminated semantics; only the
                     // VEX prefix differs.
-                    let avx = super::super::isa::current().avx;
+                    let avx = isa.avx;
                     let packed = match (size, avx) {
                         (OpSize::S32, true) => "vmovaps",
                         (OpSize::S32, false) => "movaps",
@@ -605,7 +624,7 @@ pub fn emit_machinst_with_tune(
             dst,
             size,
         } => {
-            let avx = super::super::isa::current().avx;
+            let avx = isa.avx;
             let base = match (op, avx) {
                 (FAluOp::Add, true) => "vadd",
                 (FAluOp::Sub, true) => "vsub",
@@ -1097,11 +1116,7 @@ pub fn emit_machinst_with_tune(
             let src_str = fmt_operand(src, OpSize::S64, out);
             let dst_str = fmt_operand(dst, OpSize::S64, out);
             let scratch = freg_name(XMM0_SCRATCH);
-            let mv = if crate::backend::x86::isa::current().simd {
-                "movdqu"
-            } else {
-                "movups"
-            };
+            let mv = if isa.simd { "movdqu" } else { "movups" };
             out.emit_fmt(format_args!("    {} {}, %{}", mv, src_str, scratch));
             out.emit_fmt(format_args!("    {} %{}, {}", mv, scratch, dst_str));
         }

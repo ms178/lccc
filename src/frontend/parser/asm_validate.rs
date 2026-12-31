@@ -22,9 +22,12 @@
 //! * a letter is refused only when this compiler cannot honour it (the set is
 //!   the union of what the x86 classifier arms accept plus the x87/SSE
 //!   specials), never merely because it looks unusual;
-//! * an immediate constraint is checked only for the ranges that were
-//!   measured (`I J K M N O`), and only when the operand expression folds to a
-//!   constant or is provably not one. `e E L Z G H n` are left alone.
+//! * an immediate constraint is checked for the ranges that were measured
+//!   (`I J K M N O`, plus `Z` = non-negative signed 32-bit), and only when the operand
+//!   expression folds to a constant or is provably not one. The unbounded
+//!   `e E L G H i n s` classes are left to instantiation unless the operand
+//!   is provably dynamic; `V` is GCC's non-offsettable memory class, which
+//!   these back ends cannot synthesize, so a lone `V` is unsatisfiable.
 //!
 //! ## Symbolic immediates are not "non-constant"
 //!
@@ -206,7 +209,7 @@ impl Diagnostic {
 /// Constraint characters the x86 back ends actually classify: register, memory
 /// and symbolic classes on the left, immediate-only classes on the right.
 /// Anything else used to fall through `match { _ => {} }` into `GpReg`.
-const X86_CLASSES: &str = "abcdfgklmopqrvxyUADQRSVYX";
+const X86_CLASSES: &str = "abcdfgklmopqrvxyUADQRSYX";
 // `s` is GCC's "symbolic/string-literal immediate" class: it is an immediate
 // class for choosing an alternative, but unlike `i`/`n` it refuses a folded
 // integer (`"s"(5)` is `impossible constraint`, measured gcc 16.2).  It is
@@ -260,6 +263,9 @@ fn immediate_range(letter: char) -> Option<(i64, i64)> {
         'M' => Some((0, 3)),
         'N' => Some((0, 255)),
         'O' => Some((0, 127)),
+        // gcc 16.2 probes: Z(0) and Z(0x7fffffff) accepted; Z(0x80000000),
+        // Z(0xffffffffu), Z(-1) and Z(2^32) are all impossible.
+        'Z' => Some((0, 0x7fff_ffff)),
         _ => None,
     }
 }
@@ -496,7 +502,97 @@ fn is_flag_output_constraint(operand: &Operand<'_>) -> bool {
     c.starts_with("@cc")
 }
 
-/// Validate one constraint string.
+/// Check the parts of an operand constraint GCC diagnoses while parsing the
+/// operand itself, before it compares alternative counts across operands:
+/// the direction modifiers, the `{reg}`/`[name]` special forms and a
+/// malformed `#` comment tail.  Returns `true` when the form was consumed
+/// here and must not also be read as a letter list.
+fn check_constraint_syntax(
+    operand: &Operand<'_>,
+    index: usize,
+    is_output: bool,
+    target: AsmTarget,
+    problems: &mut Vec<Diagnostic>,
+) -> bool {
+    let constraint = operand.constraint;
+    // `=`, `+` and `&` say how the operand is written to or clobbered; on
+    // an input they contradict the operand's role and GCC rejects the
+    // statement wherever the modifier appears (measured: `&r` is `input
+    // operand constraint contains '&'`; `r,=r` is the same '=' error).
+    if !is_output {
+        // Report the leftmost offending modifier in the constraint, exactly
+        // as GCC scans it (measured: `+=r` reports '+', `=+r` reports '=').
+        if let Some((_, m)) = constraint
+            .char_indices()
+            .filter(|(_, c)| matches!(c, '=' | '+' | '&'))
+            .min_by_key(|(i, _)| *i)
+        {
+            problems.push(Diagnostic::error(
+                format!("input operand constraint contains '{m}'"),
+                Some(index),
+            ));
+            return true;
+        }
+    }
+    let body = constraint.trim_start_matches(|c| MODIFIERS.contains(c));
+    // Everything after `#` is a constraint comment for choosing an
+    // alternative, but gcc still rejects stray punctuation there while
+    // parsing (`"i#@@@"`, `"t#@@@"`, `"{ax}#@@@"`, `"[sum]#@@@"` are errors;
+    // digits are matched-constraint numbers and `@cc` flag outputs keep their
+    // own diagnostics).  This check also applies to bracket forms: a valid
+    // named reference does not make its comment tail opaque.
+    if target == AsmTarget::X86
+        && !body.starts_with("@cc")
+        && !body.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && let Some((_, comment)) = body.split_once('#')
+        && let Some(ch) = comment.chars().find(|c| !constraint_comment_char(*c))
+    {
+        problems.push(Diagnostic::error(
+            format!("invalid punctuation '{ch}' in constraint"),
+            Some(index),
+        ));
+        return true;
+    }
+    // A named matching input is validated by `validate` (undefined names) and
+    // by the shared bracket grammar here; its letters are an operand name, not
+    // a target constraint class.
+    if body.starts_with('[') {
+        if is_output {
+            problems.push(Diagnostic::error(
+                "output operand constraint lacks '='",
+                Some(index),
+            ));
+        } else if let Err(err) = named_matching_names(constraint) {
+            match err {
+                NamedMatchingError::MissingClose => {
+                    // GCC reports the missing close and then retries the
+                    // constraint as an ordinary letter list, which also
+                    // rejects the opening '[' as punctuation.
+                    problems.push(Diagnostic::error(
+                        "missing close brace for named operand".to_string(),
+                        Some(index),
+                    ));
+                    problems.push(Diagnostic::error(
+                        "invalid punctuation '[' in constraint".to_string(),
+                        Some(index),
+                    ));
+                }
+                NamedMatchingError::InvalidPunctuation(ch) => {
+                    problems.push(Diagnostic::error(
+                        format!("invalid punctuation '{ch}' in constraint"),
+                        Some(index),
+                    ));
+                }
+            }
+        }
+        return true;
+    }
+    // Explicit register (`{rax}`) constraints have their own grammar and are
+    // not letter lists.
+    body.starts_with('{')
+}
+
+/// Validate one constraint's target classes and immediate ranges.
 fn check_constraint(
     operand: &Operand<'_>,
     index: usize,
@@ -506,44 +602,6 @@ fn check_constraint(
 ) {
     let constraint = operand.constraint;
     let body = constraint.trim_start_matches(|c| MODIFIERS.contains(c));
-    for m in constraint[..constraint.len() - body.len()].chars() {
-        // `=`, `+` and `&` say how the operand is written to or clobbered; on
-        // an input they contradict the operand's role and GCC rejects the
-        // statement (measured: `&r` is `input operand constraint contains '&'`).
-        if (m == '=' || m == '+' || m == '&') && !is_output {
-            problems.push(Diagnostic::error(
-                format!("input operand constraint contains '{m}'"),
-                Some(index),
-            ));
-            return;
-        }
-    }
-    // Explicit register (`{rax}`) constraints have their own grammar and are
-    // not letter lists.  A named matching input is validated by `validate`
-    // (undefined names) and by the shared bracket grammar here; its letters
-    // are an operand name, not a target constraint class.
-    if body.starts_with('{') {
-        return;
-    }
-    if body.starts_with('[') {
-        if is_output {
-            problems.push(Diagnostic::error(
-                "output operand constraint lacks '='",
-                Some(index),
-            ));
-        } else if let Err(err) = named_matching_names(constraint) {
-            let message = match err {
-                NamedMatchingError::MissingClose => {
-                    "missing close brace for named operand".to_string()
-                }
-                NamedMatchingError::InvalidPunctuation(ch) => {
-                    format!("invalid punctuation '{ch}' in constraint")
-                }
-            };
-            problems.push(Diagnostic::error(message, Some(index)));
-        }
-        return;
-    }
     // Condition-code operands (`=@cc<suffix>`). Measured against gcc 16.2 on
     // x86-64: every suffix in the shared `asm_constraints::CONDITION_CODES`
     // table is accepted, and everything else -- a missing suffix, `pe`/`po`, or
@@ -608,18 +666,6 @@ fn check_constraint(
     // `impossible constraint in 'asm'` -- four gcc.c-torture/compile cases
     // (20000922-1.c, asmgoto-2.c, pr27528.c, pr35318.c) failed on this alone.
     let alts = constraint_alternatives(body);
-    // Everything after `#` is a constraint comment for choosing an
-    // alternative, but gcc still rejects stray punctuation there
-    // (`"i#@@@"` is an error; `"i#zzz"` / `"i#*X"` are not).
-    if let Some((_, comment)) = body.split_once('#') {
-        if let Some(ch) = comment.chars().find(|c| !constraint_comment_char(*c)) {
-            problems.push(Diagnostic::error(
-                format!("invalid punctuation '{ch}' in constraint"),
-                Some(index),
-            ));
-            return;
-        }
-    }
     // Measured gcc 16.2 semantics of an IMPOSSIBLE alternative (red-team
     // differential over 23 shapes): an unmodelled letter (`z`), a bare class
     // prefix (`Y`, `C`) and an empty alternative are all UNSATISFIABLE, not a
@@ -663,7 +709,16 @@ fn check_constraint(
                 }
                 continue;
             }
-            if X86_CLASSES.contains(letter) {
+            if letter == 'V' {
+                // `V` is GCC's non-offsettable memory constraint.  On x86-64
+                // GCC 16.2 rejects every ordinary lvalue/immediate shape with
+                // this constraint, and the back ends here have no way to
+                // synthesize a non-offsettable address; an alternative that
+                // also names another class (`"V,m"`, `"V,r"`) still works
+                // through that class, so treat a lone V as unsatisfiable
+                // without emitting the "probably" warning.
+                saw_unmodelled = true;
+            } else if X86_CLASSES.contains(letter) {
                 has_class = true;
             } else if X86_IMMEDIATES.contains(letter) {
                 immediate_only.get_or_insert(letter);
@@ -681,6 +736,19 @@ fn check_constraint(
             any_satisfiable = true;
             break;
         }
+        // A declared output operand (one carrying `=`/`+`) cannot be
+        // satisfied by an immediate-only class (`"=Z"`, `"=s"`, ...): GCC
+        // reports only `impossible constraint in 'asm'` with no "probably
+        // does not match" warning.  The unit-level validator also accepts
+        // bare constraints in its output slice when testing immediate rules;
+        // those have no write modifier and keep the input diagnostic shape.
+        let declared_output = is_output && (constraint.contains('=') || constraint.contains('+'));
+        if declared_output {
+            if immediate_only.is_some() {
+                saw_unmodelled = true;
+            }
+            continue;
+        }
         let Some(letter) = immediate_only else {
             // An empty alternative is unsatisfiable on its own, but harmless
             // when another alternative works (`"r,"` compiles in gcc). The
@@ -695,6 +763,18 @@ fn check_constraint(
             any_satisfiable = true;
             break;
         }
+    }
+    if !any_satisfiable
+        && !is_output
+        && matches!(operand.constant, Constness::Value(_))
+        && body.contains('V')
+        && alts.iter().all(|alt| alt.contains('V'))
+    {
+        problems.push(Diagnostic::error(
+            format!("memory input {index} is not directly addressable"),
+            Some(index),
+        ));
+        return;
     }
     if !any_satisfiable {
         // gcc emits the "probably does not match constraints" warning for a
@@ -743,7 +823,7 @@ fn immediate_satisfiable(letter: char, constant: Constness) -> bool {
             Constness::Unknown => true,
             Constness::NonConstant | Constness::Symbolic => false,
         },
-        // `i`, `e`, `E`, `Z`, `G`, `H`, `L`: unbounded immediates that gcc
+        // `i`, `e`, `E`, `G`, `H`, `L`: unbounded immediates that gcc
         // checks at instantiation. Only a provably dynamic operand is
         // impossible at parse time.
         _ => !matches!(constant, Constness::NonConstant),
@@ -984,22 +1064,13 @@ pub fn validate(
     target: AsmTarget,
 ) -> Vec<Diagnostic> {
     let mut problems = Vec::new();
-    // GCC requires every operand of ONE `asm` to declare the same number of
-    // comma-separated alternatives; a single operand may have any number.
-    // Measured gcc 16.2 error text: `operand constraints for 'asm' differ in
-    // number of alternatives`. Without this, an output `"=r,r"` next to a
-    // plain `"r"` input was accepted here and then emitted with the wrong
-    // alternative selected by the back end.
-    let alt_counts: Vec<usize> = outputs
-        .iter()
-        .chain(inputs.iter())
-        .map(|op| constraint_alternatives(op.constraint).len())
-        .collect();
-    if alt_counts.len() > 1 && alt_counts.iter().any(|&n| n != alt_counts[0]) {
-        problems.push(Diagnostic::error(
-            "operand constraints for 'asm' differ in number of alternatives",
-            None,
-        ));
+    let mut consumed = vec![false; outputs.len() + inputs.len()];
+    for (i, op) in outputs.iter().enumerate() {
+        consumed[i] = check_constraint_syntax(op, i, true, target, &mut problems);
+    }
+    for (i, op) in inputs.iter().enumerate() {
+        consumed[outputs.len() + i] =
+            check_constraint_syntax(op, outputs.len() + i, false, target, &mut problems);
     }
     // A digit constraint ties an INPUT to an output operand by number. GCC
     // rejects a reference to an output that does not exist with
@@ -1073,11 +1144,31 @@ pub fn validate(
             }
         }
     }
+    // GCC compares alternative counts after the operand-parse diagnostics
+    // above (direction modifiers, named ties, `%`) and stops before checking
+    // satisfiable classes when counts disagree.
+    let alt_counts: Vec<usize> = outputs
+        .iter()
+        .chain(inputs.iter())
+        .map(|op| constraint_alternatives(op.constraint).len())
+        .collect();
+    if alt_counts.len() > 1 && alt_counts.iter().any(|&n| n != alt_counts[0]) {
+        problems.push(Diagnostic::error(
+            "operand constraints for 'asm' differ in number of alternatives",
+            None,
+        ));
+        return problems;
+    }
     for (i, op) in outputs.iter().enumerate() {
-        check_constraint(op, i, true, target, &mut problems);
+        if !consumed[i] {
+            check_constraint(op, i, true, target, &mut problems);
+        }
     }
     for (i, op) in inputs.iter().enumerate() {
-        check_constraint(op, outputs.len() + i, false, target, &mut problems);
+        let index = outputs.len() + i;
+        if !consumed[index] {
+            check_constraint(op, index, false, target, &mut problems);
+        }
     }
     // The `%`-code set is measured on x86 only: other back ends map operands
     // through their own substitution pass, so a valid aarch64/RISC-V template
@@ -1440,8 +1531,8 @@ mod tests {
 
     #[test]
     fn unmeasured_immediates_are_left_alone() {
-        // `e`, `Z` and `n` accept 300; `E`, `L`, `G`, `H` are not probed here.
-        for c in ["e", "Z", "n", "i"] {
+        // `e`, `n` and `i` accept 300; `E`, `L`, `G`, `H` are not probed here.
+        for c in ["e", "n", "i"] {
             assert!(
                 validate(
                     "",
@@ -2305,6 +2396,160 @@ mod tests {
             ["matching constraint references invalid operand number"]
         );
     }
+    #[test]
+    fn z_is_the_measured_non_negative_i32_immediate() {
+        // Measured gcc 16.2 on x86-64: `"Z"` accepts 0 through 0x7fffffff
+        // and refuses negative, >= 2^31 and >= 2^32 constants with the
+        // "probably" warning followed by "impossible constraint".  (An earlier
+        // assumption of unsigned 32-bit was disproved by Z(0xffffffffu).)
+        for value in [0i64, 256, 0x7fff_ffff] {
+            let p = validate(
+                "",
+                &[op("=r", Constness::Unknown)],
+                &[op("Z", ok(value))],
+                0,
+                AsmTarget::X86,
+            );
+            assert!(p.is_empty(), "Z({value}): {p:?}");
+        }
+        for value in [-1i64, -2, 0x8000_0000, 0xffff_ffff, 0x1_0000_0000] {
+            let p = validate(
+                "",
+                &[op("=r", Constness::Unknown)],
+                &[op("Z", ok(value))],
+                0,
+                AsmTarget::X86,
+            );
+            assert_eq!(
+                messages(&p),
+                [
+                    "'asm' operand 1 probably does not match constraints",
+                    "impossible constraint in 'asm'"
+                ],
+                "Z({value})"
+            );
+        }
+        // A non-constant/symbolic operand is refused; an alternative register
+        // class (`"Z,r"`) still satisfies the statement.
+        for constant in [Constness::NonConstant, Constness::Symbolic] {
+            assert_eq!(
+                messages(&validate(
+                    "",
+                    &[op("=r", Constness::Unknown)],
+                    &[op("Z", constant)],
+                    0,
+                    AsmTarget::X86,
+                )),
+                [
+                    "'asm' operand 1 probably does not match constraints",
+                    "impossible constraint in 'asm'"
+                ],
+                "{constant:?}"
+            );
+        }
+        assert!(
+            validate(
+                "",
+                &[],
+                &[op("Z,r", Constness::NonConstant)],
+                0,
+                AsmTarget::X86,
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn v_is_unsatisfiable_alone_but_honours_alternatives() {
+        // Measured gcc 16.2: `V` is the non-offsettable memory class. A lone
+        // `V` is impossible for every ordinary operand shape and gets no
+        // "probably" warning; a constraint that also names another class
+        // (`"V,r"`, `"V,m"`) is still accepted through that alternative.
+        for for_output in [true, false] {
+            for constant in [
+                Constness::Unknown,
+                Constness::Value(1),
+                Constness::NonConstant,
+            ] {
+                let p = if for_output {
+                    validate("", &[op("=V", constant)], &[], 0, AsmTarget::X86)
+                } else if matches!(constant, Constness::Value(1)) {
+                    // A plain constant input under `V` is the measured
+                    // "not directly addressable" shape.
+                    let p = validate(
+                        "",
+                        &[op("=r", Constness::Unknown)],
+                        &[op("V", constant)],
+                        0,
+                        AsmTarget::X86,
+                    );
+                    assert_eq!(messages(&p), ["memory input 1 is not directly addressable"]);
+                    continue;
+                } else {
+                    validate(
+                        "",
+                        &[op("=r", Constness::Unknown)],
+                        &[op("V", constant)],
+                        0,
+                        AsmTarget::X86,
+                    )
+                };
+                assert_eq!(
+                    messages(&p),
+                    ["impossible constraint in 'asm'"],
+                    "output={for_output} constant={constant:?}"
+                );
+            }
+        }
+        for c in ["V,r", "V,m", "VZ"] {
+            let p = validate("", &[], &[op(c, Constness::Unknown)], 0, AsmTarget::X86);
+            assert!(p.is_empty(), "{c}: {p:?}");
+        }
+        // An output can still be immediate-only or impossible under a lone V.
+        assert_eq!(
+            messages(&validate(
+                "",
+                &[op("=Z", Constness::Unknown)],
+                &[],
+                0,
+                AsmTarget::X86,
+            )),
+            ["impossible constraint in 'asm'"]
+        );
+        assert!(validate("", &[op("=Zm", Constness::Unknown)], &[], 0, AsmTarget::X86,).is_empty());
+    }
+
+    #[test]
+    fn input_direction_error_precedes_alternative_count_mismatch() {
+        // gcc 16.2 emits the parse-time constraint error first, then the
+        // cross-operand alternative mismatch; the impossible-class pass is
+        // skipped once the counts disagree.
+        let p = validate(
+            "",
+            &[op("=r", Constness::Unknown)],
+            &[op("r,=r", Constness::Unknown)],
+            0,
+            AsmTarget::X86,
+        );
+        assert_eq!(
+            messages(&p),
+            [
+                "input operand constraint contains '='",
+                "operand constraints for 'asm' differ in number of alternatives"
+            ]
+        );
+        let p = validate(
+            "",
+            &[op("=Z", Constness::Unknown)],
+            &[op("r,r", Constness::Unknown)],
+            0,
+            AsmTarget::X86,
+        );
+        assert_eq!(
+            messages(&p),
+            ["operand constraints for 'asm' differ in number of alternatives"]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2348,7 +2593,15 @@ mod named_matching_tests {
     fn malformed_named_ties_are_diagnosed_not_classified_as_letters() {
         let outputs = [named("=r", "sum")];
         let p = validate("", &outputs, &[input("[sum")], 0, AsmTarget::X86);
-        assert_eq!(messages(&p), ["missing close brace for named operand"]);
+        // GCC 16.2 reports both the missing close and, after retrying the
+        // malformed constraint as a letter list, the opening bracket.
+        assert_eq!(
+            messages(&p),
+            [
+                "missing close brace for named operand",
+                "invalid punctuation '[' in constraint"
+            ]
+        );
         let p = validate("", &outputs, &[input("[sum]@")], 0, AsmTarget::X86);
         assert_eq!(messages(&p), ["invalid punctuation '@' in constraint"]);
         let p = validate("", &outputs, &[input("[]")], 0, AsmTarget::X86);

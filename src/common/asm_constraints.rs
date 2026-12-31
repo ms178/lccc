@@ -86,7 +86,7 @@ pub fn constraint_is_immediate_only(constraint: &str) -> bool {
     let has_imm = stripped.chars().any(|c| {
         matches!(
             c,
-            'i' | 'I' | 'n' | 'N' | 'e' | 'E' | 'K' | 'M' | 'G' | 'H' | 'J' | 'L' | 'O' | 's'
+            'i' | 'I' | 'n' | 'N' | 'e' | 'E' | 'K' | 'M' | 'G' | 'H' | 'J' | 'L' | 'O' | 's' | 'Z'
         )
     });
     if !has_imm {
