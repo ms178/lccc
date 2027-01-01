@@ -32,10 +32,11 @@
 //!    ([`IpaRaState::keep_set`]). Those registers survive every call the
 //!    function makes, so the allocator treats them as callee-saved registers
 //!    that cost no save/restore. The candidates are the caller-saved GP
-//!    registers outside the fixed-scratch set (`%rax/%rcx/%rdx`): `%r10` and
-//!    `%r11` are staging scratch only for calls `call_staging` already
-//!    refuses (indirect targets, stack-argument relay and realignment, the
-//!    nested-function static chain), so a qualifying direct call with
+//!    registers outside the fixed-scratch set (`%rax/%rcx/%rdx`), minus the
+//!    registers the emitters write RAW outside the allocator's model where
+//!    the prologue's reservations exclude them from the caller-saved pool
+//!    (`SetStaticChain`/`RestoreApplyResult` for `%r10`, `emit_save_acc_impl`
+//!    for `%r11`): for the remaining functions a qualifying direct call with
 //!    register-only scalar arguments never writes them. The callee summary
 //!    and the post-peephole `verify` re-derive that from the final text and
 //!    fail closed on any growth; every hand-written call model in the late
@@ -83,14 +84,15 @@ pub(crate) const SYSV_CALLER_SAVED: u16 = RAX | RCX | RDX | RSI | RDI | R8 | R9 
 /// GCC's `-fipa-ra` keeps every caller-saved GP register the callee does not
 /// write, including `%r10`/`%r11`.  LCCC keeps the same set: the fixed-scratch
 /// `%rax/%rcx/%rdx` are excluded because the call lowering stages through them
-/// for every call, but `%r10`/`%r11` are only staging scratch for calls that
-/// `call_staging` already refuses — indirect targets (`%r10`), stack-argument
-/// relay and dynamic realignment (`%r11`), and the nested-function static
-/// chain (`%r10`, a separate `SetStaticChain` def handled by ordinary
-/// liveness).  A `call_staging`-qualifying call is a direct call with
-/// register-only scalar arguments and no stack arguments, so its lowering
-/// never writes `%r10`/`%r11`; the callee summary and the post-peephole
-/// `verify` re-derive that from the final text and fail closed on any growth.
+/// for every call, and `%r10`/`%r11` are excluded from the caller-saved pool
+/// (hence from the keep set) wherever the emitters write them RAW outside the
+/// allocator's model — `SetStaticChain`/`RestoreApplyResult` (`%r10`) and
+/// `emit_save_acc_impl` (`%r11`); the prologue's reservations list the exact
+/// conditions.  For the remaining functions a `call_staging`-qualifying call
+/// is a direct call with register-only scalar arguments and no stack
+/// arguments, so its lowering never writes `%r10`/`%r11`; the callee summary
+/// and the post-peephole `verify` re-derive that from the final text and fail
+/// closed on any growth.
 const KEEP_CANDIDATES: u16 = RSI | RDI | R8 | R9 | R10 | R11;
 /// SysV GP argument registers in order.
 const ARG_ORDER: [u16; 6] = [RDI, RSI, RDX, RCX, R8, R9];
@@ -377,19 +379,16 @@ impl IpaRaState {
             else {
                 return (0, Vec::new());
             };
-            // Subtract only the callee's TEXT clobbers. The staging mask
-            // (`_staging`, the caller's own argument-register writes) is NOT
-            // subtracted: the post-emission window write-state dataflow
-            // (`call_preserved_homes` / S11) classifies each call site's
-            // actual staging precisely — a staging mov that writes a
-            // different value marks the home stale and forces the consumer
-            // to reload, while a no-op staging (the argument already in its
-            // ABI register, the common `hot_web_loop` case) preserves the
-            // home. Subtracting staging here would drop a keep candidate at
-            // EVERY call site of the function whenever ANY call site stages
-            // that register, even where the staging is a no-op — GCC's
-            // `-fipa-ra` keeps the register in exactly that case.
-            keep &= !clobbers;
+            // Subtract the staged argument registers AND the callee's text
+            // clobbers. A register the call's own argument staging writes
+            // cannot hold a kept value across the call; the post-emission
+            // window write-state dataflow (`call_preserved_homes` / S11)
+            // classifies each call site's staging, but that per-site
+            // classification is not a substitute for the global exclusion:
+            // the staging is modeled from the call's declared shape, and any
+            // call site that stages the register disqualifies it for the
+            // whole function.
+            keep &= !(staging | clobbers);
             if !callees.contains(name) {
                 callees.push(name.clone());
             }
