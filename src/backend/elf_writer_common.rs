@@ -5831,9 +5831,25 @@ impl<A: X86Arch> ElfWriterCore<A> {
                 if debug_tight {
                     let header = &headers[m];
                     match verdict {
-                        Ok((size, log2, align)) => lccc::cli::stderr_line(format_args!(
-                            "[TIGHT] sec{sec_idx} header={header} span={size} log2={log2} align={align}"
-                        )),
+                        Ok((size, log2, align)) => {
+                            // The 15-byte max-skip cap applies here too:
+                            // the tight tier asks for an unconditional
+                            // alignment and the padding is executed on the
+                            // fall-through path.  When the padding exceeds
+                            // the cap, report the refusal so the dump
+                            // matches the main-loop decision.
+                            let off = markers[m].off;
+                            let needed = off.div_ceil(align) * align - off;
+                            if needed > crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES {
+                                lccc::cli::stderr_line(format_args!(
+                                    "[TIGHT] sec{sec_idx} header={header} reject=max_skip"
+                                ));
+                            } else {
+                                lccc::cli::stderr_line(format_args!(
+                                    "[TIGHT] sec{sec_idx} header={header} span={size} log2={log2} align={align}"
+                                ));
+                            }
+                        }
                         Err(why) => lccc::cli::stderr_line(format_args!(
                             "[TIGHT] sec{sec_idx} header={header} reject={why}"
                         )),
@@ -6832,13 +6848,53 @@ impl<A: X86Arch> ElfWriterCore<A> {
                                 None
                             }
                         };
+                    // The tight-loop tier asks for an UNCONDITIONAL alignment,
+                    // so without a bound it may insert up to `align - 1` bytes
+                    // of NOP padding — and that padding sits in the
+                    // FALL-THROUGH path of the aligned block, so it is
+                    // EXECUTED, not merely fetched.
+                    //
+                    // Measured (glibc_strstr, x86-64-v3, 2026-12-30): the
+                    // inner Horspool loop header needed 56 bytes of 64-byte
+                    // alignment, and the enclosing loop header falls through
+                    // into it, so the 56 NOP bytes ran once per outer
+                    // iteration — 5.1 G of the program's 21.9 G instructions
+                    // (23%) for nothing.  GCC 16.2 caps every alignment at
+                    // `ASM_OUTPUT_MAX_SKIP_ALIGN` (15 bytes) for exactly this
+                    // reason; Clang aligns to 16.
+                    //
+                    // The same bound applies here, so the tight tier aligns
+                    // only when the padding is cheap.  The ordinary scalar
+                    // cascade markers that follow this one still apply, so a
+                    // skipped tight alignment degrades to GCC's 16/8 cascade
+                    // instead of to no alignment at all.
+                    //
+                    // The cap is checked HERE, before the `[TIGHT]` dump, so
+                    // the dump reports the FINAL decision (reject=max_skip
+                    // when the padding is too large, align=N when it is not)
+                    // — the test and the section-header reconciliation both
+                    // read this value.
+                    let capped_bucket = bucket.and_then(|align| {
+                        let needed = (current_offset as u64).div_ceil(align) * align
+                            - current_offset as u64;
+                        if needed > crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES {
+                            if std::env::var("CCC_DEBUG_TIGHT").is_ok() {
+                                lccc::cli::stderr_line(format_args!(
+                                    "[TIGHT] sec{sec_idx} header={header} reject=max_skip"
+                                ));
+                            }
+                            None
+                        } else {
+                            Some(align)
+                        }
+                    });
                     // Record this sweep's bucket (None on reject); the
                     // section header alignment is reconciled after the
                     // fixed point so a later reject revokes the raise.
-                    tight_resolved_align = bucket;
+                    tight_resolved_align = capped_bucket;
                     // None: keep/restore zero padding; the ordinary scalar
                     // cascade markers following this one still apply.
-                    bucket.map_or(current_offset as u64, |align| {
+                    capped_bucket.map_or(current_offset as u64, |align| {
                         (current_offset as u64).div_ceil(align) * align
                     })
                 }
@@ -6862,25 +6918,6 @@ impl<A: X86Arch> ElfWriterCore<A> {
             // padding — and that padding sits in the FALL-THROUGH path of
             // the aligned block, so it is EXECUTED, not merely fetched.
             //
-            // Measured (glibc_strstr, x86-64-v3, 2026-12-30): the inner
-            // Horspool loop header needed 56 bytes of 64-byte alignment, and
-            // the enclosing loop header falls through into it, so the 56
-            // NOP bytes ran once per outer iteration — 5.1 G of the
-            // program's 21.9 G instructions (23%) for nothing.  GCC 16.2
-            // caps every alignment at `ASM_OUTPUT_MAX_SKIP_ALIGN` (15
-            // bytes) for exactly this reason; Clang aligns to 16.
-            //
-            // The same bound applies here, so the tight tier aligns only
-            // when the padding is cheap.  The ordinary scalar cascade
-            // markers that follow this one still apply, so a skipped
-            // tight alignment degrades to GCC's 16/8 cascade instead of to
-            // no alignment at all.
-            if matches!(kind, AlignMarkerKind::TightLoop { .. })
-                && needed_padding as u64 > crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES
-            {
-                needed_padding = 0;
-                tight_resolved_align = None;
-            }
             // Relaxation only ever shrinks code, so the regenerated run can
             // grow past the original apply-time check (a `.p2align 29` in
             // .text whose offset moves down wants up to 512 MiB of NOPs).
@@ -6997,11 +7034,9 @@ impl<A: X86Arch> ElfWriterCore<A> {
             return Err(if size == 0 { "empty" } else { "span>64" });
         };
         let align = 1u64 << log2;
-        if std::env::var("CCC_DEBUG_TIGHT").is_ok() {
-            lccc::cli::stderr_line(format_args!(
-                "[TIGHT] sec{sec_idx} header={header} span={size} log2={log2} align={align}"
-            ));
-        }
+        // The `[TIGHT]` dump is emitted by the callers, which apply the
+        // max-skip cap before reporting — this function only computes the
+        // raw bucket.
         Ok(align)
     }
 

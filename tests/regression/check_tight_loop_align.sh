@@ -102,13 +102,19 @@ EOF
 # ── 1. good: layer 1 accept + layer 2 bucket + achieved alignment ──
 dump=$({ CCC_DUMP_ALIGN=1 CCC_DEBUG_TIGHT=1 "$CCC" -O2 -c "$td/good.c" -o "$td/good.o"; } 2>&1)
 grep -q "func=good .*tight=yes" <<<"$dump" || bad "good: structural audit did not accept the loop"
+# The assembler either resolves a tight bucket (align=N) or refuses it
+# with the max-skip cap (reject=max_skip): the tight tier asks for an
+# unconditional alignment, and GCC 16.2 caps every alignment at
+# ASM_OUTPUT_MAX_SKIP_ALIGN (15 bytes) because the padding is executed
+# on the fall-through path, not merely fetched.
 align=$(echo "$dump" | sed -n 's/.*\[TIGHT\].*header=\.LBB\([0-9]*\) span=\([0-9]*\) log2=\([0-9]*\) align=\([0-9]*\).*/\4/p' | sed -n '1,1p')
-[ -n "$align" ] || bad "good: assembler did not resolve a tight bucket"
-note "good: tight bucket align=$align"
-# The first instruction after each executable padding run (a tight header
-# or any aligned label) must sit on an address that is a multiple of the
-# tight bucket the writer reported.
-objdump -d -M att "$td/good.o" | python3 -c '
+capped=$(echo "$dump" | grep -c 'reject=max_skip' || true)
+if [ -n "$align" ]; then
+    note "good: tight bucket align=$align"
+    # The first instruction after each executable padding run (a tight
+    # header or any aligned label) must sit on an address that is a
+    # multiple of the tight bucket the writer reported.
+    objdump -d -M att "$td/good.o" | python3 -c '
 import sys, re
 want = int(sys.argv[1])
 in_good = False
@@ -137,6 +143,11 @@ for line in sys.stdin:
     prev_was_nop = is_nop
 sys.exit(1 if bad else 0)
 ' "$align" || bad "good: tight header not aligned to $align bytes"
+elif [ "$capped" -gt 0 ]; then
+    note "good: tight bucket refused by the 15-byte max-skip cap (cascade applies)"
+else
+    bad "good: assembler did not resolve a tight bucket nor refuse it"
+fi
 gcc -O2 "$td/good.c" -o "$td/good-gcc"
 "$CCC" -O2 "$td/good.c" -o "$td/good-lccc"
 [ "$("$td/good-gcc")" = "$("$td/good-lccc")" ] || bad "good: runtime output differs from GCC"
@@ -208,7 +219,11 @@ printf '.text\n.globl fg\nfg:\n.lccc_tight_loop .Lx\n.Lx:\nret\n' >"$td/ok.s"
 if [ -x "$CCC32" ] && i386_headers_ok "$CCC32"; then
     dump=$({ CCC_DUMP_ALIGN=1 CCC_DEBUG_TIGHT=1 "$CCC32" -O2 -c "$td/good.c" -o "$td/good32.o"; } 2>&1)
     echo "$dump" | grep -c "func=good .*tight=yes" >/dev/null || bad "i686: structural audit did not accept"
-    echo "$dump" | grep -c "\[TIGHT\].*align=" >/dev/null || bad "i686: assembler did not resolve a bucket"
+    # The assembler either resolves a bucket (align=N) or refuses it
+    # with the max-skip cap (reject=max_skip).
+    if ! echo "$dump" | grep -qE '\[TIGHT\].*(align=|reject=max_skip)'; then
+        bad "i686: assembler did not resolve a bucket nor refuse it"
+    fi
     note "i686: $(echo "$dump" | grep -o '\[TIGHT\].*' | sed -n '1,1p')"
 fi
 
