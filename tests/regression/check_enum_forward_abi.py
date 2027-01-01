@@ -67,7 +67,7 @@ def run(lccc, *, gcc=None, clang=None, require_cross=False, require_icx=False):
         icx = shlex.split(icx)
         macros = subprocess.check_output([*icx, '-dM', '-E', '-x', 'c', '/dev/null'], text=True, timeout=30)
         version = re.search(r'^#define __INTEL_LLVM_COMPILER ([0-9]+)$', macros, re.M)
-        if not version or int(version[1]) // 100 != 202602:
+        if not version or int(version[1]) // 100 != 202603:
             raise AssertionError('expected ICX 2026.3.x version macro')
         oracles.append(icx)
     elif require_icx:

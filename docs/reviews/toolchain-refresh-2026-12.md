@@ -85,10 +85,11 @@ revalidated locally:
   addition to `is_system_header_path`; the duplicate bundled
   `__CCC_M128I_FROM_BUILTIN` definition in `include/emmintrin.h` is guarded so
   `-Werror` builds including intrinsic headers stay clean.
-- **Stale active version pins.** Escaped `23\.1\.7` and `2026\.2` checks still
-  remained in harnesses and gates after the cache refresh. Every active pin was
-  updated to the reviewed Clang 23.1.8 and ICX 2026.3 versions; obsolete-version
-  rejection lists were preserved.
+- **Stale active version pins.** Escaped `23\.1\.7` and `2026\.2` checks and the
+  numeric `__INTEL_LLVM_COMPILER` gate (`202602`) still remained in harnesses
+  and gates after the cache refresh. Every active pin was updated to the
+  reviewed Clang 23.1.8 and ICX 2026.3 versions; obsolete-version rejection
+  lists were preserved.
 - **Rootfs write-policy false positive.** The new gate self-test used a local
   variable named `install` followed by a string ending in `/`, which the static
   policy scanner mistook for an `install ... /` live-root write. The variable

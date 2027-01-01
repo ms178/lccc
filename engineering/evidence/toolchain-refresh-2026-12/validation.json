@@ -27,6 +27,7 @@
     "check_pgo_io": "PASS (75/75)",
     "run_pgo_roundtrip": "PASS",
     "check_asm_constraints": "PASS (21 rows x 2 modes)",
+    "check_enum_forward_abi_version_gate": "PASS (20260301 accepted, 20260201 rejected; wrapper compile path forwarded to GCC oracle locally because ICX is unavailable)",
     "check_driver_queries_oracle": "PASS",
     "check_driver_option_contract_skip_trapv": "PASS",
     "lccc_options_inventory_check": "PASS (64/64 rows)",
