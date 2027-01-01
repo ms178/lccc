@@ -6875,8 +6875,8 @@ impl<A: X86Arch> ElfWriterCore<A> {
                     // — the test and the section-header reconciliation both
                     // read this value.
                     let capped_bucket = bucket.and_then(|align| {
-                        let needed = (current_offset as u64).div_ceil(align) * align
-                            - current_offset as u64;
+                        let needed =
+                            (current_offset as u64).div_ceil(align) * align - current_offset as u64;
                         if needed > crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES {
                             if std::env::var("CCC_DEBUG_TIGHT").is_ok() {
                                 lccc::cli::stderr_line(format_args!(
