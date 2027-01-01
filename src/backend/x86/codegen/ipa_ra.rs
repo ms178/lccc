@@ -432,23 +432,28 @@ impl IpaRaState {
             {
                 return (0, Vec::new());
             }
-            let (Some(_staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
+            let (Some(staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
             else {
                 return (0, Vec::new());
             };
-            // Subtract only the callee's TEXT clobbers. The staging mask
-            // (`_staging`, the caller's own argument-register writes) is NOT
-            // subtracted: the post-emission window write-state dataflow
-            // (`call_preserved_homes` / S11) classifies each call site's
-            // actual staging precisely — a staging mov that writes a
-            // different value marks the home stale and forces the consumer
-            // to reload, while a no-op staging (the argument already in its
-            // ABI register, the common `hot_web_loop` case) preserves the
-            // home. Subtracting staging here would drop a keep candidate at
-            // EVERY call site of the function whenever ANY call site stages
-            // that register, even where the staging is a no-op — GCC's
-            // `-fipa-ra` keeps the register in exactly that case.
-            keep &= !clobbers;
+            // Subtract the staging mask AND the callee's TEXT clobbers.
+            //
+            // The staging subtraction is load-bearing: IPA-kept values are
+            // NOT spilled, so when the call's argument staging writes a
+            // register that holds an IPA-kept value, there is no stack slot
+            // to reload from — the value is silently destroyed. Subtracting
+            // staging from the keep set prevents the IPA analysis from
+            // assigning a value to a register the call will stage over, so
+            // the allocator never homes an IPA-kept value there.
+            //
+            // The staging mask is signature-derived (`call_staging`): it is
+            // the set of argument registers the call's lowering stages.
+            // This is conservative — the backend may elide a staging move
+            // when the argument is already in its ABI register — but the
+            // keep set must be conservative: a missed staging write destroys
+            // the kept value, while an over-conservative exclusion only
+            // costs a keep candidate.
+            keep &= !(staging | clobbers);
             if !callees.contains(name) {
                 callees.push(name.clone());
             }
