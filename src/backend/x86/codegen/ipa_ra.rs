@@ -375,7 +375,7 @@ impl IpaRaState {
             {
                 return (0, Vec::new());
             }
-            let (Some(_staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
+            let (Some(staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
             else {
                 return (0, Vec::new());
             };
