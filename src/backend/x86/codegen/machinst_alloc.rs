@@ -942,6 +942,21 @@ fn for_each_implicit_write(inst: &MachInst, mut record: impl FnMut(u8, WindowWri
         }
         MachInst::Call { .. } | MachInst::CallTyped { .. } => {
             let preserved = call_preserved_homes(inst);
+            // Argument staging: each `CallArgMove` places the argument
+            // value into its ABI register. Self-moves (source already in
+            // the target register) are elided by the lowering and never
+            // appear in `args`, so every entry here is a REAL write that
+            // clobbers whatever the register held — including an IPA-kept
+            // value. Record the destination as ScratchOrClobber so the
+            // per-site write-state dataflow marks the home stale at this
+            // call site, letting the keep set stay GCC-faithful (a
+            // register the call stages is still a keep candidate; the
+            // allocator simply reloads it after the call).
+            if let MachInst::CallTyped { args, .. } = inst {
+                for arg in args {
+                    record(arg.dst_reg.0, WindowWriteKind::ScratchOrClobber);
+                }
+            }
             for r in [14u8, 15, 16, 12, 13, 10, 11] {
                 if !preserved.contains(&r) {
                     record(r, WindowWriteKind::ScratchOrClobber);
