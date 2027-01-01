@@ -432,20 +432,23 @@ impl IpaRaState {
             {
                 return (0, Vec::new());
             }
-            let (Some(staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
+            let (Some(_staging), Some(clobbers)) = (call_staging(info), self.summaries.get(name))
             else {
                 return (0, Vec::new());
             };
-            // Subtract the staged argument registers AND the callee's text
-            // clobbers. A register the call's own argument staging writes
-            // cannot hold a kept value across the call; the post-emission
-            // window write-state dataflow (`call_preserved_homes` / S11)
-            // classifies each call site's staging, but that per-site
-            // classification is not a substitute for the global exclusion:
-            // the staging is modeled from the call's declared shape, and any
-            // call site that stages the register disqualifies it for the
-            // whole function.
-            keep &= !(staging | clobbers);
+            // Subtract only the callee's TEXT clobbers. The staging mask
+            // (`_staging`, the caller's own argument-register writes) is NOT
+            // subtracted: the post-emission window write-state dataflow
+            // (`call_preserved_homes` / S11) classifies each call site's
+            // actual staging precisely — a staging mov that writes a
+            // different value marks the home stale and forces the consumer
+            // to reload, while a no-op staging (the argument already in its
+            // ABI register, the common `hot_web_loop` case) preserves the
+            // home. Subtracting staging here would drop a keep candidate at
+            // EVERY call site of the function whenever ANY call site stages
+            // that register, even where the staging is a no-op — GCC's
+            // `-fipa-ra` keeps the register in exactly that case.
+            keep &= !clobbers;
             if !callees.contains(name) {
                 callees.push(name.clone());
             }
