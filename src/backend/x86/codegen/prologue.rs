@@ -1085,63 +1085,6 @@ impl X86Codegen {
             caller_saved_regs.push(PhysReg(16)); // rdx
         }
 
-        // Un-modeled emitter writes to the IPA-RA keep candidates. These
-        // registers are written RAW (outside the allocator's model) at points
-        // the IR scan cannot see, so a value homed in them -- including a
-        // call-spanning value the IPA fill would place there -- is silently
-        // destroyed. Exclude them from the caller-saved pool (and hence from
-        // the keep set and the IPA fill's register list) exactly where the
-        // hazard exists. This mirrors the allocator's own
-        // `reserve_static_chain_reg` for %r10, which protects the allocator's
-        // pools but NOT the IPA fill (it places tenants straight from
-        // `ipa_regs`, built from this pool).
-        //
-        // %r10 (PhysReg 11): `SetStaticChain` writes the nested-function
-        // static chain into %r10 immediately before a chain call (the
-        // gcc.c-torture 920501-7.c miscompile), and `RestoreApplyResult`
-        // stages its block pointer through %r10.
-        //
-        // %r11 (PhysReg 10): `emit_save_acc_impl` stages the accumulator
-        // through %r11 at far-slot memory accesses whenever any value is
-        // %rdx-homed. %rdx is homeable in every non-i128 body -- the
-        // whole-function caller-saved pool when the body has no rdx-fixed-
-        // scratch op, and the position-aware Phase-2x64 wave (per-value,
-        // clobber-filtered) otherwise -- and the far-slot path is reachable
-        // whenever the body has a memory access; reserve %r11 whenever both
-        // hold.
-        let reserves_r10 = crate::backend::stack_layout::func_sets_static_chain(func)
-            || func.blocks.iter().any(|b| {
-                b.instructions.iter().any(|i| {
-                    matches!(
-                        i,
-                        Instruction::Intrinsic {
-                            op: IntrinsicOp::RestoreApplyResult,
-                            ..
-                        }
-                    )
-                })
-            });
-        if reserves_r10 {
-            caller_saved_regs.retain(|r| r.0 != 11); // r10
-        }
-        let save_acc_r11_hazard = !has_i128_ops
-            && func.blocks.iter().any(|b| {
-                b.instructions.iter().any(|i| {
-                    matches!(
-                        i,
-                        Instruction::Load { .. }
-                            | Instruction::Store { .. }
-                            | Instruction::AtomicLoad { .. }
-                            | Instruction::AtomicStore { .. }
-                            | Instruction::AtomicRmw { .. }
-                            | Instruction::AtomicCmpxchg { .. }
-                    )
-                })
-            });
-        if save_acc_r11_hazard {
-            caller_saved_regs.retain(|r| r.0 != 10); // r11
-        }
-
         // Interprocedural register allocation (`ipa_ra`): caller-saved
         // registers that survive EVERY call this function makes (each call
         // point is a direct call of the restricted shape to a local callee

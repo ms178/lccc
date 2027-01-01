@@ -34,12 +34,15 @@
 //!    that cost no save/restore. The candidates are the caller-saved GP
 //!    registers outside the fixed-scratch set (`%rax/%rcx/%rdx`), minus the
 //!    registers the emitters write RAW outside the allocator's model where
-//!    the prologue's reservations exclude them from the caller-saved pool
-//!    (`SetStaticChain`/`RestoreApplyResult` for `%r10`, `emit_save_acc_impl`
-//!    for `%r11`): for the remaining functions a qualifying direct call with
-//!    register-only scalar arguments never writes them. The callee summary
-//!    and the post-peephole `verify` re-derive that from the final text and
-//!    fail closed on any growth; every hand-written call model in the late
+//!    the keep-set computation excludes them (`SetStaticChain`/
+//!    `RestoreApplyResult` for `%r10`, `emit_save_acc_impl` for `%r11`; see
+//!    [`IpaRaState::keep_set`]): the caller-saved POOL is left exactly as it
+//!    was, so the allocator's ordinary allocation is unchanged -- only the
+//!    keep set (and the IPA fill it feeds) drops the hazard families. For
+//!    the remaining functions a qualifying direct call with register-only
+//!    scalar arguments never writes them. The callee summary and the
+//!    post-peephole `verify` re-derive that from the final text and fail
+//!    closed on any growth; every hand-written call model in the late
 //!    peephole already treats the kept registers as READ at every call, which
 //!    is the conservative reading of "preserved".
 //! 3. **Markers.** Each call of such a function carries
@@ -62,6 +65,7 @@
 
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::types::IrType;
+use crate::ir::intrinsics::IntrinsicOp;
 use crate::ir::reexports::{CallInfo, Instruction, IrFunction, IrModule};
 
 // Canonical GP family bits (the peephole numbering, `REG_NAMES`).
@@ -84,15 +88,15 @@ pub(crate) const SYSV_CALLER_SAVED: u16 = RAX | RCX | RDX | RSI | RDI | R8 | R9 
 /// GCC's `-fipa-ra` keeps every caller-saved GP register the callee does not
 /// write, including `%r10`/`%r11`.  LCCC keeps the same set: the fixed-scratch
 /// `%rax/%rcx/%rdx` are excluded because the call lowering stages through them
-/// for every call, and `%r10`/`%r11` are excluded from the caller-saved pool
-/// (hence from the keep set) wherever the emitters write them RAW outside the
-/// allocator's model — `SetStaticChain`/`RestoreApplyResult` (`%r10`) and
-/// `emit_save_acc_impl` (`%r11`); the prologue's reservations list the exact
-/// conditions.  For the remaining functions a `call_staging`-qualifying call
-/// is a direct call with register-only scalar arguments and no stack
-/// arguments, so its lowering never writes `%r10`/`%r11`; the callee summary
-/// and the post-peephole `verify` re-derive that from the final text and fail
-/// closed on any growth.
+/// for every call, and `%r10`/`%r11` are excluded from the KEEP SET (not from
+/// the caller-saved pool, which stays exactly as it was) wherever the emitters
+/// write them RAW outside the allocator's model — `SetStaticChain`/
+/// `RestoreApplyResult` (`%r10`) and `emit_save_acc_impl` (`%r11`);
+/// [`IpaRaState::keep_set`] lists the exact conditions.  For the remaining
+/// functions a `call_staging`-qualifying call is a direct call with
+/// register-only scalar arguments and no stack arguments, so its lowering
+/// never writes `%r10`/`%r11`; the callee summary and the post-peephole
+/// `verify` re-derive that from the final text and fail closed on any growth.
 const KEEP_CANDIDATES: u16 = RSI | RDI | R8 | R9 | R10 | R11;
 /// SysV GP argument registers in order.
 const ARG_ORDER: [u16; 6] = [RDI, RSI, RDX, RCX, R8, R9];
@@ -357,6 +361,59 @@ impl IpaRaState {
             return (0, Vec::new());
         }
         let mut keep = KEEP_CANDIDATES & pool_fams;
+        // Un-modeled emitter writes to the keep candidates. The keep set
+        // marks a register call-preserved, but these emitters write
+        // %r10/%r11 RAW at points the IR scan cannot see, destroying a kept
+        // value. Exclude the family from the keep set (NOT from the
+        // caller-saved pool: the pool feeds the allocator's ordinary
+        // allocation, which must stay exactly as it was before this
+        // feature) exactly where the hazard exists.
+        //
+        // %r10: `SetStaticChain` writes the nested-function static chain
+        // into %r10 immediately before a chain call, and
+        // `RestoreApplyResult` stages its block pointer through %r10. The
+        // allocator's own `reserve_static_chain_reg` protects the
+        // allocator's pools but NOT the IPA fill, which places tenants
+        // straight from `ipa_regs`.
+        //
+        // %r11: `emit_save_acc_impl` stages the accumulator through %r11 at
+        // far-slot memory accesses whenever any value is %rdx-homed.
+        // %rdx is homeable in every non-i128 body (the whole-function
+        // caller-saved pool, or the position-aware Phase-2x64 wave), and
+        // the far-slot path is reachable whenever the body has a memory
+        // access.
+        if crate::backend::stack_layout::func_sets_static_chain(func)
+            || func.blocks.iter().any(|b| {
+                b.instructions.iter().any(|i| {
+                    matches!(
+                        i,
+                        Instruction::Intrinsic {
+                            op: IntrinsicOp::RestoreApplyResult,
+                            ..
+                        }
+                    )
+                })
+            })
+        {
+            keep &= !R10;
+        }
+        if !crate::backend::regalloc::x86_body_has_i128_ops(func)
+            && func.blocks.iter().any(|b| {
+                b.instructions.iter().any(|i| {
+                    matches!(
+                        i,
+                        Instruction::Load { .. }
+                            | Instruction::Store { .. }
+                            | Instruction::AtomicLoad { .. }
+                            | Instruction::AtomicStore { .. }
+                            | Instruction::AtomicRmw { .. }
+                            | Instruction::AtomicCmpxchg { .. }
+                    )
+                })
+            })
+        {
+            keep &= !R11;
+        }
         let mut callees: Vec<String> = Vec::new();
         for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
             if keep == 0 {
