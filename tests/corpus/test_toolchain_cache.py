@@ -91,7 +91,7 @@ class ToolchainCache(unittest.TestCase):
             lock_path.write_text(json.dumps({
                 'schema': 1,
                 'repository': 'ms178/lccc',
-                'tag': 'harness-cache-9',
+                'tag': 'harness-cache-10',
                 'tools': {'clang': {'version': version, 'sha256': sha}},
             }))
             restorer = root / 'restore_agent_toolchain_cache.py'
@@ -105,7 +105,7 @@ class ToolchainCache(unittest.TestCase):
                     raise subprocess.CalledProcessError(22, command)
                 self.assertEqual(command[1], str(restorer))
                 self.assertIn('--tag', command)
-                self.assertEqual(command[command.index('--tag') + 1], 'harness-cache-9')
+                self.assertEqual(command[command.index('--tag') + 1], 'harness-cache-10')
                 self.assertIn('--only', command)
                 self.assertEqual(command[command.index('--only') + 1], 'clang')
                 self.assertIn('--no-shims', command)
@@ -137,7 +137,7 @@ class ToolchainCache(unittest.TestCase):
             lock_path.write_text(json.dumps({
                 'schema': 1,
                 'repository': 'ms178/lccc',
-                'tag': 'harness-cache-9',
+                'tag': 'harness-cache-10',
                 'tools': {'clang': {
                     'version': cache.VERSIONS['clang'],
                     'sha256': 'd' * 64,
@@ -171,7 +171,7 @@ class ToolchainCache(unittest.TestCase):
             lock_path.write_text(json.dumps({
                 'schema': 1,
                 'repository': 'ms178/lccc',
-                'tag': 'harness-cache-9',
+                'tag': 'harness-cache-10',
                 'tools': {'clang': {'version': version, 'sha256': sha}},
             }))
             restorer = root / 'restore_agent_toolchain_cache.py'
@@ -279,7 +279,7 @@ class OfflineCombinedInstaller(unittest.TestCase):
                         command.write_text(f'#!/bin/sh\necho invoked > "{marker}"\nexit 99\n')
                         command.chmod(0o755)
                     identities = {'gcc-16.2.0/bin/gcc-16': 'gcc-16 (GCC) 16.2.0',
-                                  'clang-23.1.7/bin/clang-23': 'clang version 23.1.7 (fixture)',
+                                  'clang-23.1.8/bin/clang-23': 'clang version 23.1.8 (fixture)',
                                   'bin/mold': 'mold 3.0.0',
                                   'rust-1.100.1/bin/rustc': 'rustc 1.100.1 (fixture)',
                                   # The pinned gdb oracle is part of the
@@ -393,7 +393,7 @@ class CurrentCachePayloads(unittest.TestCase):
         self.assertNotIn('CLANG_BLOB', arena)
         # The one live pin, stated once, in the installer CI also uses.
         installer = (cache.LOCK.parents[2] / 'scripts/ci_install_clang_oracle.sh').read_text()
-        self.assertRegex(installer, r'(?m)^VERSION=23\.1\.7$')
+        self.assertRegex(installer, r'(?m)^VERSION=23\.1\.8$')
         self.assertRegex(installer, r'(?m)^SHA256=[0-9a-f]{64}$')
 
     def test_no_superseded_pins_or_info_rows_remain(self):
@@ -453,9 +453,9 @@ class ToolchainCacheFreshness(unittest.TestCase):
         self.assertGreater(fresh.vtuple('3.0.0'), fresh.vtuple('2.42.1'))
         self.assertGreater(fresh.vtuple('11.1.2'), fresh.vtuple('8.2.2'))
         self.assertGreater(fresh.vtuple('2.47'), fresh.vtuple('2.46.1'))
-        self.assertEqual(fresh.vtuple('23.1.7'), (23, 1, 7))
+        self.assertEqual(fresh.vtuple('23.1.8'), (23, 1, 8))
         # The bump this pin just made: a point release is still newer.
-        self.assertGreater(fresh.vtuple('23.1.7'), fresh.vtuple('23.1.4'))
+        self.assertGreater(fresh.vtuple('23.1.8'), fresh.vtuple('23.1.4'))
 
     def test_listing_parsers_pick_newest_release(self):
         fresh = self.freshness()
@@ -466,21 +466,21 @@ class ToolchainCacheFreshness(unittest.TestCase):
         self.assertEqual(fresh.parse_qemu_listing(
             'qemu-10.2.4.tar.xz qemu-11.1.2.tar.xz qemu-11.0.5.tar.xz'), '11.1.2')
         self.assertEqual(fresh.parse_valgrind_listing(
-            'valgrind-3.27.1.tar.bz2 valgrind-3.28.0.tar.bz2'), '3.28.0')
+            'valgrind-3.27.1.tar.bz2 valgrind-3.28.1.tar.bz2'), '3.28.1')
 
     def test_llvm_parser_skips_prereleases(self):
         fresh = self.freshness()
         data = [{'tag_name': 'llvmorg-24.1.0-rc1', 'prerelease': True, 'draft': False},
-                {'tag_name': 'llvmorg-23.1.7', 'prerelease': False, 'draft': False, 'assets': []}]
+                {'tag_name': 'llvmorg-23.1.8', 'prerelease': False, 'draft': False, 'assets': []}]
         version, _ = fresh.parse_llvm_releases(data)
-        self.assertEqual(version, '23.1.7')
+        self.assertEqual(version, '23.1.8')
 
     def test_icx_and_madison_parsers(self):
         fresh = self.freshness()
         packages = ('Package: intel-oneapi-compiler-dpcpp-cpp-runtime-2026.1\n'
-                    'Package: intel-oneapi-compiler-dpcpp-cpp-runtime-2026.2\n'
+                    'Package: intel-oneapi-compiler-dpcpp-cpp-runtime-2026.3\n'
                     'Package: intel-oneapi-compiler-dpcpp-cpp-runtime\n')
-        self.assertEqual(fresh.parse_icx_packages(packages), '2026.2')
+        self.assertEqual(fresh.parse_icx_packages(packages), '2026.3')
         madison = (' libc6 | 2.36-9+deb12u7  | bookworm-security | amd64\n'
                    ' libc6 | 2.36-9+deb12u14 | bookworm          | amd64\n'
                    ' libc6 | 2.43-7          | sid               | amd64\n')
@@ -501,9 +501,9 @@ class ToolchainCacheFreshness(unittest.TestCase):
         fresh = self.freshness()
         pins = fresh.read_pins()
         lock = json.loads(fresh.AGENT_LOCK.read_text())
-        self.assertEqual(lock['tag'], 'harness-cache-9')
+        self.assertEqual(lock['tag'], 'harness-cache-10')
         # Every published payload -- including Clang 23.1.5, GDB 18.1, QEMU
-        # 11.1.3 and relocs 7.3.1 -- must equal its own live enforcing pin.
+        # 11.2.0 and relocs 7.4 -- must equal its own live enforcing pin.
         for package in ('gcc', 'binutils', 'rust', 'mold', 'arm-a64-xml',
                         'clang', 'qemu', 'kernel-relocs', 'gdb'):
             self.assertEqual(lock['tools'][package]['version'], pins[package])

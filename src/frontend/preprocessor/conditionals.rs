@@ -47,6 +47,14 @@ impl ConditionalStack {
             .is_none_or(|s| s.current_branch_active && s.parent_active)
     }
 
+    /// Whether the context surrounding the innermost conditional was active
+    /// when that conditional was opened.  GCC still checks extra tokens after
+    /// `#else`/`#endif` for a group nested in active code even when the group
+    /// itself was skipped, but suppresses them inside skipped parent groups.
+    pub fn parent_active(&self) -> bool {
+        self.stack.last().is_none_or(|s| s.parent_active)
+    }
+
     /// Push a new #if/#ifdef/#ifndef.
     pub fn push_if(&mut self, condition: bool) {
         let parent_active = self.is_active();

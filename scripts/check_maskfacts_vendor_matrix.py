@@ -4,8 +4,8 @@
 Why this exists
 ---------------
 The 485-case matrix in ``check_maskfacts_vl_matrix.py`` compares LCCC with
-GCC 16.2 and Clang 23.1.7.  The standing requirement is to compare against
-**all three** vendor references (including authenticated ICX 2026.2 from the
+GCC 16.2 and Clang 23.1.8.  The standing requirement is to compare against
+**all three** vendor references (including authenticated ICX 2026.3 from the
 Intel PPA) and use the measured result to choose the codegen strategy.  This
 script is the fourth-compiler leg: it lives in the ICX lane, where the
 authenticated vendor binary is provisioned, and falls back to a strict
@@ -441,7 +441,7 @@ def main() -> int:
     ap.add_argument("--lccc", default="target/fastbuild/lccc")
     ap.add_argument("--gcc", default="gcc-16")
     ap.add_argument("--clang", default="clang-23")
-    ap.add_argument("--icx", default=None, help="authenticated ICX 2026.2 binary")
+    ap.add_argument("--icx", default=None, help="authenticated ICX 2026.3 binary")
     ap.add_argument("--require-icx", action="store_true",
                     help="fail if ICX is missing or disagrees (hosted ICX lane)")
     ap.add_argument("--require-execution", action="store_true",

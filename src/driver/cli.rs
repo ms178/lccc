@@ -2147,6 +2147,13 @@ impl Driver {
         // independent of -m32 (measured: `x86_64-pc-linux-gnu` both ways).
         let configured_target = *target;
         let mut effective_target = configured_target;
+        // `-m16` selects the 16-bit code-generation mode, but GCC's
+        // multilib directory answer tracks it as its own choice: only the last
+        // `-m32` asks for the `32` / `../lib32` multilib, while default,
+        // `-m16` and `-m64` all answer `.` / `../lib64` on the canonical
+        // x86-64 GCC 16.2 configuration. A last-one-wins flag avoids
+        // collapsing `-m16` into the i686 target choice.
+        let mut multilib_32 = matches!(configured_target, Target::I686);
         {
             let mut scan = args[1..].iter();
             while let Some(arg) = scan.next() {
@@ -2162,9 +2169,15 @@ impl Driver {
                     }
                     _ => {}
                 }
+                match arg.as_str() {
+                    "-m32" => multilib_32 = true,
+                    "-m16" | "-m64" => multilib_32 = false,
+                    _ => {}
+                }
             }
         }
         let target = &effective_target;
+        let x86_multilib_32 = matches!(*target, Target::X86_64 | Target::I686) && multilib_32;
         let mut iter = args[1..].iter();
         while let Some(arg) = iter.next() {
             if Self::option_consumes_next(arg) {
@@ -2292,12 +2305,27 @@ impl Driver {
                     // GCC query returning the compiler's multilib directory.
                     // glibc's configure reads `multidir` from this; an empty
                     // answer makes its csu rules mis-expand (`; ; ln -s .`).
-                    // Measured against gcc-16.2: `.` for the primary and
-                    // `32` when -m32 selects the 32-bit multilib.
-                    if *target == Target::I686 {
+                    // Measured against GCC 16.2: `.` for the primary and
+                    // `-m16`, `32` when the last x86 mode flag was `-m32`.
+                    if x86_multilib_32 {
                         lccc::cli::stdout_line(format_args!("32"));
                     } else {
                         lccc::cli::stdout_line(format_args!("."));
+                    }
+                    return Ok(true);
+                }
+                "-print-multi-os-directory" | "--print-multi-os-directory" => {
+                    // The OS multilib subdirectory is the sibling directory
+                    // whose spelling pairs with -print-multi-directory on the
+                    // canonical x86-64 GCC 16.2 oracle (`../lib32` for -m32,
+                    // `../lib64` for the primary/-m16/-m64 multilib). A
+                    // distro-patched host GCC may spell the primary as
+                    // `../lib` when lib64 is folded into lib; the portable
+                    // configured answer remains `../lib64`.
+                    if x86_multilib_32 {
+                        lccc::cli::stdout_line(format_args!("../lib32"));
+                    } else {
+                        lccc::cli::stdout_line(format_args!("../lib64"));
                     }
                     return Ok(true);
                 }
@@ -2332,28 +2360,94 @@ impl Driver {
                     return Ok(true);
                 }
                 "-print-search-dirs" | "--print-search-dirs" => {
-                    lccc::cli::stdout_line(format_args!(
-                        "install: /usr/lib/gcc/{}/13/",
-                        target.triple()
-                    ));
-                    lccc::cli::stdout_line(format_args!("programs: /usr/bin/"));
-                    lccc::cli::stdout_line(format_args!(
-                        "libraries: {}",
-                        target.implicit_library_paths()
-                    ));
-                    return Ok(true);
-                }
-                _ if arg.starts_with("-print-file-name=") => {
-                    lccc::cli::stdout_line(format_args!(
-                        "{}",
-                        Self::print_file_name(&arg["-print-file-name=".len()..], target)
-                    ));
+                    let (install_line, programs, libraries) =
+                        Self::format_search_dirs(target, x86_multilib_32);
+                    lccc::cli::stdout_line(format_args!("install: {install_line}"));
+                    lccc::cli::stdout_line(format_args!("programs: ={programs}"));
+                    lccc::cli::stdout_line(format_args!("libraries: ={libraries}"));
                     return Ok(true);
                 }
                 _ => {}
             }
         }
         Ok(false)
+    }
+
+    /// Format GCC's three `-print-search-dirs` lines. They are derived from
+    /// the actual installed GCC directory (triple and version included)
+    /// rather than a hardcoded release directory.
+    fn format_search_dirs(target: &Target, x86_multilib_32: bool) -> (String, String, String) {
+        let install = crate::backend::common::gcc_search_install(*target);
+        match install {
+            Some(found) if matches!(target, Target::X86_64 | Target::I686) => {
+                let g = &found.gcc_dir;
+                let p = &found.base_dir;
+                let t = &found.triple;
+                let v = &found.version;
+                let programs = [
+                    format!("{g}/"),
+                    format!("{g}/"),
+                    format!("{p}/"),
+                    format!("{g}/"),
+                    format!("{p}/"),
+                    format!("{g}/../../../../{t}/bin/{t}/{v}/"),
+                    format!("{g}/../../../../{t}/bin/"),
+                ];
+                let mut libraries = Vec::new();
+                if x86_multilib_32 {
+                    libraries.extend([
+                        format!("{g}/32/"),
+                        format!("{g}/../../../../{t}/lib/{t}/{v}/32/"),
+                        format!("{g}/../../../../{t}/lib/../lib32/"),
+                        format!("{g}/../../../{t}/{v}/32/"),
+                        format!("{g}/../../../../lib32/"),
+                        format!("/lib/{t}/{v}/32/"),
+                        "/lib/../lib32/".to_string(),
+                        format!("/usr/lib/{t}/{v}/32/"),
+                        "/usr/lib/../lib32/".to_string(),
+                    ]);
+                }
+                if x86_multilib_32 {
+                    libraries.extend([
+                        format!("{g}/"),
+                        format!("{g}/../../../../{t}/lib/{t}/{v}/"),
+                        format!("{g}/../../../../{t}/lib/"),
+                        format!("{g}/../../../{t}/{v}/"),
+                        format!("{g}/../../../"),
+                        format!("/lib/{t}/{v}/"),
+                        "/lib/".to_string(),
+                        format!("/usr/lib/{t}/{v}/"),
+                        "/usr/lib/".to_string(),
+                    ]);
+                } else {
+                    libraries.extend([
+                        format!("{g}/"),
+                        format!("{g}/../../../../{t}/lib/{t}/{v}/"),
+                        format!("{g}/../../../../{t}/lib/../lib/"),
+                        format!("{g}/../../../{t}/{v}/"),
+                        format!("{g}/../../../../lib/"),
+                        format!("/lib/{t}/{v}/"),
+                        "/lib/../lib/".to_string(),
+                        format!("/usr/lib/{t}/{v}/"),
+                        "/usr/lib/../lib/".to_string(),
+                        format!("{g}/../../../../{t}/lib/"),
+                        format!("{g}/../../../"),
+                        "/lib/".to_string(),
+                        "/usr/lib/".to_string(),
+                    ]);
+                }
+                (format!("{g}/"), programs.join(":"), libraries.join(":"))
+            }
+            _ => (
+                format!(
+                    "/usr/lib/gcc/{}/{}/",
+                    target.triple(),
+                    GCC_COMPAT_FULL_VERSION
+                ),
+                "/usr/bin/".to_string(),
+                target.implicit_library_paths(),
+            ),
+        }
     }
 
     /// Options for which `parse_main_args` consumes the following token.
@@ -2564,13 +2658,21 @@ impl Driver {
                 .unwrap_or_else(|| name.to_string());
         }
         let triple = target.triple();
-        let search_dirs = [
-            format!("/usr/lib/gcc/{}/13/", triple),
-            format!("/usr/lib/gcc-cross/{}/13/", triple),
-            format!("/usr/lib/{}/", triple),
-            format!("/usr/{}/lib/", triple),
-            "/usr/lib/".to_string(),
-        ];
+        let mut search_dirs = Vec::new();
+        if let Some(found) = crate::backend::common::gcc_search_install(*target) {
+            search_dirs.push(format!("{}/", found.gcc_dir));
+        }
+        for base in [
+            format!("/usr/lib/gcc/{}", triple),
+            format!("/usr/lib/gcc-cross/{}", triple),
+        ] {
+            for ver in crate::backend::common::gcc_versions_at(&base) {
+                search_dirs.push(format!("{}/{}/", base, ver));
+            }
+        }
+        search_dirs.push(format!("/usr/lib/{}/", triple));
+        search_dirs.push(format!("/usr/{}/lib/", triple));
+        search_dirs.push("/usr/lib/".to_string());
         for dir in &search_dirs {
             let path = format!("{}{}", dir, name);
             if std::path::Path::new(&path).exists() {
@@ -3072,6 +3174,34 @@ impl Driver {
                     }
                     if crate::common::error::WarningConfig::rejects_negative_level(flag) {
                         return Err(format!("unrecognized command-line option '{arg}'"));
+                    }
+                    // Leveled warnings validate their argument at the option
+                    // boundary.  GCC names the option stem in the diagnostic;
+                    // 6+ and non-numeric values have distinct messages.
+                    // `-Werror=implicit-fallthrough=N` is parsed by cc1 in GCC,
+                    // which accepts numeric levels above 5 and reports the
+                    // empty/non-numeric cases with the same wording.
+                    let error_level_flag = flag.strip_prefix("error=");
+                    let level_flag = error_level_flag.unwrap_or(flag);
+                    if let Some(level) = level_flag.strip_prefix("implicit-fallthrough=") {
+                        if level.is_empty() {
+                            return Err("missing argument to '-Wimplicit-fallthrough='".to_string());
+                        }
+                        let all_digits = level.bytes().all(|b| b.is_ascii_digit());
+                        if !all_digits {
+                            return Err(
+                                "argument to '-Wimplicit-fallthrough=' should be a non-negative integer"
+                                    .to_string(),
+                            );
+                        }
+                        if error_level_flag.is_none()
+                            && level.parse::<u32>().map_or(true, |n| n > 5)
+                        {
+                            return Err(
+                                "argument to '-Wimplicit-fallthrough=' is not between 0 and 5"
+                                    .to_string(),
+                            );
+                        }
                     }
                     // Every flag reaches the warning configuration first
                     // (`-Wno-return-type`, `-Wno-error=cpp` are real
@@ -3835,9 +3965,11 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
                 }
                 "-fprofile-use" => {
                     self.pgo_use = Some(profile_dir.clone().unwrap_or_else(|| ".".to_string()));
+                    self.pgo_use_bare = profile_dir.is_none();
                 }
                 arg if arg.starts_with("-fprofile-use=") => {
                     self.pgo_use = Some(profile_path_arg(arg, "-fprofile-use=")?);
+                    self.pgo_use_bare = false;
                 }
                 arg if arg.starts_with("-fprofile-update=") => {
                     // GCC 7+/LLVM 17+ semantics: single (default, non-atomic),
@@ -3856,10 +3988,10 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
                     });
                 }
                 "-fbranch-probabilities" => {
-                    self.pgo_use =
-                        Some(self.pgo_use.clone().unwrap_or_else(|| {
-                            profile_dir.clone().unwrap_or_else(|| ".".to_string())
-                        }))
+                    if self.pgo_use.is_none() {
+                        self.pgo_use = Some(profile_dir.clone().unwrap_or_else(|| ".".to_string()));
+                        self.pgo_use_bare = profile_dir.is_none();
+                    }
                 }
                 arg if arg.starts_with("-fprofile-dir=") => {
                     let path = profile_path_arg(arg, "-fprofile-dir=")?;
@@ -3868,12 +4000,13 @@ profile-guided optimisation, or an oracle-compiler build for coverage"
                     }
                     if self.pgo_use.is_some() {
                         self.pgo_use = Some(path.clone());
+                        self.pgo_use_bare = false;
                     }
                     profile_dir = Some(path);
                 }
-                "-fauto-profile" => self.pgo_use = Some(".".to_string()),
+                "-fauto-profile" => self.pgo_auto = Some("fbdata.afdo".to_string()),
                 arg if arg.starts_with("-fauto-profile=") => {
-                    self.pgo_use = Some(profile_path_arg(arg, "-fauto-profile=")?);
+                    self.pgo_auto = Some(profile_path_arg(arg, "-fauto-profile=")?);
                 }
                 // Feature flags. Full PIC and PIE have different x86-64 data
                 // relocation rules, so preserve the last explicit mode rather

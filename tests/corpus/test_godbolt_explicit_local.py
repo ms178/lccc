@@ -67,7 +67,7 @@ class OfflineCompare(unittest.TestCase):
         mutations = [
             ('--offline',),  # the default oracle list is remote
             ('--offline', '--oracles', 'gcc16.2'),
-            ('--offline', '--oracles', 'icx2026.2'),  # its provisioner can download
+            ('--offline', '--oracles', 'icx2026.3'),  # its provisioner can download
             ('--offline', '--oracles', '', '--oracles', 'gcc16.2',
              '--local-ref', f'gcc={self.compiler}'),
         ]

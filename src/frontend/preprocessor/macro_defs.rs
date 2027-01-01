@@ -88,6 +88,158 @@ pub struct MacroDef {
     pub body: String,
 }
 
+impl MacroDef {
+    /// Whether two definitions are replacement-list-identical in the sense GCC
+    /// uses to keep a repeated `#define` silent: the same preprocessor token
+    /// sequence with the same *presence* of separating whitespace between
+    /// adjacent tokens.  Extra spaces are ignored (`1   +   2` == `1 + 2`) but
+    /// adding or removing separation changes the list (`1+2` != `1 + 2`),
+    /// matching GCC's measured behaviour.
+    pub fn same_definition(&self, other: &MacroDef) -> bool {
+        self.is_function_like == other.is_function_like
+            && self.params == other.params
+            && self.is_variadic == other.is_variadic
+            && self.has_named_variadic == other.has_named_variadic
+            && replacement_lists_equal(&self.body, &other.body)
+    }
+}
+
+/// One preprocessor token slice plus whether whitespace (or a comment)
+/// separated it from the previous token.
+fn replacement_tokens(body: &str) -> Vec<(&str, bool)> {
+    let bytes = body.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut space = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if matches!(c, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) {
+            space = true;
+            i += 1;
+            continue;
+        }
+        // Comments are whitespace separators in a replacement list.
+        if c == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            space = true;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if c == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        let start = i;
+        let is_ident_start =
+            c.is_ascii_alphabetic() || c == b'_' || c == b'$' || c >= 0x80 || c == b'\\';
+        // String/char literal with an encoding prefix stays one token only
+        // when the prefix is adjacent to the quote (`u8"x"` vs `u8 "x"`).
+        let literal_prefix = |at: usize| -> Option<usize> {
+            let rest = &bytes[at..];
+            for prefix in [b"u8".as_slice(), b"u", b"U", b"L"] {
+                if rest.starts_with(prefix)
+                    && rest.len() > prefix.len()
+                    && matches!(rest[prefix.len()], b'"' | b'\'')
+                {
+                    return Some(prefix.len());
+                }
+            }
+            None
+        };
+        if let Some(prefix_len) = literal_prefix(i) {
+            let quote = bytes[i + prefix_len];
+            i += prefix_len + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else if is_ident_start {
+            i += 1;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80 {
+                    i += 1;
+                } else if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    break;
+                }
+            }
+        } else if c.is_ascii_digit()
+            || (c == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
+        {
+            i += 1;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b.is_ascii_alphanumeric()
+                    || b == b'_'
+                    || b == b'.'
+                    || ((b == b'+' || b == b'-')
+                        && matches!(bytes[i - 1], b'e' | b'E' | b'p' | b'P'))
+                {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        } else if c == b'"' || c == b'\'' {
+            let quote = c;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            const PUNCTUATORS: &[&str] = &[
+                "%:%:", "<<=", ">>=", "...", "->*", "++", "--", "->", "<<", ">>", "<=", ">=", "==",
+                "!=", "&&", "||", "*=", "/=", "+=", "-=", "%=", "&=", "^=", "|=", "##", "::", ".*",
+                "<:", ":>", "<%", "%>", "%:",
+            ];
+            let rest = &body[i..];
+            let len = PUNCTUATORS
+                .iter()
+                .find(|p| rest.starts_with(**p))
+                .map(|p| p.len())
+                .unwrap_or(1);
+            i += len;
+        }
+        out.push((&body[start..i], space));
+        space = false;
+    }
+    out
+}
+
+fn replacement_lists_equal(a: &str, b: &str) -> bool {
+    let ta = replacement_tokens(a);
+    let tb = replacement_tokens(b);
+    ta.len() == tb.len()
+        && ta
+            .iter()
+            .zip(tb.iter())
+            .enumerate()
+            .all(|(index, ((sa, wa), (sb, wb)))| {
+                // Leading whitespace is not significant; between tokens, only
+                // whether separation exists matters.
+                sa == sb && (index == 0 || wa == wb)
+            })
+}
+
 /// Marker byte used to "blue paint" tokens that were suppressed due to
 /// self-referential macro expansion (C11 §6.10.3.4).  Prefixed to
 /// identifiers during rescanning so they are never re-expanded, then
@@ -240,6 +392,10 @@ pub struct MacroTable {
     /// ("in expansion of macro 'X'" notes). Wrapped in RefCell because expansion
     /// methods take &self.
     expanded_macros: std::cell::RefCell<Vec<String>>,
+    /// Names of macros expanded at least once in this preprocessing run.
+    /// Used by -Wunused-macros; kept separately from `expanded_macros`, which
+    /// is reset per line and controlled by diagnostic note tracking.
+    used_macros: std::cell::RefCell<FxHashSet<String>>,
     /// Whether to track macro expansions (disabled by default for performance;
     /// enabled by the preprocessor for the main expansion pass).
     track_expansions: Cell<bool>,
@@ -454,6 +610,7 @@ impl MacroTable {
             line_pinned: Cell::new(None),
             in_invocation: Cell::new(false),
             expanded_macros: std::cell::RefCell::new(Vec::new()),
+            used_macros: std::cell::RefCell::new(FxHashSet::default()),
             track_expansions: Cell::new(false),
             asm_mode: false,
             pending_effects: std::cell::RefCell::new(Vec::new()),
@@ -946,6 +1103,17 @@ impl MacroTable {
     /// Returns an empty Vec if tracking is disabled or no macros were expanded.
     pub fn take_expanded_macros(&self) -> Vec<String> {
         std::mem::take(&mut *self.expanded_macros.borrow_mut())
+    }
+
+    /// Record a macro name as used (including `#ifdef NAME` and
+    /// `#if defined(NAME)`, which consult the table without expanding).
+    pub fn mark_used(&self, name: &str) {
+        self.used_macros.borrow_mut().insert(name.to_string());
+    }
+
+    /// Drain the set of macro names expanded or queried since the last call.
+    pub fn take_used_macros(&self) -> FxHashSet<String> {
+        std::mem::take(&mut *self.used_macros.borrow_mut())
     }
 
     /// Expand macros in a line of text.
@@ -1833,7 +2001,8 @@ impl MacroTable {
         result: &mut String,
         expanding: &mut FxHashSet<String>,
     ) -> usize {
-        // Record this macro expansion for diagnostic tracing
+        // Record this macro expansion for diagnostic tracing and -Wunused-macros.
+        self.used_macros.borrow_mut().insert(ident.to_string());
         if self.track_expansions.get() {
             self.expanded_macros.borrow_mut().push(ident.to_string());
         }

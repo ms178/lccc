@@ -12,7 +12,7 @@
  * The loop feeds each width through a float and a double conversion whose
  * results are selected by the same integer, so every conversion's result is
  * observable. The program exits 0 when the checksum matches the expected
- * value, which GCC 16.2 and Clang 23.1.7 agree on. */
+ * value, which GCC 16.2 and Clang 23.1.8 agree on. */
 #include <stdint.h>
 #include <stdio.h>
 

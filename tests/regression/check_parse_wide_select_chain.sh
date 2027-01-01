@@ -30,8 +30,8 @@ command -v "$CLANG" >/dev/null || { echo "parse_wide gate: Clang oracle not foun
 [[ $($GCC -dumpfullversion) == 16.2.0 ]] || {
     echo "parse_wide gate: requires GCC 16.2.0, got $($GCC -dumpfullversion)" >&2; exit 1;
 }
-[[ $($CLANG -dumpversion) == 23.1.7 ]] || {
-    echo "parse_wide gate: requires Clang 23.1.7, got $($CLANG -dumpversion)" >&2; exit 1;
+[[ $($CLANG -dumpversion) == 23.1.8 ]] || {
+    echo "parse_wide gate: requires Clang 23.1.8, got $($CLANG -dumpversion)" >&2; exit 1;
 }
 if [[ ${LCCC_REQUIRE_ICX:-0} == 1 && -z $ICX ]]; then
     echo "parse_wide gate: ICX is required but ICX is unset" >&2
@@ -40,9 +40,9 @@ fi
 if [[ -n $ICX ]]; then
     command -v "$ICX" >/dev/null || { echo "parse_wide gate: ICX not found: $ICX" >&2; exit 1; }
     icx_version=$("$ICX" --version)
-    if [[ $icx_version != *2026.2* ]]; then
+    if [[ $icx_version != *2026.3* ]]; then
         icx_first_line=${icx_version%%$'\n'*}
-        echo "parse_wide gate: expected ICX 2026.2, got: $icx_first_line" >&2
+        echo "parse_wide gate: expected ICX 2026.3, got: $icx_first_line" >&2
         exit 1
     fi
 fi
@@ -229,8 +229,8 @@ print(
 PY
 done
 
-printf 'parse_wide parity: PASS (GCC 16.2.0, Clang 23.1.7, LCCC enabled and CVP-off'
+printf 'parse_wide parity: PASS (GCC 16.2.0, Clang 23.1.8, LCCC enabled and CVP-off'
 if [[ -n $ICX ]]; then
-    printf ', ICX 2026.2'
+    printf ', ICX 2026.3'
 fi
 printf ') checksum %s\n' "$expected"

@@ -1,6 +1,6 @@
 # Freestanding binary128 test runtime
 
-Unmodified LLVM compiler-rt sources from `llvmorg-23.1.7`, commit `6532c21545b74e8dbc62183785d397da73e2442e`.
+Unmodified LLVM compiler-rt sources from `llvmorg-23.1.8`, commit `6532c21545b74e8dbc62183785d397da73e2442e`.
 Upstream: https://github.com/llvm/llvm-project/tree/6532c21545b74e8dbc62183785d397da73e2442e/compiler-rt/lib/builtins
 
 Only the six C files and their private include closure needed by the alloca
@@ -9,7 +9,7 @@ upstream compiler-rt license. These files are test support, not compiler
 implementations or additional numerical features.
 
 `check_alloca_builtins.py` compiles this runtime with the asserted Clang
-23.1.7, not the candidate, for AArch64 and RISC-V. Both Clang and LCCC
+23.1.8, not the candidate, for AArch64 and RISC-V. Both Clang and LCCC
 witness objects link to the same runtime and execute under QEMU. Missing
 helpers, compiler failures or nonzero exits fail the gate; no tested
 long-double operation is skipped or replaced with a double approximation.

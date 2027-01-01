@@ -87,10 +87,10 @@ DEBS_BLOB = "06185dd859247494e5c489656e0488a7f3edaf70"
 # right byte size would have been unpacked and `dpkg --unpack`ed.
 DEBS_SHA256 = "24a4be08d5c6a28aed78f424ebdc9596f85cc2e8ebd0ba230f99a2bf9cdfb20d"
 # Clang is NOT restored from a git blob. The retired harness-cache-7 payload
-# (a repacked 23.1.4) was deleted; harness-cache-9 is published from this same
+# (a repacked 23.1.4) was deleted; harness-cache-10 is published from this same
 # digest-pinned upstream installer, so the tag and the sandbox resolve one
 # oracle through one code path, one digest and one identity probe.
-CLANG_VERSION = "23.1.7"
+CLANG_VERSION = "23.1.8"
 GDB_VERSION = "18.1"
 # The prebuilt GDB 18.1 payload pinned in this repository's
 # `harness-cache-10` tag (same reviewed MANIFEST.sha256 entry).
@@ -326,7 +326,7 @@ def install_clang(prefix: Path) -> Path:
 
     The sandbox used to restore a repacked Clang from a `harness-cache-7` git
     blob because the release-asset CDN was believed unreachable. A ranged GET
-    of `github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/...`
+    of `github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/...`
     returns 206 here, so the official asset IS reachable; more importantly the
     refreshed cache tag is now built from that same installer, so no transport
     can serve a payload older than the live pin.
@@ -353,7 +353,7 @@ def install_clang(prefix: Path) -> Path:
     # github.com and api.github.com but NOT for the release-asset CDN that
     # `releases/download/...` redirects to, so the installer dies inside curl
     # (SSL_ERROR_SYSCALL on release-assets.githubusercontent.com) with nothing
-    # wrong with the pin.  The GitHub-only agent cache (harness-cache-9)
+    # wrong with the pin.  The GitHub-only agent cache (harness-cache-10)
     # carries the *same* digest-pinned Clang slice over the git transport,
     # which is reachable here, and restore_agent_toolchain_cache.py verifies
     # that archive against the reviewed lock.  The fallback is not a weaker

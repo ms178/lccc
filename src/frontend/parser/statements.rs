@@ -718,12 +718,12 @@ impl Parser {
         // First colon: outputs
         if matches!(self.peek(), TokenKind::Colon) {
             self.advance();
-            outputs = self.parse_asm_operands(false);
+            outputs = self.parse_asm_operands(false, span);
 
             // Second colon: inputs
             if matches!(self.peek(), TokenKind::Colon) {
                 self.advance();
-                inputs = self.parse_asm_operands(true);
+                inputs = self.parse_asm_operands(true, span);
 
                 // Third colon: clobbers
                 if matches!(self.peek(), TokenKind::Colon) {
@@ -742,7 +742,7 @@ impl Parser {
         self.expect_closing(&TokenKind::RParen, open);
         // A basic statement has no operand and no reference to one.
         if !basic {
-            self.validate_inline_asm(&template, &outputs, &inputs, goto_labels.len(), open);
+            self.validate_inline_asm(&template, &outputs, &inputs, goto_labels.len(), span);
         }
         let asm_target =
             asm_validate::AsmTarget::from_elf_machine(crate::common::types::target_elf_machine());
@@ -809,8 +809,19 @@ impl Parser {
                 if defer_immediate_constness && value == asm_validate::Constness::NonConstant {
                     // Preserve the existing post-optimization deferral for
                     // immediate-only constraints; dynamic operands are checked
-                    // once optimization has had a chance to fold them.
-                    asm_validate::Constness::Unknown
+                    // once optimization has had a chance to fold them.  The
+                    // unsigned-32-bit `"Z"` class is the exception in a plain
+                    // function: GCC 16.2 rejects a non-constant operand while
+                    // parsing (`warning: ... probably does not match` followed
+                    // by `error: impossible constraint in 'asm'`), whereas an
+                    // `inline` body is re-checked after substitution.
+                    let plain_function_z =
+                        !self.asm_deferred_instantiation && op.constraint.contains('Z');
+                    if plain_function_z {
+                        value
+                    } else {
+                        asm_validate::Constness::Unknown
+                    }
                 } else {
                     value
                 }
@@ -837,14 +848,12 @@ impl Parser {
         for problem in
             asm_validate::validate(template, &out_view, &in_view, label_count, asm_target)
         {
-            let at = problem
-                .operand
-                .and_then(|i| outputs.iter().chain(inputs.iter()).nth(i))
-                .map_or(span, |op| op.expr.span());
+            // GCC anchors every inline-asm constraint diagnostic at the `asm`
+            // keyword, not at the operand expression.
             if problem.is_error {
-                self.emit_error(problem.message, at);
+                self.emit_error(problem.message, span);
             } else {
-                self.diagnostics.warning(problem.message, at);
+                self.diagnostics.warning(problem.message, span);
             }
         }
     }
@@ -863,13 +872,13 @@ impl Parser {
         narrow_string_byte_carrier_to_utf8(&byte_carrier).unwrap_or(byte_carrier)
     }
 
-    fn parse_asm_operands(&mut self, is_input: bool) -> Vec<AsmOperand> {
+    fn parse_asm_operands(&mut self, is_input: bool, asm_span: Span) -> Vec<AsmOperand> {
         let mut operands = Vec::with_capacity(8);
         if matches!(self.peek(), TokenKind::Colon | TokenKind::RParen) {
             return operands;
         }
         loop {
-            let operand = self.parse_one_asm_operand(is_input);
+            let operand = self.parse_one_asm_operand(is_input, asm_span);
             operands.push(operand);
             if !self.consume_if(&TokenKind::Comma) {
                 break;
@@ -878,7 +887,7 @@ impl Parser {
         operands
     }
 
-    fn parse_one_asm_operand(&mut self, is_input: bool) -> AsmOperand {
+    fn parse_one_asm_operand(&mut self, is_input: bool, asm_span: Span) -> AsmOperand {
         // Optional [name]
         let name = if matches!(self.peek(), TokenKind::LBracket) {
             let open = self.peek_span();
@@ -898,7 +907,6 @@ impl Parser {
 
         // Constraint string (may be concatenated)
         let constraint = if let TokenKind::StringLiteral(s) = self.peek() {
-            let span = self.peek_span();
             let mut full = s.clone();
             self.advance();
             while let TokenKind::StringLiteral(s2) = self.peek() {
@@ -906,19 +914,16 @@ impl Parser {
                 self.advance();
             }
             // GCC 16.2's constraint-direction contract (measured exact
-            // wordings): inputs may not carry the output-only `=`/`+`
-            // modifiers, and outputs must ask for a written location with
-            // one of them. Checked here so a bad statement never reaches
-            // lowering, exactly like GCC's parse-time rejection.
-            if is_input {
-                if full.contains('=') {
-                    self.emit_error("input operand constraint contains '='", span);
-                } else if full.contains('+') {
-                    self.emit_error("input operand constraint contains '+'", span);
-                }
-            } else if !full.is_empty() {
+            // wordings).  Output constraints that lack a write modifier are
+            // checked here because `asm_validate` intentionally keeps its
+            // per-letter validator usable on unit-test fragments; named
+            // matching constraints (`"[sum]"`) are left to the validator's
+            // own named-grammar branch.  Input modifiers are diagnosed by the
+            // validator so each statement gets exactly one diagnostic,
+            // anchored at the `asm` keyword like GCC.
+            if !is_input && !full.is_empty() && !full.starts_with('[') {
                 if !full.contains('=') && !full.contains('+') {
-                    self.emit_error("output operand constraint lacks '='", span);
+                    self.emit_error("output operand constraint lacks '='", asm_span);
                 } else if let Some(comma) = full.find(',') {
                     // Alternatives after the first may not re-introduce the
                     // write modifiers (measured on gcc-16.2: `=r,=r` ->
@@ -928,7 +933,7 @@ impl Parser {
                     if rest.contains('=') || rest.contains('+') {
                         self.emit_error(
                             "operand constraint contains incorrectly positioned '+' or '='",
-                            span,
+                            asm_span,
                         );
                     }
                 }

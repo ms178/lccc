@@ -5,7 +5,7 @@
  * on every bit pattern, with the constant on either side of the operator, and
  * when the cast is ALSO read elsewhere (so it stays live). The checksum covers
  * all 256 byte values, the 16-bit and 64-bit same-width cases, and both
- * orientations of the operator. GCC 16.2 and Clang 23.1.7 must print the same
+ * orientations of the operator. GCC 16.2 and Clang 23.1.8 must print the same
  * checksum at -O0 and -O2. */
 #include <stdint.h>
 #include <stdio.h>

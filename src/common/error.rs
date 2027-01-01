@@ -282,6 +282,15 @@ pub enum WarningKind {
     /// measured: emitted without any -W option, `-Wno-deprecated`
     /// silences it).
     Deprecated,
+    /// Extra tokens follow an `#endif` directive.
+    /// GCC flag: -Wendif-labels (on by default).
+    EndifLabels,
+    /// A macro defined in the translation unit is never expanded.
+    /// GCC flag: -Wunused-macros (off by default).
+    UnusedMacros,
+    /// A `-fprofile-use` translation unit has no profile data.
+    /// GCC flag: -Wmissing-profile (off by default when profiles are requested).
+    MissingProfile,
 }
 
 /// Supported warning groups. `-Wall` and `-Wextra` are broad groups;
@@ -1018,6 +1027,30 @@ pub const WARNING_REGISTRY: &[WarningDescriptor] = &[
         false,
         "use of a deprecated extension (GNU preprocessor assertions)"
     ),
+    warning!(
+        EndifLabels,
+        "endif-labels",
+        true,
+        [],
+        false,
+        "extra tokens at end of #endif directive"
+    ),
+    warning!(
+        UnusedMacros,
+        "unused-macros",
+        false,
+        [],
+        false,
+        "macro is defined but never used"
+    ),
+    warning!(
+        MissingProfile,
+        "missing-profile",
+        false,
+        [],
+        false,
+        "profile data file not found for -fprofile-use"
+    ),
 ];
 
 impl WarningKind {
@@ -1341,6 +1374,27 @@ impl WarningConfig {
             && (!self.inhibit_all || (self.default_errors.contains(&kind) && self.is_error(kind)))
     }
 
+    /// Whether a plain `-Werror` (rather than only `-Werror=<name>`) is in
+    /// effect; selects GCC's `all` vs `some` promotion summary.
+    pub fn werror_all_enabled(&self) -> bool {
+        self.werror_all
+    }
+
+    /// Whether any CLI `-W...` spelling has selected or deselected `kind`.
+    /// Used by `-fprofile-use`, which enables `-Wmissing-profile` like GCC
+    /// does unless the user explicitly turned it off.
+    pub fn has_cli_selection(&self, kind: WarningKind) -> bool {
+        self.enable_priority.contains_key(&kind)
+    }
+
+    /// Enable a warning as an implied option default, without marking it as an
+    /// explicit `-W` request and without overriding an explicit leaf switch.
+    pub fn enable_option_default(&mut self, kind: WarningKind) {
+        if !self.has_cli_selection(kind) {
+            self.select(kind, true, 0);
+        }
+    }
+
     pub fn is_explicitly_requested(&self, kind: WarningKind) -> bool {
         self.explicit_enable.contains(&kind)
     }
@@ -1348,6 +1402,10 @@ impl WarningConfig {
     /// `-Wsystem-headers` / `-Wno-system-headers`.
     pub fn set_system_headers(&mut self, enabled: bool) {
         self.system_headers = enabled;
+    }
+
+    pub fn system_headers_enabled(&self) -> bool {
+        self.system_headers
     }
 
     /// Check if a warning of the given kind should be promoted to an error.
@@ -2861,6 +2919,9 @@ mod dialect_severity_redteam_tests {
             WarningKind::ReturnLocalAddr,
             WarningKind::Pragmas,
             WarningKind::Deprecated,
+            WarningKind::EndifLabels,
+            WarningKind::UnusedMacros,
+            WarningKind::MissingProfile,
         ];
         let expected: HashSet<_> = kinds.into_iter().collect();
         assert_eq!(
@@ -2989,6 +3050,7 @@ mod dialect_severity_redteam_tests {
             // warns `assertions are a deprecated extension [-Wdeprecated]`
             // with no flag at all, `-Wno-deprecated` silences it (measured).
             "deprecated",
+            "endif-labels",
             "undeclared",
         ];
         expected_defaults.sort_unstable();

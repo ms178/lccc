@@ -97,8 +97,26 @@ pub enum PreprocessorDiagnosticIndex {
     Pragma(usize),
 }
 
+/// Source macro definition tracked for -Wunused-macros.
+#[derive(Debug, Clone)]
+struct UnusedMacroDef {
+    name: String,
+    file: String,
+    line: usize,
+    col: usize,
+    config: crate::common::error::WarningConfig,
+    used: bool,
+    active: bool,
+}
+
 pub struct Preprocessor {
     pub(super) macros: MacroTable,
+    unused_macro_defs: Vec<UnusedMacroDef>,
+    active_unused_macros: FxHashMap<String, usize>,
+    /// Nesting depth of `#include`/force-include preprocessing.  GCC's
+    /// `-Wunused-macros` only reports macros defined in the main source file,
+    /// never definitions inherited from headers or the command line.
+    include_depth: usize,
     /// GNU `#assert` predicate/answer table, seeded with the target's
     /// predefined assertions (GCC target sources) by `set_target`.
     pub(super) assertions: super::assertions::AssertionTable,
@@ -213,6 +231,9 @@ impl Preprocessor {
         super::utils::set_gnu_dialect(true);
         let mut pp = Self {
             macros: MacroTable::new(),
+            unused_macro_defs: Vec::new(),
+            active_unused_macros: FxHashMap::default(),
+            include_depth: 0,
             // Default arch mirrors the predefined-macro default; set_target
             // replaces the table for other targets.
             assertions: super::assertions::AssertionTable::for_target("x86_64"),
@@ -265,6 +286,7 @@ impl Preprocessor {
         // Emit initial line marker for the main file
         let line_marker = format!("# 1 \"{}\"\n", self.filename);
         let main_output = self.preprocess_source(source, false);
+        self.finalize_all_unused_macros();
         // Prepend any output from force-included files (e.g., pragma synthetic tokens)
         let (result, prefix_lines) = if self.force_include_output.is_empty() {
             let prefix_lines = line_marker
@@ -295,7 +317,10 @@ impl Preprocessor {
     /// Process source code from an included file. Same pipeline as preprocess()
     /// but saves/restores the conditional stack and skips pending_injections.
     pub(super) fn preprocess_included(&mut self, source: &str) -> String {
-        self.preprocess_source(source, true)
+        self.include_depth += 1;
+        let output = self.preprocess_source(source, true);
+        self.include_depth -= 1;
+        output
     }
 
     /// Unified preprocessing pipeline for both top-level and included sources.
@@ -400,6 +425,10 @@ impl Preprocessor {
         }
 
         for (line_num, line) in source.lines().enumerate() {
+            // A macro expanded or queried on the previous line was used;
+            // consume that record before a #define/#undef on this line can
+            // finalize an unused definition.
+            self.mark_used_macros();
             // Execute `_Pragma` operators queued by the previous line's macro
             // expansion BEFORE processing this line, so their effects (C99
             // §6.10.9) apply in source order relative to directives.
@@ -749,6 +778,7 @@ impl Preprocessor {
 
         // Pragmas queued by the final line's expansion.
         self.drain_expansion_effects();
+        self.mark_used_macros();
 
         // Flush any remaining pending line
         if !pending_line.is_empty() {
@@ -1267,11 +1297,112 @@ impl Preprocessor {
     }
 
     pub(super) fn push_warning(&mut self, warning: PreprocessorDiagnostic) {
-        self.warning_configs
-            .push(self.diagnostic_pragmas.current.clone());
+        let config = self.diagnostic_pragmas.current.clone();
+        self.push_warning_with_config(warning, config);
+    }
+
+    /// `-Wendif-labels` (on by default) diagnoses extra tokens after `#else`
+    /// and `#endif`, including in skipped conditional groups.  The column is
+    /// the first extra token in the original source line.
+    fn report_extra_directive_tokens(
+        &mut self,
+        keyword: &str,
+        rest: &str,
+        line: &str,
+        line_num: usize,
+        col: usize,
+    ) {
+        let extra = rest.trim();
+        if extra.is_empty()
+            || !self
+                .diagnostic_pragmas
+                .current
+                .is_enabled(crate::common::error::WarningKind::EndifLabels)
+            || (self.current_file_is_system_header()
+                && !self.diagnostic_pragmas.current.system_headers_enabled())
+        {
+            return;
+        }
+        let hash_len = hash_token_len(line.as_bytes());
+        let after_intro = line.get(hash_len..).unwrap_or("");
+        let kw_offset = hash_len
+            + after_intro
+                .len()
+                .saturating_sub(after_intro.trim_start().len());
+        let kw_end = kw_offset + keyword.len();
+        let rel = line
+            .get(kw_end..)
+            .and_then(|tail| tail.find(extra))
+            .unwrap_or(0);
+        let leading = col.saturating_sub(1 + hash_len);
+        let extra_col = leading + kw_end + rel + 1;
+        self.push_warning(PreprocessorDiagnostic {
+            kind: Some(crate::common::error::WarningKind::EndifLabels),
+            file: self.current_file(),
+            line: line_num.max(1),
+            col: extra_col,
+            message: format!("extra tokens at end of '#{keyword}' directive"),
+        });
+    }
+
+    fn push_warning_with_config(
+        &mut self,
+        warning: PreprocessorDiagnostic,
+        config: crate::common::error::WarningConfig,
+    ) {
+        self.warning_configs.push(config);
         self.diagnostic_order
             .push(PreprocessorDiagnosticIndex::Warning(self.warnings.len()));
         self.warnings.push(warning);
+    }
+
+    fn mark_used_macros(&mut self) {
+        let used = self.macros.take_used_macros();
+        for name in used {
+            if let Some(&index) = self.active_unused_macros.get(&name)
+                && let Some(def) = self.unused_macro_defs.get_mut(index)
+            {
+                def.used = true;
+            }
+        }
+    }
+
+    fn finalize_unused_macro(&mut self, name: &str) {
+        let Some(index) = self.active_unused_macros.remove(name) else {
+            return;
+        };
+        let Some(def) = self.unused_macro_defs.get_mut(index) else {
+            return;
+        };
+        def.active = false;
+        if def.used
+            || !def
+                .config
+                .is_enabled(crate::common::error::WarningKind::UnusedMacros)
+        {
+            return;
+        }
+        let warning = PreprocessorDiagnostic {
+            kind: Some(crate::common::error::WarningKind::UnusedMacros),
+            file: def.file.clone(),
+            line: def.line,
+            col: def.col,
+            message: format!("macro '{}' is not used", def.name),
+        };
+        let config = def.config.clone();
+        self.push_warning_with_config(warning, config);
+    }
+
+    fn finalize_all_unused_macros(&mut self) {
+        let names: Vec<String> = self
+            .unused_macro_defs
+            .iter()
+            .filter(|def| def.active)
+            .map(|def| def.name.clone())
+            .collect();
+        for name in names {
+            self.finalize_unused_macro(&name);
+        }
     }
 
     pub(super) fn push_pragma_diagnostic(&mut self, diagnostic: PragmaDiagnostic) {
@@ -1304,6 +1435,17 @@ impl Preprocessor {
             .last()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| self.filename.clone())
+    }
+
+    /// Whether the current diagnostic location is inside a system header.
+    /// Besides the path-shape fallback for GCC/LLVM/system trees, honour the
+    /// actual include search class: the bundled `include/` directory and
+    /// explicit `-isystem` directories are system headers even when they do
+    /// not live under `/usr/include` or `/usr/lib/gcc`.
+    fn current_file_is_system_header(&self) -> bool {
+        let file = self.current_file();
+        crate::common::error::is_system_header_path(&file)
+            || self.is_system_directory(std::path::Path::new(&file))
     }
 
     /// Take macro expansion metadata collected during preprocessing.
@@ -1629,10 +1771,16 @@ impl Preprocessor {
                 return None;
             }
             "else" => {
+                if self.conditionals.parent_active() {
+                    self.report_extra_directive_tokens("else", rest, line, line_num, col);
+                }
                 self.conditionals.handle_else();
                 return None;
             }
             "endif" => {
+                if self.conditionals.parent_active() {
+                    self.report_extra_directive_tokens("endif", rest, line, line_num, col);
+                }
                 self.conditionals.handle_endif();
                 return None;
             }
@@ -1863,6 +2011,32 @@ impl Preprocessor {
             }
         };
         if let Some(mut def) = parsed {
+            let name_col = rest_offset + 1;
+            // GCC diagnoses an unused earlier definition before the
+            // redefinition warning, even though both are discovered here.
+            self.finalize_unused_macro(&def.name);
+            // A genuine replacement of an existing macro is diagnosed;
+            // repeating an identical definition is silent, and query operators
+            // keep their existing special handling below.
+            let is_query = super::macro_defs::is_gcc_query_operator(&def.name);
+            if !is_query {
+                let differs = match self.macros.get(&def.name) {
+                    Some(previous) => !previous.same_definition(&def),
+                    None => self.macros.is_defined(&def.name),
+                };
+                if differs
+                    && !(self.current_file_is_system_header()
+                        && !self.diagnostic_pragmas.current.system_headers_enabled())
+                {
+                    self.push_warning(PreprocessorDiagnostic {
+                        kind: None,
+                        file: self.current_file(),
+                        line: line_num,
+                        col: name_col,
+                        message: format!("'{}' redefined", def.name),
+                    });
+                }
+            }
             let body_offset = rest_offset + rest.trim_end().len() - def.body.len();
             def.paste_origins = self.macros.source_prefix_origins(&def.body, body_offset);
             self.validate_macro_stringize(&def, line_num, col);
@@ -1900,7 +2074,32 @@ impl Preprocessor {
                     });
                 }
             }
+            let tracked_name = def.name.clone();
             self.macros.define(def);
+            // Only record definitions made in the main file while
+            // -Wunused-macros is active.  GCC never diagnoses a macro defined
+            // under `diagnostic ignored`, before the option was enabled, or in
+            // an included/force-included header, and this keeps the common
+            // path allocation-free.
+            if self.include_depth == 0
+                && self
+                    .diagnostic_pragmas
+                    .current
+                    .is_enabled(crate::common::error::WarningKind::UnusedMacros)
+            {
+                let config = self.diagnostic_pragmas.current.clone();
+                let index = self.unused_macro_defs.len();
+                self.unused_macro_defs.push(UnusedMacroDef {
+                    name: tracked_name.clone(),
+                    file: self.current_file(),
+                    line: line_num,
+                    col: name_col,
+                    config,
+                    used: false,
+                    active: true,
+                });
+                self.active_unused_macros.insert(tracked_name, index);
+            }
         }
     }
 
@@ -1995,6 +2194,7 @@ impl Preprocessor {
                 message: format!("undefining '{name}'"),
             });
         }
+        self.finalize_unused_macro(name);
         self.macros.undefine(name);
         let after = trimmed[name.len()..].trim_start();
         if !after.is_empty() {
@@ -2188,6 +2388,7 @@ impl Preprocessor {
 
     fn handle_ifdef(&mut self, rest: &str, negate: bool) {
         let name = rest.split_whitespace().next().unwrap_or("");
+        self.macros.mark_used(name);
         let defined = self.macros.is_defined(name);
         let condition = if negate { !defined } else { defined };
         self.conditionals.push_if(condition);
@@ -2243,6 +2444,7 @@ impl Preprocessor {
     /// group of the conditional was taken, like `#elif`'s expression.
     fn handle_elifdef(&mut self, rest: &str, negate: bool) {
         let name = rest.split_whitespace().next().unwrap_or("");
+        self.macros.mark_used(name);
         let defined = self.macros.is_defined(name);
         self.conditionals.handle_elif(defined != negate);
     }

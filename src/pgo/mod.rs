@@ -377,6 +377,12 @@ pub fn init_pgo_profile(path: Option<&str>) {
                 }
                 x
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // An absent lccc profile is reported through the GCC-compatible
+                // -Wmissing-profile diagnostic instead of a second native
+                // "no profile files"/"No such file" warning line.
+                ProfileData::default()
+            }
             Err(e) => {
                 lccc::cli::stderr_line(format_args!(
                     "lccc: PGO warning: {} -- continuing without profile",

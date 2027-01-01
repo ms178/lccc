@@ -24,7 +24,7 @@ lccc=${CCC:-${LCCC_FASTBUILD_BIN:-target/fastbuild/lccc}}
 gcc16=${GCC_SIGN_CMOV:-${GCC16:-gcc-16}}
 clang=${CLANG_SIGN_CMOV:-${CLANG:-clang}}
 icx=${ICX_SIGN_CMOV:-${LCCC_ICX_BIN:-${ICX:-}}}
-icx_prefix=${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.2}
+icx_prefix=${LCCC_ICX_PREFIX:-$HOME/.cache/intel-icx-2026.3}
 
 # Local researchers can opt into the authenticated snapshot provisioner.  A
 # hosted runner already exports LCCC_ICX_BIN from its dedicated ICX job, so the

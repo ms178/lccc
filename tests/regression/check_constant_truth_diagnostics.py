@@ -193,7 +193,7 @@ ORACLE_AUXILIARY = {("gcc", "case_entry_after_return"): ["-Wswitch-unreachable"]
 REFERENCE_RETURN_COUNTS = {
     ("clang", "constant_p_stmt_expr_is_unevaluated"): 0,
     ("clang", "classify_type_stmt_expr_is_unevaluated"): 0,
-    # Authenticated hosted ICX2026.2 job 126327106993, O0 and O2.
+    # Authenticated hosted ICX2026.3 job 126327106993, O0 and O2.
     # These are observed diagnostic defects, not inferred from Clang.
     ("icx", "constant_p_stmt_expr_is_unevaluated"): 0,
     ("icx", "classify_type_stmt_expr_is_unevaluated"): 0,
@@ -264,14 +264,14 @@ def main():
     parser.add_argument("--icx", default=os.environ.get("ICX"))
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    for compiler, pattern in [(args.gcc, r"16\.2\."), (args.clang, r"23\.1\.7\b")]:
+    for compiler, pattern in [(args.gcc, r"16\.2\."), (args.clang, r"23\.1\.8\b")]:
         version = run([compiler, "--version"])
         if version.returncode or not re.search(pattern, version.stdout.splitlines()[0]):
             parser.error(f"wrong or unavailable oracle: {compiler}: {version.stdout} {version.stderr}")
     if args.icx:
         version = run([args.icx, "--version"])
-        if version.returncode or not re.search(r"2026\.2\b", version.stdout):
-            parser.error("ICX must be authenticated 2026.2 (provision with ensure_icx_2026.sh)")
+        if version.returncode or not re.search(r"2026\.3\b", version.stdout):
+            parser.error("ICX must be authenticated 2026.3 (provision with ensure_icx_2026.sh)")
     records = []
     with tempfile.TemporaryDirectory(prefix="lccc-typed-truth-") as temporary:
         source = Path(temporary) / "case.c"

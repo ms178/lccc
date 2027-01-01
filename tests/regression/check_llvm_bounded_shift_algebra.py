@@ -25,8 +25,8 @@ def main():
     args = parser.parse_args()
     if run([args.gcc, "-dumpfullversion"]).decode().strip() != "16.2.0":
         raise ValueError("exact GCC 16.2.0 reference required")
-    if args.clang and run([args.clang, "-dumpversion"]).decode().strip() != "23.1.7":
-        raise ValueError("exact Clang 23.1.7 reference required")
+    if args.clang and run([args.clang, "-dumpversion"]).decode().strip() != "23.1.8":
+        raise ValueError("exact Clang 23.1.8 reference required")
     env = os.environ | {"CCC_VERIFY_IR": "abort", "CCC_VALIDATE_SSA": "1", "CCC_VERIFY_REGALLOC": "1"}
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)

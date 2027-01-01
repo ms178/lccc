@@ -35,11 +35,11 @@ Online (default):
     even when the version string does not move.
 
 There are NO intentional version exceptions. The refreshed
-`harness-cache-9` tag is published from the current installers, so every lock
-entry -- including Clang 23.1.7, GDB 18.1, QEMU 11.1.3 and relocs 7.3.1 -- is
-compared against the pin its own enforcing file states. The retired Rust 1.97.0
-MSRV payload, Clang 23.1.4, QEMU 11.1.2 and relocs v7.3 blobs were deleted
-along with the obsolete `harness-cache-7` tag and the superseded release asset;
+`harness-cache-10` tag is published from the current installers, so every lock
+entry -- including Clang 23.1.8, GDB 18.1, QEMU 11.2.0, relocs 7.4, Arm XML
+2026-12 and ICX 2026.3 -- is compared against the pin its own enforcing file
+states. The retired Rust 1.97.0/1.99.1 payloads, Clang 23.1.7, QEMU 11.1.3
+and relocs v7.3.1 blobs were removed along with the superseded release assets;
 the offline half additionally refuses any lock entry whose filename names one
 of those retired versions, so an exception cannot creep back in silently.
 The only informational row left is a compatibility snapshot:
@@ -179,13 +179,13 @@ def offline_problems(pins):
         problems.append('agent-cache-lock.json is missing')
     else:
         agent = json.loads(AGENT_LOCK.read_text())
-        if agent.get('tag') != 'harness-cache-9':
+        if agent.get('tag') != 'harness-cache-10':
             problems.append(f"agent-cache-lock.json names tag {agent.get('tag')!r}, "
-                            "expected 'harness-cache-9'")
+                            "expected 'harness-cache-10'")
         tools = agent.get('tools', {})
         # Every published payload must match the pin its own enforcing file
         # states. There are no superseded exceptions: the refreshed cache was
-        # published from the current installers, including Clang 23.1.7 and
+        # published from the current installers, including Clang 23.1.8 and
         # GDB 18.1.
         for package in ('gcc', 'binutils', 'rust', 'mold', 'arm-a64-xml',
                         'clang', 'qemu', 'kernel-relocs', 'gdb'):
@@ -196,7 +196,9 @@ def offline_problems(pins):
             expect(package, entry.get('version', ''), 'agent-cache-lock.json')
         # A cache is an input contract: refuse retired bytes by name and by
         # version, so a future publisher cannot silently reintroduce them.
-        obsolete = ('1.97.0', '23.1.4', '23.1.5', '23.1.6', '11.1.2', 'v7.3-x86_64', '2.42.1')
+        obsolete = ('1.97.0', '1.99.1', '23.1.4', '23.1.5', '23.1.6', '23.1.7',
+                    '11.1.2', '11.1.3', 'v7.3-x86_64', '7.3.1', '3.28.0',
+                    '2026.2', '2026-09', '2.42.1')
         for name, spec in tools.items():
             if any(token in spec.get('file', '') for token in obsolete):
                 problems.append(f'agent-cache-lock.json: {name} names an obsolete payload '
@@ -473,8 +475,14 @@ def upstream_latest(pins):
         # Arm publishes no catalogue API; the pinned permalink must exist
         # and no later monthly permalink may.  (Arm ISA XML releases are
         # named by their release month.)
+        # The 2026-12 release was published as ISA_A64_xml_A_profile-2026-12_na;
+        # older releases were _md.  Probe the pinned filename first, then the
+        # matching suffix for later months.
+        url = _one("scripts/ensure_arm_a64_xml.sh",
+                   r'^ARM_XML_URL="(.*)"$', "ARM_XML_URL")
+        suffix = "_na" if url.endswith("_na.tar.gz") else "_md"
         base = ("https://developer.arm.com/-/cdn-downloads/permalink/"
-                "Exploration-Tools-A64-ISA/ISA_A64/ISA_A64_xml_A_profile-{}_md.tar.gz")
+                f"Exploration-Tools-A64-ISA/ISA_A64/ISA_A64_xml_A_profile-{{}}{suffix}.tar.gz")
         if not _head_ok(base.format(pins["arm-a64-xml"])):
             rows.append(("arm-a64-xml", "PINNED-PERMALINK-404", base.format(pins["arm-a64-xml"])))
             return

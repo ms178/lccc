@@ -7,7 +7,7 @@ IR unit tests prove the shape of one transform; they cannot prove that dozens
 of different `cond ? *p : *q` programs still compute the same answer after the
 pass runs.  This harness GENERATES those programs from a fixed seed, compiles
 each translation unit with LCCC (pass ON and OFF), GCC 16.2, Clang 23.1.5 and,
-when available, authenticated ICX 2026.2, at -O0/-O2/-O3, executes every binary
+when available, authenticated ICX 2026.3, at -O0/-O2/-O3, executes every binary
 on the host CPU and requires byte-identical stdout.
 
 It also quantifies the profitability rule.  `LCCC_DUMP_IR=1` writes the FINAL
@@ -476,7 +476,7 @@ def verify(
     if len(pairs) != expected_pairs:
         raise MatrixError("duplicate or missing oracle/level pair")
     if require_icx and not any(r["oracle"] == "icx2026" for r in receipts):
-        raise MatrixError("--require-icx was set but ICX 2026.2 did not run")
+        raise MatrixError("--require-icx was set but ICX 2026.3 did not run")
     expected_sha = receipts[0]["stdout_sha256"]
     for r in receipts:
         if r["stdout_sha256"] != expected_sha:
@@ -569,13 +569,13 @@ def main() -> int:
     ap.add_argument("--lccc", default="target/fastbuild/lccc")
     ap.add_argument("--gcc", help="GCC 16.2 binary (default $GCC16 / $CC / gcc-16)")
     ap.add_argument(
-        "--clang", help="Clang 23.1.7 binary (default $CLANG23 / $CLANG / clang-23)"
+        "--clang", help="Clang 23.1.8 binary (default $CLANG23 / $CLANG / clang-23)"
     )
     ap.add_argument(
-        "--icx", help="ICX 2026.2 binary (default $ICX / $LCCC_ICX_BIN / icx)"
+        "--icx", help="ICX 2026.3 binary (default $ICX / $LCCC_ICX_BIN / icx)"
     )
     ap.add_argument(
-        "--require-icx", action="store_true", help="fail if ICX 2026.2 is absent"
+        "--require-icx", action="store_true", help="fail if ICX 2026.3 is absent"
     )
     args = ap.parse_args()
     if args.self_test:
@@ -595,11 +595,11 @@ def main() -> int:
         if not gcc:
             raise MatrixError("GCC 16.2 oracle not found")
         if not clang:
-            raise MatrixError("Clang 23.1.7 oracle not found")
+            raise MatrixError("Clang 23.1.8 oracle not found")
         icx = resolve(compiler_path(args.icx, "ICX", "LCCC_ICX_BIN") or "icx")
         versions = {
             "gcc16": require_version("GCC", gcc, r"16\.2\.0"),
-            "clang23": require_version("Clang", clang, r"23\.1\.7"),
+            "clang23": require_version("Clang", clang, r"23\.1\.8"),
         }
         oracles: list[tuple[str, str, bool]] = [
             ("lccc_on", lccc, False),
@@ -609,12 +609,12 @@ def main() -> int:
         ]
         skipped: list[str] = []
         if icx:
-            versions["icx2026"] = require_version("ICX", icx, r"2026\.2")
+            versions["icx2026"] = require_version("ICX", icx, r"2026\.3")
             oracles.append(("icx2026", icx, False))
         else:
             skipped.append("icx2026")
             if args.require_icx:
-                raise MatrixError("--require-icx was set but ICX 2026.2 is absent")
+                raise MatrixError("--require-icx was set but ICX 2026.3 is absent")
 
         full_src, shapes = build_source(args.cases)
         independent_src, _ = build_source(

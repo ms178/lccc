@@ -104,7 +104,7 @@ def main():
     parser.add_argument("--baseline", required=True, help="immutable pre-change compiler, not whole-pass disable")
     parser.add_argument("--gcc", default="gcc-16")
     parser.add_argument("--clang", required=True)
-    parser.add_argument("--icx", help="authenticated Intel PPA 2026.2.x snapshot; never a substitute version")
+    parser.add_argument("--icx", help="authenticated Intel PPA 2026.3.x snapshot; never a substitute version")
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     parser.add_argument("--modes", nargs="+", choices=tuple(MODES), default=["scalar", "batch"])
     parser.add_argument("--pairs", type=int, default=21)
@@ -126,12 +126,12 @@ def main():
     env.update(CCC_VERIFY_IR="abort", CCC_VALIDATE_SSA="1", CCC_VERIFY_REGALLOC="1")
     if run([args.gcc, "-dumpfullversion"], env).strip() != "16.2.0":
         raise ValueError("exact GCC 16.2.0 is required")
-    if run([args.clang, "-dumpversion"], env).strip() != "23.1.7":
-        raise ValueError("exact Clang 23.1.7 is required")
+    if run([args.clang, "-dumpversion"], env).strip() != "23.1.8":
+        raise ValueError("exact Clang 23.1.8 is required")
     compilers = dict(zip(LABELS, (args.baseline, args.candidate, args.baseline, args.gcc, args.clang)))
     if args.icx:
-        if not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"], env)):
-            raise ValueError("ICX 2026.2.x is required")
+        if not re.search(r"\b2026\.3(?:\.\d+)?\b", run([args.icx, "--version"], env)):
+            raise ValueError("ICX 2026.3.x is required")
         compilers["icx"] = args.icx
     summary = [f"Native synthetic kernel pricing; affinity={cpu}; pairs={args.pairs}; repetitions={args.repetitions}.",
                "Clock: CLOCK_MONOTONIC_RAW; one full warmup; all elements checked before timing.",

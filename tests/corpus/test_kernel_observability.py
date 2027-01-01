@@ -3,7 +3,9 @@
 import hashlib
 import os
 from pathlib import Path
-import shutil
+import io
+import re
+import tarfile
 import subprocess
 import tempfile
 import unittest
@@ -24,53 +26,62 @@ def executable(path, text):
 
 
 class QemuProvisioning(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("dpkg-deb"), "requires dpkg-deb")
+    @staticmethod
+    def make_archive(path: Path, *, version: str = "11.2.0",
+                     firmware: tuple[str, ...] = FIRMWARE) -> None:
+        """Write a tiny static-QEMU-shaped archive for real extraction tests."""
+        root = f"qemu-system-{version}-x86_64"
+        binary = """#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' 'QEMU emulator version 11.2.0 (fixture)' ;;
+    -machine) printf '%s\n' 'Supported machines are:' 'pc                   Standard PC' ;;
+    -cpu) printf '%s\n' 'Available CPUs:' 'qemu64               (alias configured by machine type)' ;;
+    *) exit 5 ;;
+esac
+"""
+        files = {
+            f"{root}/bin/qemu-system-x86_64": (binary, 0o755),
+            f"{root}/PIN": ("fixture\n", 0o644),
+        }
+        for filename in firmware:
+            files[f"{root}/share/qemu/{filename}"] = (filename, 0o644)
+        with tarfile.open(path, "w:xz") as archive:
+            for name, (content, mode) in sorted(files.items()):
+                data = content.encode()
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                member.mode = mode
+                archive.addfile(member, io.BytesIO(data))
+
+    @staticmethod
+    def patched_script(base: Path, sha256: str) -> Path:
+        source = PROVISION.read_text()
+        patched, count = re.subn(r"(?m)^QEMU_SHA256=[0-9a-f]{64}$",
+                                 f"QEMU_SHA256={sha256}", source)
+        if count != 1:
+            raise AssertionError("ensure_qemu_system.sh QEMU_SHA256 pin not found exactly once")
+        fixture = base / "provision.sh"
+        fixture.write_text(patched)
+        return fixture
+
     def test_cold_and_warm_machine_outputs_and_pin_verification(self):
-        # Substitute only the package pin in a temporary copy. Package hashing,
-        # extraction, firmware assembly, loader wrapper and publication run for real.
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cache = base / "cache with spaces"
             cache.mkdir()
-            payload = base / "package"
-            (payload / "DEBIAN").mkdir(parents=True)
-            (payload / "DEBIAN/control").write_text(
-                "Package: lccc-qemu-fixture\nVersion: 1\nArchitecture: all\n"
-                "Maintainer: LCCC <test@example.invalid>\nDescription: Test fixture\n"
-            )
-            executable(payload / "usr/lib64/ld-linux-x86-64.so.2", "#!/bin/sh\nshift 2\nexec \"$@\"\n")
-            executable(payload / "usr/bin/qemu-system-x86_64", """#!/bin/sh
-case "$1" in
-    --version) printf '%s\\n' 'QEMU emulator version 11.1.3 (fixture)' ;;
-    -machine) printf '%s\\n' 'pc machine'; yes 'other machines' | head -n 20000 ;;
-    -cpu) printf '%s\\n' 'qemu64 CPU'; yes 'other CPUs' | head -n 20000 ;;
-    *) exit 5 ;;
-esac
-""")
-            for i, filename in enumerate(FIRMWARE):
-                firmware = payload / "usr/share" / ("qemu" if i else "seabios") / filename
-                firmware.parent.mkdir(parents=True, exist_ok=True)
-                firmware.write_text(filename)
-            archive = cache / "qemu-fixture.deb"
-            subprocess.run(["dpkg-deb", "--build", payload, archive], check=True, capture_output=True)
+            archive = cache / "qemu-system-11.2.0-x86_64.tar.xz"
+            self.make_archive(archive)
             blob = archive.read_bytes()
-            source = PROVISION.read_text()
-            before, pins_and_rest = source.split("PINS=$(cat <<'TABLE'\n", 1)
-            _, after = pins_and_rest.split("\nTABLE\n)", 1)
-            fixture = base / "provision.sh"
-            fixture.write_text(
-                before + "PINS=$(cat <<'TABLE'\n"
-                + f"fixture\t1\tpool/{archive.name}\t{len(blob)}\t{hashlib.sha256(blob).hexdigest()}\tunused"
-                + "\nTABLE\n)" + after
-            )
-            # Force all network attempts to fail immediately, even for bad pins.
+            fixture = self.patched_script(base, hashlib.sha256(blob).hexdigest())
+            # Force all network attempts to fail immediately, even on a bad pin.
             executable(base / "bin/curl", "#!/bin/sh\nexit 42\n")
-            env = dict(os.environ, QEMU_DL_DIR=str(cache), PATH=f"{base / 'bin'}:{os.environ['PATH']}")
+            env = dict(os.environ, QEMU_DL_DIR=str(cache),
+                       PATH=f"{base / 'bin'}:{os.environ['PATH']}")
 
             def provision(mode, prefix):
                 return subprocess.run(
-                    ["bash", fixture, prefix, mode], env=env, capture_output=True, text=True,
-                    timeout=20,
+                    ["bash", str(fixture), prefix, mode], env=env,
+                    capture_output=True, text=True, timeout=30,
                 )
 
             prefix = base / "a 'quoted' prefix"
@@ -87,8 +98,9 @@ esac
                     + 'printf "%s\\n" "$QEMU" "$QEMU_DATA_DIR" "$QEMU_ROM_DIR" "$QEMU_BIOS_DIR"',
                 ], text=True).splitlines()
                 self.assertEqual(values, [
-                    f"{env_prefix}/bin/qemu-system-x86_64", f"{env_prefix}/share/qemu",
-                    f"{env_prefix}/share/qemu", f"{env_prefix}/share/seabios",
+                    f"{env_prefix}/bin/qemu-system-x86_64",
+                    f"{env_prefix}/share/qemu", f"{env_prefix}/share/qemu",
+                    f"{env_prefix}/share/seabios",
                 ])
             sentinel = base / "keep-this-directory" / "important.txt"
             sentinel.parent.mkdir()
@@ -106,6 +118,35 @@ esac
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(corrupt.exists())
             self.assertEqual(result.stdout, "")
+
+    def test_missing_firmware_is_rejected_at_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cache = base / "cache"
+            cache.mkdir()
+            archive = cache / "qemu-system-11.2.0-x86_64.tar.xz"
+            self.make_archive(archive, firmware=FIRMWARE[:-1])
+            fixture = self.patched_script(base, hashlib.sha256(archive.read_bytes()).hexdigest())
+            executable(base / "bin/curl", "#!/bin/sh\nexit 42\n")
+            env = dict(os.environ, QEMU_DL_DIR=str(cache),
+                       PATH=f"{base / 'bin'}:{os.environ['PATH']}")
+            prefix = base / "install"
+            result = subprocess.run(
+                ["bash", str(fixture), str(prefix), "--print-bin"], env=env,
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("failed acceptance checks", result.stderr)
+            self.assertFalse(prefix.exists())
+            self.assertEqual(result.stdout, "")
+
+    def test_self_test_passes(self):
+        result = subprocess.run(
+            ["bash", str(PROVISION), "--self-test"], capture_output=True,
+            text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("self-test PASS", result.stdout)
 
 
 class ObjtoolCensus(unittest.TestCase):

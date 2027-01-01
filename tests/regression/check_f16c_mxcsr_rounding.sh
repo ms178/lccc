@@ -13,7 +13,7 @@
 #      diagnostic and a nonzero exit; 255 compiles. These are the rules GCC 16.2
 #      applies (both reject the same three programs).
 #   3. _cvtsh_ss and _cvtss_sh require -mf16c: without it the build fails.
-#   4. Informational only, not gated: GCC 16.2 and Clang 23.1.7 run the same
+#   4. Informational only, not gated: GCC 16.2 and Clang 23.1.8 run the same
 #      program. GCC -O2 and Clang -O2 are wrong on it (measured in the commit
 #      that added this gate); the numbers are printed so the difference stays
 #      visible.

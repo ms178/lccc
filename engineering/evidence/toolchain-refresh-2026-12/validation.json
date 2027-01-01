@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "date": "2027-01-01",
+  "branch": "backlog/toolchain-refresh-25",
+  "base_commit": "bcaefa41c",
+  "prior_commit": "b95eafad7",
+  "lccc_sha256": "1fcde9953a0a1ccafb80f5a04079d554412573df814423ed65b1d5f89e47ef81",
+  "gcc_host": "16.2.1",
+  "gcc_oracle": "16.2.0",
+  "focused_gate": {
+    "script": "tests/regression/check_toolchain_refresh_25.py",
+    "host_passed_checks": 129,
+    "oracle_passed_checks": 129,
+    "selftest": "PASS",
+    "host_result": "PASS",
+    "oracle_result": "PASS",
+    "wrapper_mutation_control": {
+      "mutation": "return ../lib for -print-multi-os-directory",
+      "exit_code": 1,
+      "detected": true
+    }
+  },
+  "related_local_checks": {
+    "check_warning_compat_selftest": "PASS",
+    "check_warning_compat": "PASS (33 kinds, 428 cases; 89 precision programs; 3 skips; 7 GCC-only known-gap lines)",
+    "check_warning_precedence_oracle": "PASS",
+    "check_pgo_io": "PASS (75/75)",
+    "run_pgo_roundtrip": "PASS",
+    "check_asm_constraints": "PASS (21 rows x 2 modes)",
+    "check_enum_forward_abi_version_gate": "PASS (20260301 accepted, 20260201 rejected; wrapper compile path forwarded to GCC oracle locally because ICX is unavailable)",
+    "check_driver_queries_oracle": "PASS",
+    "check_driver_option_contract_skip_trapv": "PASS",
+    "lccc_options_inventory_check": "PASS (64/64 rows)",
+    "check_x86_zmm_homes": "PASS (9 shapes; 132 corpus tests; 24 programs, 192 builds)",
+    "check_fma_digit_permutation": "PASS (54 FMA rows)",
+    "rootfs_write_policy": "PASS",
+    "audit_census": "PASS (fns_over_300 232, baseline 232)",
+    "targeted_ci_regression_tests": "PASS (115 corpus unittest cases; 3 AVX corpus tests)",
+    "clippy_policy": "PASS",
+    "ci_gate_parity": "PASS (710 commands, 83 contracts)",
+    "ci_lane_plan": "PASS",
+    "ci_lane_split": "PASS",
+    "ci_workflow_shell": "PASS",
+    "cargo_fmt_check": "PASS",
+    "cargo_test_all_targets": "PASS (11203 passed, 0 failed, 10 ignored)",
+    "emission_is_deterministic_control": "PASS (explicit SSE2 and V3 ISA emission; 2x corpus, no process-global dependency)"
+  },
+  "deferred": [
+    "semantic warning emitters: -Wredundant-decls, -Wmissing-variable-declarations, -Wdeclaration-after-statement, -Woverride-init, -Wmissing-braces, -Wtype-limits, -Wdouble-promotion, -Wimplicit-fallthrough emission, -Wlong-long",
+    "C90/pedantic diagnostic parity",
+    "attribute argument validation",
+    "valid AutoFDO import and GCC .gcda import",
+    "PGO architecture redesign and profile-format documentation audit",
+    "immutable harness-cache-11 refresh to Rust 1.101.0 + mold 3.1.0",
+    "complete GP-17 inline-asm matrix and GP-21 installation/sysroot query matrix"
+  ]
+}

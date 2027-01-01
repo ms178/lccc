@@ -112,10 +112,10 @@ def main():
                   for k, p in compilers.items()}
     if checked([compilers['gcc'], '-dumpfullversion'], env).strip() != '16.2.0':
         raise ValueError('requires GCC 16.2.0')
-    if checked([compilers['clang'], '-dumpversion'], env).strip() != '23.1.7':
-        raise ValueError('requires Clang 23.1.7')
-    if args.icx and not re.search(r'Compiler 2026\.2(?:\.\d+)?\b', identities['icx']['version']):
-        raise ValueError('requires Intel PPA ICX 2026.2')
+    if checked([compilers['clang'], '-dumpversion'], env).strip() != '23.1.8':
+        raise ValueError('requires Clang 23.1.8')
+    if args.icx and not re.search(r'Compiler 2026\.3(?:\.\d+)?\b', identities['icx']['version']):
+        raise ValueError('requires Intel PPA ICX 2026.3')
     cpu = min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cpu})
     flags = ['-std=gnu17', '-Wall', '-Wextra', '-Werror', '-fno-pie', '-fno-pic']

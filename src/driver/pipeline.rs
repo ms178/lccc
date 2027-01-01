@@ -826,8 +826,16 @@ pub struct Driver {
     pub(super) pthread: bool,
     /// PGO: profile generation directory/file (from -fprofile-generate[=path])
     pub(super) pgo_generate: Option<String>,
-    /// PGO: profile use path (from -fprofile-use[=path], -fprofile-use, -fbranch-probabilities, -fauto-profile)
+    /// PGO: profile use path (from -fprofile-use[=path], -fprofile-use, -fbranch-probabilities)
     pub(super) pgo_use: Option<String>,
+    /// Whether `pgo_use` came from a bare `-fprofile-use` (GCC's aux-name
+    /// mode) rather than an explicit `=DIR`/`-fprofile-dir=DIR` (mangled ABS
+    /// path mode).  The two modes name the hypothetical `.gcda` differently.
+    pub(super) pgo_use_bare: bool,
+    /// AutoFDO profile path (from `-fauto-profile[=path]`), kept separate from
+    /// lccc's `.profraw` PGO use path: AutoFDO is GCC's binary format and an
+    /// invocation asking for it must never be silently routed into `.profraw`.
+    pub(super) pgo_auto: Option<String>,
     /// PGO: counter update mode ("single" default, or "atomic"
     /// from -fprofile-update=atomic).
     pub(super) pgo_update: Option<String>,
@@ -1111,6 +1119,8 @@ impl Driver {
             pthread: false,
             pgo_generate: None,
             pgo_use: None,
+            pgo_use_bare: false,
+            pgo_auto: None,
             pgo_update: None,
         }
     }
@@ -1760,10 +1770,7 @@ impl Driver {
             // -Werror promotion applies to the syntax check too: a TU whose
             // warnings are promoted to errors must fail -fsyntax-only.
             if diagnostics.has_errors() {
-                return Err(format!(
-                    "{} error(s) (warnings promoted by -Werror)",
-                    diagnostics.error_count()
-                ));
+                return Err(self.promoted_warning_error());
             }
             if self.verbose && diagnostics.warning_count() > 0 {
                 crate::common::cli_output::stderr_line(format_args!(
@@ -3245,6 +3252,211 @@ impl Driver {
         .map(|(asm, _)| asm)
     }
 
+    /// The GCC-style auxiliary base path (without `.gcda`) for a
+    /// `-fprofile-use` translation unit, preserving the raw spelling so the
+    /// caller can distinguish absolute `-o` paths (used verbatim by GCC)
+    /// from relative ones (made absolute and `#`-mangled).  Measured against
+    /// GCC 16.2:
+    /// * compile-only uses the `-o` stem (or the input stem in the cwd);
+    /// * a link with `-o prog` appends `-<input stem>` and strips a lowercase
+    ///   `.exe` suffix; with no `-o` GCC's link output base is `a`;
+    /// * multiple inputs each get their own `-<input stem>` suffix.
+    fn pgo_aux_base_path(&self, input_file: &str) -> std::path::PathBuf {
+        let input_stem = std::path::Path::new(input_file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(input_file);
+        let compile_only = matches!(
+            self.mode,
+            CompileMode::ObjectOnly | CompileMode::AssemblyOnly
+        );
+        if self.output_path_set {
+            let out = std::path::Path::new(&self.output_path);
+            let parent = out.parent().filter(|p| !p.as_os_str().is_empty());
+            let name = if compile_only {
+                out.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&self.output_path)
+                    .to_string()
+            } else {
+                let name = out.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let stem = name.strip_suffix(".exe").unwrap_or(name);
+                format!("{}-{}", stem, input_stem)
+            };
+            match parent {
+                Some(dir) => dir.join(name),
+                None => std::path::PathBuf::from(name),
+            }
+        } else if compile_only {
+            std::path::PathBuf::from(input_stem)
+        } else {
+            std::path::PathBuf::from(format!("a-{}", input_stem))
+        }
+    }
+
+    /// GCC's computed `.gcda` path for a missing-profile diagnostic.
+    fn pgo_missing_gcda_path(&self, input_file: &str) -> (String, std::path::PathBuf) {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let aux = self.pgo_aux_base_path(input_file);
+        let mut gcda_name = aux.into_os_string();
+        gcda_name.push(".gcda");
+        let raw_gcda = std::path::PathBuf::from(gcda_name);
+        let (aux_name, aux_fs) = if raw_gcda.is_absolute() {
+            let s = raw_gcda.to_string_lossy().into_owned();
+            (s, raw_gcda)
+        } else {
+            let abs = cwd.join(&raw_gcda);
+            // GCC's coverage path mangle replaces `/` with `#` and turns a
+            // `..` component into `^` (measured: `-o ../out.o` ->
+            // `#tmp#... #^#out.gcda`; `-o ./out.o` keeps `.`).
+            let mangled = abs
+                .to_string_lossy()
+                .replace('\\', "/")
+                .split('/')
+                .map(|part| if part == ".." { "^" } else { part })
+                .collect::<Vec<_>>()
+                .join("#");
+            (mangled, abs)
+        };
+        if self.pgo_use_bare {
+            let display = aux_fs.to_string_lossy().into_owned();
+            (display, aux_fs)
+        } else {
+            let dir = self.pgo_use.as_deref().unwrap_or(".");
+            // GCC concatenates the directory prefix and the aux name with a
+            // literal `/`, preserving any trailing slashes the user supplied
+            // (measured: `-fprofile-use=dir/` -> `dir//#...`).
+            let display = format!("{}/{}", dir, aux_name);
+            let fs_path = if std::path::Path::new(dir).is_absolute() {
+                std::path::PathBuf::from(&display)
+            } else {
+                cwd.join(&display)
+            };
+            (display, fs_path)
+        }
+    }
+
+    /// Emit the code-generation-mode-only PGO diagnostics that GCC reports at
+    /// the last function definition: AutoFDO file errors and the missing
+    /// `.gcda` warning for `-fprofile-use`.  Preprocess-only and syntax-only
+    /// modes never reach this function.
+    fn emit_pgo_runtime_diagnostics(
+        &self,
+        ast: &crate::frontend::parser::ast::TranslationUnit,
+        input_file: &str,
+        diagnostics: &mut DiagnosticEngine,
+    ) -> Result<(), String> {
+        use crate::frontend::parser::ast::ExternalDecl;
+        let mut anchor: Option<crate::common::source::Span> = None;
+        let mut last_any: Option<crate::common::source::Span> = None;
+        for decl in &ast.decls {
+            match decl {
+                ExternalDecl::FunctionDef(func) => {
+                    anchor = Some(func.span);
+                    last_any = Some(func.span);
+                }
+                ExternalDecl::Declaration(d) => last_any = Some(d.span),
+                ExternalDecl::StaticAssert(s) => last_any = Some(s.span),
+                ExternalDecl::TopLevelAsm(_) => {}
+            }
+        }
+        if let Some(path) = self.pgo_auto.as_deref() {
+            let message = match std::fs::read(path) {
+                Err(_) => format!("cannot open profile file {path}"),
+                Ok(bytes) => {
+                    let word = |at: usize| -> u32 {
+                        bytes
+                            .get(at..at + 4)
+                            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                            .unwrap_or(0)
+                    };
+                    if word(0) != 0x6763_6461 {
+                        "AutoFDO profile magic number does not match".to_string()
+                    } else if word(4) != 3 {
+                        format!("AutoFDO profile version {} does not match 3", word(4))
+                    } else {
+                        // A well-formed AutoFDO header is recognized so it is
+                        // not mislabeled as a magic mismatch, then explicitly
+                        // refused: lccc does not import AutoFDO summaries.
+                        format!(
+                            "AutoFDO profile {path} is not supported by lccc (profile import is not implemented)"
+                        )
+                    }
+                }
+            };
+            diagnostics.error(
+                message,
+                anchor
+                    .or(last_any)
+                    .unwrap_or_else(crate::common::source::Span::dummy),
+            );
+            return Err(Self::REPORTED.to_string());
+        }
+        let Some(_) = self.pgo_use.as_deref() else {
+            return Ok(());
+        };
+        // A function-less TU emits no missing-profile warning in GCC.
+        let Some(span) = anchor else {
+            return Ok(());
+        };
+        // lccc's native .profraw profile satisfies the request even though GCC
+        // would look for .gcda; suppress the foreign-format warning when the
+        // profile lccc will actually load is present.
+        if let Some(path) = self.pgo_use.as_deref() {
+            let p = std::path::Path::new(path);
+            let lccc_available = if p.is_dir() {
+                std::fs::read_dir(p).is_ok_and(|it| {
+                    it.filter_map(Result::ok).any(|e| {
+                        e.path().is_file()
+                            && e.file_name()
+                                .to_str()
+                                .is_some_and(|n| n.starts_with("lccc-") && n.ends_with(".profraw"))
+                    })
+                })
+            } else {
+                p.is_file()
+            };
+            if lccc_available {
+                return Ok(());
+            }
+        }
+        let (display, fs_path) = self.pgo_missing_gcda_path(input_file);
+        if fs_path.exists() {
+            // A GCC `.gcda` file is not loadable by lccc's `.profraw` PGO
+            // pipeline; never let its mere presence suppress the warning as
+            // though a usable profile had been loaded.
+            diagnostics.warning_with_kind(
+                format!(
+                    "'{}' profile count data uses GCC .gcda format, which lccc does not load",
+                    display
+                ),
+                span,
+                crate::common::error::WarningKind::MissingProfile,
+            );
+            return Ok(());
+        }
+        diagnostics.warning_with_kind(
+            format!("'{}' profile count data file not found", display),
+            span,
+            crate::common::error::WarningKind::MissingProfile,
+        );
+        Ok(())
+    }
+
+    /// Finish a translation unit rejected only by promoted warnings.  GCC's
+    /// closing line is `cc1: all warnings being treated as errors` under plain
+    /// `-Werror` and `cc1: some warnings being treated as errors` under
+    /// selective `-Werror=<name>`; the caller suppresses its own `ccc:` line.
+    fn promoted_warning_error(&self) -> String {
+        let kind = if self.warning_config.werror_all_enabled() {
+            "all"
+        } else {
+            "some"
+        };
+        lccc::cli::stderr_line(format_args!("cc1: {kind} warnings being treated as errors"));
+        Self::REPORTED.to_string()
+    }
+
     fn parse_and_analyze_c_tu(
         &self,
         input_file: &str,
@@ -3405,7 +3617,7 @@ impl Driver {
             // Errors already emitted through diagnostic engine with source spans
             return Err(format!("{} error(s) during semantic analysis", error_count));
         }
-        let diagnostics = sema.take_diagnostics();
+        let mut diagnostics = sema.take_diagnostics();
         let sema_result = sema.into_result();
         if time_phases {
             crate::common::cli_output::stderr_line(format_args!(
@@ -3414,14 +3626,15 @@ impl Driver {
             ));
         }
 
+        // PGO/AutoFDO diagnostics observed only in code-generation modes, at
+        // the last function definition (GCC 16.2 measured).
+        self.emit_pgo_runtime_diagnostics(&ast, input_file, &mut diagnostics)?;
+
         // Check for warnings promoted to errors by -Werror / -Werror=<name>.
         // The sema pass may have returned Ok (no hard errors), but the diagnostic
         // engine may have accumulated promoted-warning-errors that should stop compilation.
         if diagnostics.has_errors() {
-            return Err(format!(
-                "{} error(s) (warnings promoted by -Werror)",
-                diagnostics.error_count()
-            ));
+            return Err(self.promoted_warning_error());
         }
 
         // Log diagnostic summary if there were any warnings
@@ -6324,6 +6537,11 @@ impl Driver {
     /// the promotion is dialect-driven, never unconditional.
     pub(crate) fn effective_warning_config(&self) -> crate::common::error::WarningConfig {
         let mut config = self.warning_config.clone();
+        if self.pgo_use.is_some() {
+            // GCC enables -Wmissing-profile as the implied default of
+            // -fprofile-use.  An explicit -Wno-missing-profile still wins.
+            config.enable_option_default(crate::common::error::WarningKind::MissingProfile);
+        }
         if self.pre_c99_dialect() {
             config.suppress_gcc162_pre_c99_defaults();
         } else {

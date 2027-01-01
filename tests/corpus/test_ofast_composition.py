@@ -33,9 +33,9 @@ opt-out of unsafe FP math must never be silently revoked by a later `-O`
 spelling. That decision is pinned here with measured oracle values instead of
 being asserted from memory.
 
-The authenticated ICX 2026.2 lane in hosted CI supplies the third comparison
+The authenticated ICX 2026.3 lane in hosted CI supplies the third comparison
 oracle that this sandbox cannot install. Measured there (2026-11-06): ICX
-2026.2 keeps `__FAST_MATH__` defined after `-Ofast -O4` / `-O9` / `-O2`,
+2026.3 keeps `__FAST_MATH__` defined after `-Ofast -O4` / `-O9` / `-O2`,
 whereas GCC 16.2, Clang 23.1.5 and LCCC withdraw it. ICX is built on an older
 LLVM base; a stale fast-math macro after the compiler has withdrawn fast-math
 codegen is a correctness hazard for source that branches on the macro, so
@@ -263,7 +263,7 @@ class OfastOptionOrder(unittest.TestCase):
 
     def test_clang_oracle_state_matches_except_the_documented_divergence(self) -> None:
         if self.clang is None:
-            self.skipTest("Clang 23.1.7 unavailable")
+            self.skipTest("Clang 23.1.8 unavailable")
         for flags, _level, expected, _gcc, clang_value in MATRIX:
             with self.subTest(flags=" ".join(flags)):
                 actual = has_fast_math_macro(self.clang, self.source, *flags)

@@ -60,20 +60,20 @@ def run(lccc, *, gcc=None, clang=None, require_cross=False, require_icx=False):
     clang_version = subprocess.check_output([*oracles[1], '--version'], text=True, timeout=30)
     if not (gcc_version == '16.2' or gcc_version.startswith('16.2.')):
         raise AssertionError(f'expected GCC 16.2, got {gcc_version}')
-    if not re.search(r'\bclang version 23\.1\.7(?:\s|$)', clang_version):
-        raise AssertionError(f'expected Clang 23.1.7, got {clang_version}')
+    if not re.search(r'\bclang version 23\.1\.8(?:\s|$)', clang_version):
+        raise AssertionError(f'expected Clang 23.1.8, got {clang_version}')
     icx = os.environ.get('LCCC_ICX_BIN') or os.environ.get('ICX')
     if icx:
         icx = shlex.split(icx)
         macros = subprocess.check_output([*icx, '-dM', '-E', '-x', 'c', '/dev/null'], text=True, timeout=30)
         version = re.search(r'^#define __INTEL_LLVM_COMPILER ([0-9]+)$', macros, re.M)
-        if not version or int(version[1]) // 100 != 202602:
-            raise AssertionError('expected ICX 2026.2.x version macro')
+        if not version or int(version[1]) // 100 != 202603:
+            raise AssertionError('expected ICX 2026.3.x version macro')
         oracles.append(icx)
     elif require_icx:
-        raise AssertionError('ICX 2026.2.x is required for this run')
+        raise AssertionError('ICX 2026.3.x is required for this run')
     else:
-        print('UNMEASURED ICX 2026.2: compiler unavailable; GCC/Clang checks remain mandatory')
+        print('UNMEASURED ICX 2026.3: compiler unavailable; GCC/Clang checks remain mandatory')
     measured = 0
     unmeasured = 0
     with tempfile.TemporaryDirectory(prefix='lccc-enum-forward-abi-') as tmp:

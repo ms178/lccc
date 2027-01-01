@@ -28,7 +28,7 @@ No failures were suppressed to obtain either record.
   compiled **both** final A/B builds. SQLite C flags in both builds:
   `-O2 -march=x86-64-v3 -mtune=raptorlake -fomit-frame-pointer`.
 - GCC **16.2.0** (full-project reference) and Clang **23.1.5** (an additional
-  full-project reference) were available locally. **ICX 2026.2 was not**
+  full-project reference) were available locally. **ICX 2026.3 was not**
   installed here; the repository's authenticated hosted ICX integration is a
   separate check, not a local SQLite/ICX comparison.
 
@@ -280,7 +280,7 @@ runtime tests validate function, not native speed. `objtool` and `pahole`
 were unavailable; optimized SQLite objects still carried no debug-type
 layout. As of the prior exact-code pushed head `5c8ec93`, GitHub PR checks
 were **23 passing, 3 skipped, 0 failing**, including a passing *hosted*
-authenticated ICX 2026.2 integration (not an ICX SQLite run). Check the
+authenticated ICX 2026.3 integration (not an ICX SQLite run). Check the
 current PR head independently after any later documentation-only commit.
 
 Fresh raw logs, manifests and paired JSON were saved under `target/audit/`

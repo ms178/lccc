@@ -453,8 +453,8 @@ def main():
     candidate = Path(args.lccc).resolve()
     if checked([args.gcc, "-dumpfullversion"]).strip() != b"16.2.0":
         raise RuntimeError("requires exact GCC 16.2.0")
-    if not re.search(rb"clang version 23\.1\.7\b", checked([args.clang, "--version"])):
-        raise RuntimeError("requires exact Clang 23.1.7")
+    if not re.search(rb"clang version 23\.1\.8\b", checked([args.clang, "--version"])):
+        raise RuntimeError("requires exact Clang 23.1.8")
     executions = structural = diagnostics = 0
     wide_executions = wide_mutations = 0
     with tempfile.TemporaryDirectory(prefix="lccc-bounded-memory-") as tmp:

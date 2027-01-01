@@ -35,7 +35,7 @@ __attribute__((noinline)) int fixed_offset(long index, size_t unsigned_index) {
     REQUIRE(Q(a + 0xffffffffffffffffULL, 0) == 0, 17);
     REQUIRE(Q(&matrix[1][index], 0) == remaining(15, 5+index), 8);
 #if defined(__clang__) && !TEST_PRECISE_EXTENTS
-    /* Clang 23.1.7 retains the enclosing array here even in subobject mode;
+    /* Clang 23.1.8 retains the enclosing array here even in subobject mode;
      * GCC and the candidate retain the selected five-byte row. */
     REQUIRE(Q(&matrix[1][index], 1) == remaining(sizeof(matrix), 5+index), 9);
 #else

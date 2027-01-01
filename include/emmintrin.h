@@ -22,7 +22,9 @@ typedef unsigned char __v16qu __attribute__ ((__vector_size__ (16)));
 /* Helper to convert intrinsic result pointer to __m128i value.
  * Our SSE builtins return a pointer to 16-byte result data.
  * This macro dereferences that pointer to get the __m128i struct value. */
+#ifndef __CCC_M128I_FROM_BUILTIN
 #define __CCC_M128I_FROM_BUILTIN(expr) (*(__m128i *)(expr))
+#endif
 
 /* === Load / Store === */
 

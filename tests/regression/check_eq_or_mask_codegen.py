@@ -11,7 +11,7 @@ bit-mask `M`, possibly shifted by a base:
 
 The rewrite is a *bitwise* test, so it does not depend on how the operand's
 bits are signed: a signed `int` folds exactly like an `unsigned` one. GCC 16.2
-and Clang 23.1.7 emit the same `and`/`test` for both, and they use the very
+and Clang 23.1.8 emit the same `and`/`test` for both, and they use the very
 same two spellings this fold does:
 
 * the base's bits lie OUTSIDE the mask, so the set is `base | subsets(M)`

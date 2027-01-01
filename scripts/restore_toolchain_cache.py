@@ -28,8 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / 'engineering/toolchains/cache-lock.json'
 AGENT_LOCK = ROOT / 'engineering/toolchains/agent-cache-lock.json'
 AGENT_RESTORER = ROOT / 'scripts/restore_agent_toolchain_cache.py'
-AGENT_CACHE_TAG = 'harness-cache-9'
-VERSIONS = {'rust': '1.100.1', 'clang': '23.1.7'}
+AGENT_CACHE_TAG = 'harness-cache-10'
+VERSIONS = {'rust': '1.100.1', 'clang': '23.1.8'}
 
 
 def validate(entry, name):

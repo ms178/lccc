@@ -1,7 +1,7 @@
 /*
  * Focused regression for real memory access to an initialized long-double
  * ext-vector global. Keep this LCCC-only: GCC ignores ext_vector_type.
- * Clang 19.1.7 and ICX 2026.2 report sizeof/alignof(ld3) as 64/64 but emit
+ * Clang 19.1.7 and ICX 2026.3 report sizeof/alignof(ld3) as 64/64 but emit
  * a 32-byte ELF object for this initializer -- that is not an oracle defect
  * but the layout itself: LLVM packs `<3 x x86_fp80>` at the 80-bit element
  * size (3 * 10 = 30 bytes, allocated as 32) inside the 64-byte C object, and

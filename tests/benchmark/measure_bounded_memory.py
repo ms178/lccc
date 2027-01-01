@@ -258,13 +258,13 @@ def main():
     if checked([cc["gcc"], "-dumpfullversion"], env).strip() != "16.2.0":
         raise ValueError("GCC must be 16.2.0")
     if not re.search(
-        r"clang version 23\.1\.7\b", checked([cc["clang"], "--version"], env)
+        r"clang version 23\.1\.8\b", checked([cc["clang"], "--version"], env)
     ):
-        raise ValueError("Clang must be 23.1.7")
+        raise ValueError("Clang must be 23.1.8")
     if a.icx and not re.search(
-        r"Compiler 2026\.2(?:\.\d+)?\b", checked([cc["icx"], "--version"], env)
+        r"Compiler 2026\.3(?:\.\d+)?\b", checked([cc["icx"], "--version"], env)
     ):
-        raise ValueError("ICX must be Intel PPA 2026.2")
+        raise ValueError("ICX must be Intel PPA 2026.3")
     cpu = min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cpu})
     flags = ["-std=gnu17", "-Wall", "-Wextra", "-Werror", "-fno-pie", "-fno-pic"]

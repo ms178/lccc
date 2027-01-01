@@ -68,8 +68,8 @@ def provenance(compilers, env):
     tools = {}
     requirements = {
         "gcc": r"\b16\.2(?:\.0)?\b",
-        "clang": r"\b23\.1\.7\b",
-        "icx": r"\b2026\.2(?:\.0)?\b",
+        "clang": r"\b23\.1\.8\b",
+        "icx": r"\b2026\.3(?:\.0)?\b",
     }
     for name, compiler in compilers.items():
         path = compiler.resolve()

@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "tests/benchmark/programs/zlib_ng_huffman_heap.c"
 FIXTURE = ROOT / "tests/regression/fixtures/zlib/huffman_heap_contract.c"
-EXPECTED = b"de85215d22629785\n"  # PASSES=8; GCC 16.2 and Clang 23.1.7 agree.
+EXPECTED = b"de85215d22629785\n"  # PASSES=8; GCC 16.2 and Clang 23.1.8 agree.
 LEVELS = ("-O0", "-O1", "-O2", "-O3", "-Os")
 INVALID_PASSES = ("0", "-1", "4294967296ULL", "2.5")
 
@@ -48,19 +48,19 @@ def main():
     parser.add_argument("--lccc", default=str(ROOT / "target/fastbuild/lccc"))
     parser.add_argument("--gcc", default="gcc-16")
     parser.add_argument("--clang", default="clang-23")
-    parser.add_argument("--icx", help="authenticated ICX 2026.2 snapshot (x86-64 only)")
+    parser.add_argument("--icx", help="authenticated ICX 2026.3 snapshot (x86-64 only)")
     args = parser.parse_args()
     compilers = [(args.lccc, ("-m64", "-m32")), (args.gcc, ("-m64", "-m32")),
                  (args.clang, ("-m64", "-m32"))]
     try:
         if checked([args.gcc, "-dumpfullversion"]).strip() != b"16.2.0":
             raise ValueError("GCC 16.2.0 is required")
-        if checked([args.clang, "-dumpversion"]).strip() != b"23.1.7":
-            raise ValueError("Clang 23.1.7 is required")
+        if checked([args.clang, "-dumpversion"]).strip() != b"23.1.8":
+            raise ValueError("Clang 23.1.8 is required")
         if args.icx:
             banner = checked([args.icx, "--version"]).partition(b"\n")[0]
-            if not re.search(rb"\b2026\.2\.\d+\b", banner):
-                raise ValueError(f"ICX 2026.2 is required, got {banner!r}")
+            if not re.search(rb"\b2026\.3\.\d+\b", banner):
+                raise ValueError(f"ICX 2026.3 is required, got {banner!r}")
             compilers.append((args.icx, ("-m64",)))
         count = 0
         with tempfile.TemporaryDirectory(prefix="lccc-huffman-contract-") as work:

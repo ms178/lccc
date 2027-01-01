@@ -290,7 +290,7 @@ check "gcc 16.2 mode(M) differential on both ABIs (2x${#mode_shapes[@]} shapes)"
 #          lowering bug. Assert lccc emits NO diagnostic for these fixtures.
 #
 # Oracles: the contracted GCC 16.2, Clang 23.1.5 when installed, and ICX
-# 2026.2 when installed. A missing optional oracle is REPORTED, never
+# 2026.3 when installed. A missing optional oracle is REPORTED, never
 # silently treated as agreement (no claim is made for a compiler not run).
 # ---------------------------------------------------------------------------
 CLANG=${CLANG:-clang}
@@ -307,7 +307,7 @@ if command -v "$ICX" >/dev/null 2>&1; then
     kr_oracles+=("$ICX")
     kr_names+=("icx $( "$ICX" --version 2>/dev/null | sed -n '1p' )")
 else
-    printf 'K&R oracle note: ICX 2026.2 not installed; no ICX result claimed.\n'
+    printf 'K&R oracle note: ICX 2026.3 not installed; no ICX result claimed.\n'
 fi
 
 printf 'oracles: %s\n' "$("$GCC" --version 2>/dev/null | sed -n '1p')"
@@ -546,14 +546,14 @@ check "K&R host-CPU execution + oracle control ($rt_checks checks, -O0..-O3, zer
 d_oracles=("$GCC")
 d_names=("gcc 16.2")
 if command -v "$CLANG" >/dev/null 2>&1; then
-    d_oracles+=("$CLANG"); d_names+=("clang 23.1.7")
+    d_oracles+=("$CLANG"); d_names+=("clang 23.1.8")
 else
     printf 'D oracle note: Clang not installed; no Clang result claimed.\n'
 fi
 if command -v "$ICX" >/dev/null 2>&1; then
-    d_oracles+=("$ICX"); d_names+=("icx 2026.2")
+    d_oracles+=("$ICX"); d_names+=("icx 2026.3")
 else
-    printf 'D oracle note: ICX 2026.2 not installed; no ICX result claimed.\n'
+    printf 'D oracle note: ICX 2026.3 not installed; no ICX result claimed.\n'
 fi
 
 d_shapes=(

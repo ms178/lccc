@@ -615,7 +615,14 @@ const DIRECT_LD_I686: DirectLdArchConfig = DirectLdArchConfig {
     // multilib-only so its 64-bit crtbegin.o can never satisfy the i686
     // probe (that would link 32-bit code against 64-bit libgcc).
     gcc_multilib_subdirs: &["32"],
-    gcc_multilib_base_paths: &["/usr/lib/gcc/x86_64-linux-gnu"],
+    gcc_multilib_base_paths: &[
+        "/usr/lib/gcc/x86_64-linux-gnu",
+        "/usr/lib/gcc/x86_64-redhat-linux",
+        "/usr/lib/gcc/x86_64-pc-linux-gnu",
+        "/usr/lib64/gcc/x86_64-linux-gnu",
+        "/usr/lib64/gcc/x86_64-redhat-linux",
+        "/usr/lib64/gcc/x86_64-pc-linux-gnu",
+    ],
 };
 
 #[cfg(not(feature = "gcc_linker"))]
@@ -844,6 +851,97 @@ pub(crate) fn gcc_versions_at(base: &str) -> Vec<String> {
         roots.push(prefixed.into());
     }
     installed_gcc_versions(&roots)
+}
+
+/// The GCC installation backing `-print-search-dirs`.
+///
+/// GCC reports both the configured installation directory and the paths
+/// derived from it. Discovery therefore starts from the real host bases (not a
+/// synthetic `LCCC_SYSROOT` overlay) so queries agree with the system GCC that
+/// supplied the compiler runtime. The first base with an actual runtime wins,
+/// newest version first, exactly as runtime discovery does.
+#[derive(Debug, Clone)]
+pub(crate) struct GccSearchInstall {
+    pub(crate) gcc_dir: String,
+    pub(crate) base_dir: String,
+    pub(crate) triple: String,
+    pub(crate) version: String,
+}
+
+fn gcc_search_bases(target: super::Target) -> &'static [&'static str] {
+    const X86_64: &[&str] = &[
+        "/usr/lib/gcc/x86_64-linux-gnu",
+        "/usr/lib/gcc/x86_64-redhat-linux",
+        "/usr/lib/gcc/x86_64-pc-linux-gnu",
+        "/usr/lib64/gcc/x86_64-linux-gnu",
+        "/usr/lib64/gcc/x86_64-redhat-linux",
+        "/usr/lib64/gcc/x86_64-pc-linux-gnu",
+    ];
+    const I686: &[&str] = &[
+        // A multilib -m32 build uses the x86-64 GCC installation first.
+        "/usr/lib/gcc/x86_64-linux-gnu",
+        "/usr/lib/gcc/x86_64-redhat-linux",
+        "/usr/lib/gcc/x86_64-pc-linux-gnu",
+        "/usr/lib64/gcc/x86_64-linux-gnu",
+        "/usr/lib64/gcc/x86_64-redhat-linux",
+        "/usr/lib64/gcc/x86_64-pc-linux-gnu",
+        "/usr/lib/gcc-cross/i686-linux-gnu",
+        "/usr/lib/gcc/i686-linux-gnu",
+        "/usr/lib/gcc/i686-redhat-linux",
+        "/usr/lib/gcc/i686-pc-linux-gnu",
+        "/usr/lib/gcc/i386-linux-gnu",
+        "/usr/lib/gcc/i386-redhat-linux",
+    ];
+    const AARCH64: &[&str] = &[
+        "/usr/lib/gcc-cross/aarch64-linux-gnu",
+        "/usr/lib/gcc/aarch64-linux-gnu",
+        "/usr/lib/gcc/aarch64-redhat-linux",
+        "/usr/lib/gcc/aarch64-unknown-linux-gnu",
+        "/usr/lib64/gcc/aarch64-linux-gnu",
+        "/usr/lib64/gcc/aarch64-redhat-linux",
+    ];
+    const RISCV64: &[&str] = &[
+        "/usr/lib/gcc-cross/riscv64-linux-gnu",
+        "/usr/lib/gcc/riscv64-linux-gnu",
+        "/usr/lib/gcc/riscv64-redhat-linux",
+        "/usr/lib64/gcc/riscv64-linux-gnu",
+    ];
+    match target {
+        super::Target::X86_64 => X86_64,
+        super::Target::I686 => I686,
+        super::Target::Aarch64 => AARCH64,
+        super::Target::Riscv64 => RISCV64,
+    }
+}
+
+pub(crate) fn gcc_search_install(target: super::Target) -> Option<GccSearchInstall> {
+    for base in gcc_search_bases(target) {
+        let base_path = std::path::Path::new(base);
+        if !base_path.is_dir() {
+            continue;
+        }
+        for version in installed_gcc_versions(&[base_path.to_path_buf()]) {
+            let gcc_dir = format!("{base}/{version}");
+            let has_runtime = std::path::Path::new(&format!("{gcc_dir}/crtbegin.o")).is_file()
+                || (matches!(target, super::Target::I686)
+                    && std::path::Path::new(&format!("{gcc_dir}/32/crtbegin.o")).is_file());
+            if !has_runtime {
+                continue;
+            }
+            let triple = base_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(target.triple())
+                .to_string();
+            return Some(GccSearchInstall {
+                gcc_dir,
+                base_dir: (*base).to_string(),
+                triple,
+                version,
+            });
+        }
+    }
+    None
 }
 
 /// Discover GCC's library directory by probing well-known paths.

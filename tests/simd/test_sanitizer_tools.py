@@ -33,7 +33,7 @@ class SanitizerSelectionTests(unittest.TestCase):
         with patch.dict(tools.os.environ, {'LCCC_SANITIZER_CC': '/pinned/clang-23'}), \
              patch.object(tools.subprocess, 'run', side_effect=[
                  result(1, 'ld: cannot find -lasan'), result(),
-                 result(stdout='clang version 23.1.7\n')]) as run:
+                 result(stdout='clang version 23.1.8\n')]) as run:
             self.assertEqual(tools.sanitizer_compiler('gcc', FLAGS), '/pinned/clang-23')
             self.assertEqual([call.args[0][0] for call in run.call_args_list],
                              ['gcc', '/pinned/clang-23', '/pinned/clang-23'])
@@ -62,8 +62,8 @@ class SanitizerSelectionTests(unittest.TestCase):
 
     def test_fallback_choice_is_part_of_cache_identity(self):
         with patch.object(tools.subprocess, 'run', side_effect=[
-                result(1, 'ld: cannot find -lasan'), result(), result(stdout='clang version 23.1.7\n'),
-                result(1, 'ld: cannot find -lasan'), result(), result(stdout='clang version 23.1.7\n')]) as run:
+                result(1, 'ld: cannot find -lasan'), result(), result(stdout='clang version 23.1.8\n'),
+                result(1, 'ld: cannot find -lasan'), result(), result(stdout='clang version 23.1.8\n')]) as run:
             for fallback in ('/first/clang', '/second/clang'):
                 with patch.dict(tools.os.environ, {'LCCC_SANITIZER_CC': fallback}):
                     self.assertEqual(tools.sanitizer_compiler('gcc-16', FLAGS), fallback)
