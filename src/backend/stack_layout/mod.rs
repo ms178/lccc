@@ -51,10 +51,10 @@ pub use inline_asm::{
     collect_inline_asm_callee_saved_with_overflow, i686_asm_scratch_callee_saved,
 };
 pub use regalloc_helpers::{
-    ParamAllocaIndex, filter_available_regs, func_sets_static_chain,
-    leaves_through_nonlocal_goto, run_regalloc_and_merge_clobbers,
-    run_regalloc_and_merge_clobbers_ex, run_regalloc_and_merge_clobbers_ipa,
-    run_regalloc_and_merge_clobbers_ipa_with_point_reads, x86_vector_param_loads,
+    ParamAllocaIndex, filter_available_regs, func_sets_static_chain, leaves_through_nonlocal_goto,
+    run_regalloc_and_merge_clobbers, run_regalloc_and_merge_clobbers_ex,
+    run_regalloc_and_merge_clobbers_ipa, run_regalloc_and_merge_clobbers_ipa_with_point_reads,
+    x86_vector_param_loads,
 };
 pub use slot_census::{build_slot_census, emit_slot_census, slot_census_enabled};
 
