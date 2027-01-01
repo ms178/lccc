@@ -438,19 +438,16 @@ impl IpaRaState {
             };
             // Subtract only the callee's TEXT clobbers. The staging mask
             // (`_staging`, the caller's own argument-register writes) is NOT
-            // subtracted: the staging is the caller's own argument setup,
-            // and the S11 window write-state dataflow
-            // (`for_each_implicit_write` / `call_preserved_homes`) already
-            // classifies each `CallArgMove` destination as a
-            // ScratchOrClobber write at the call site — so the per-site
-            // dataflow marks an IPA-kept home stale exactly where the
-            // staging actually clobbers it, and the allocator reloads the
-            // value after the call. Subtracting staging here would drop a
-            // keep candidate at EVERY call site of the function whenever
-            // ANY call site stages that register, even where the staging is
-            // a no-op (the argument already in its ABI register, the common
-            // `hot_web_loop` case) — GCC's `-fipa-ra` keeps the register
-            // in exactly that case.
+            // subtracted: the post-emission window write-state dataflow
+            // (`call_preserved_homes` / S11) classifies each call site's
+            // actual staging precisely — a staging mov that writes a
+            // different value marks the home stale and forces the consumer
+            // to reload, while a no-op staging (the argument already in its
+            // ABI register, the common `hot_web_loop` case) preserves the
+            // home. Subtracting staging here would drop a keep candidate at
+            // EVERY call site of the function whenever ANY call site stages
+            // that register, even where the staging is a no-op — GCC's
+            // `-fipa-ra` keeps the register in exactly that case.
             keep &= !clobbers;
             if !callees.contains(name) {
                 callees.push(name.clone());
