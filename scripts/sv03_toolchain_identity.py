@@ -33,7 +33,7 @@ VERSION_ARGS: dict[str, tuple[str, ...]] = {
     "clang23": ("-dumpversion",),
     "icx2026": ("--version",),
 }
-ICX_VERSION = re.compile(r"\b(2026\.2\.\d+)\b")
+ICX_VERSION = re.compile(r"\b(2026\.3\.\d+)\b")
 
 
 class ToolchainIdentityError(RuntimeError):
@@ -80,7 +80,7 @@ def version_matches(name: str, token: str) -> bool:
     if expected is None:
         return False
     if name == "icx2026":
-        return bool(re.fullmatch(r"2026\.2\.\d+", token))
+        return bool(re.fullmatch(r"2026\.3\.\d+", token))
     return token == expected
 
 

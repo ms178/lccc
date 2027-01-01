@@ -43,7 +43,10 @@ warning emitters (`-Wredundant-decls`, `-Wmissing-variable-declarations`,
 long-long pedantic diagnostics), C90/pedantic diagnostic parity, attribute
 argument validation, valid AutoFDO or GCC `.gcda` profile import, the PGO
 architecture redesign, and the immutable `harness-cache-11` pin refresh to
-Rust 1.101.0 + mold 3.1.0.
+Rust 1.101.0 + mold 3.1.0. The 2027-01-01 CI repair refreshed stale active
+version pins to Clang 23.1.8 / ICX 2026.3, extended system-header suppression
+to bundled and `-isystem` headers, guarded the duplicate bundled intrinsic
+macro, and restored the audit-census and rootfs-policy gates.
 
 **This file holds open work only, written so an implementation agent can start
 without asking questions.** An item with no reproducer or no stated acceptance

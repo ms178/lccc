@@ -115,9 +115,9 @@ def main():
                 if name == 'gcc':
                     assert re.search(r'\b16\.2\.0\b', version), ('expected reviewed GCC 16.2', version)
                 if name == 'icx':
-                    assert re.search(r'\b2026\.2(?:\.\d+)?\b', version), ('expected reviewed ICX 2026.3', version)
+                    assert re.search(r'\b2026\.3(?:\.\d+)?\b', version), ('expected reviewed ICX 2026.3', version)
                 if name == 'clang':
-                    assert re.search(r'clang version 23\.1\.7\b', version), ('expected reviewed Clang 23.1.8', version)
+                    assert re.search(r'clang version 23\.1\.8\b', version), ('expected reviewed Clang 23.1.8', version)
             # Incoming parameters must survive trampoline scratch staging.
             # Two enclosing calls prevent constant specialization masking the
             # original O2/Os wrong-code witness. Clang/ICX do not implement GNU

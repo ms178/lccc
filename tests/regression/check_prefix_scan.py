@@ -166,7 +166,7 @@ def main() -> None:
         raise ValueError("GCC 16.2.0 is required")
     if args.clang and run([args.clang, "-dumpversion"]).stdout.strip() != "23.1.8":
         raise ValueError("exact Clang 23.1.8 required; use --assembler for other assembly-only tools")
-    if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"]).stdout):
+    if args.icx and not re.search(r"\b2026\.3(?:\.\d+)?\b", run([args.icx, "--version"]).stdout):
         raise ValueError("ICX 2026.3 required")
     compilers = [args.gcc] + ([args.clang] if args.clang else []) + ([args.icx] if args.icx else [])
     report = {"git_head": run(["git", "rev-parse", "HEAD"]).stdout.strip(),

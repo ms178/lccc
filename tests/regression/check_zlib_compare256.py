@@ -115,7 +115,7 @@ def main() -> int:
     compilers = [("gcc", args.gcc), ("lccc", str(Path(args.lccc).resolve()))]
     if args.clang:
         version = run([args.clang, "--version"])
-        if version.returncode or not re.search(rb"clang version 23\.1\.7\b", version.stdout):
+        if version.returncode or not re.search(rb"clang version 23\.1\.8\b", version.stdout):
             raise RuntimeError(f"expected Clang 23.1.8, got {version.stdout!r}")
         compilers.append(("clang", args.clang))
     count = 0

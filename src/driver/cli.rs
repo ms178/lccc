@@ -2360,97 +2360,94 @@ impl Driver {
                     return Ok(true);
                 }
                 "-print-search-dirs" | "--print-search-dirs" => {
-                    // GCC prints three lines with `=`-prefixed program and
-                    // library lists. Derive them from the actual installed
-                    // GCC directory (triple and version included) rather than
-                    // a hardcoded release directory.
-                    let install = crate::backend::common::gcc_search_install(*target);
-                    let (install_line, programs, libraries) = match install {
-                        Some(found) if matches!(target, Target::X86_64 | Target::I686) => {
-                            let g = &found.gcc_dir;
-                            let p = &found.base_dir;
-                            let t = &found.triple;
-                            let v = &found.version;
-                            let programs = [
-                                format!("{g}/"),
-                                format!("{g}/"),
-                                format!("{p}/"),
-                                format!("{g}/"),
-                                format!("{p}/"),
-                                format!("{g}/../../../../{t}/bin/{t}/{v}/"),
-                                format!("{g}/../../../../{t}/bin/"),
-                            ];
-                            let mut libraries = Vec::new();
-                            if x86_multilib_32 {
-                                libraries.extend([
-                                    format!("{g}/32/"),
-                                    format!("{g}/../../../../{t}/lib/{t}/{v}/32/"),
-                                    format!("{g}/../../../../{t}/lib/../lib32/"),
-                                    format!("{g}/../../../{t}/{v}/32/"),
-                                    format!("{g}/../../../../lib32/"),
-                                    format!("/lib/{t}/{v}/32/"),
-                                    "/lib/../lib32/".to_string(),
-                                    format!("/usr/lib/{t}/{v}/32/"),
-                                    "/usr/lib/../lib32/".to_string(),
-                                ]);
-                            }
-                            if x86_multilib_32 {
-                                libraries.extend([
-                                    format!("{g}/"),
-                                    format!("{g}/../../../../{t}/lib/{t}/{v}/"),
-                                    format!("{g}/../../../../{t}/lib/"),
-                                    format!("{g}/../../../{t}/{v}/"),
-                                    format!("{g}/../../../"),
-                                    format!("/lib/{t}/{v}/"),
-                                    "/lib/".to_string(),
-                                    format!("/usr/lib/{t}/{v}/"),
-                                    "/usr/lib/".to_string(),
-                                ]);
-                            } else {
-                                libraries.extend([
-                                    format!("{g}/"),
-                                    format!("{g}/../../../../{t}/lib/{t}/{v}/"),
-                                    format!("{g}/../../../../{t}/lib/../lib/"),
-                                    format!("{g}/../../../{t}/{v}/"),
-                                    format!("{g}/../../../../lib/"),
-                                    format!("/lib/{t}/{v}/"),
-                                    "/lib/../lib/".to_string(),
-                                    format!("/usr/lib/{t}/{v}/"),
-                                    "/usr/lib/../lib/".to_string(),
-                                    format!("{g}/../../../../{t}/lib/"),
-                                    format!("{g}/../../../"),
-                                    "/lib/".to_string(),
-                                    "/usr/lib/".to_string(),
-                                ]);
-                            }
-                            (format!("{g}/"), programs.join(":"), libraries.join(":"))
-                        }
-                        _ => (
-                            format!(
-                                "/usr/lib/gcc/{}/{}/",
-                                target.triple(),
-                                GCC_COMPAT_FULL_VERSION
-                            ),
-                            "/usr/bin/".to_string(),
-                            target.implicit_library_paths(),
-                        ),
-                    };
+                    let (install_line, programs, libraries) =
+                        Self::format_search_dirs(target, x86_multilib_32);
                     lccc::cli::stdout_line(format_args!("install: {install_line}"));
                     lccc::cli::stdout_line(format_args!("programs: ={programs}"));
                     lccc::cli::stdout_line(format_args!("libraries: ={libraries}"));
-                    return Ok(true);
-                }
-                _ if arg.starts_with("-print-file-name=") => {
-                    lccc::cli::stdout_line(format_args!(
-                        "{}",
-                        Self::print_file_name(&arg["-print-file-name=".len()..], target)
-                    ));
                     return Ok(true);
                 }
                 _ => {}
             }
         }
         Ok(false)
+    }
+
+    /// Format GCC's three `-print-search-dirs` lines. They are derived from
+    /// the actual installed GCC directory (triple and version included)
+    /// rather than a hardcoded release directory.
+    fn format_search_dirs(target: &Target, x86_multilib_32: bool) -> (String, String, String) {
+        let install = crate::backend::common::gcc_search_install(*target);
+        match install {
+            Some(found) if matches!(target, Target::X86_64 | Target::I686) => {
+                let g = &found.gcc_dir;
+                let p = &found.base_dir;
+                let t = &found.triple;
+                let v = &found.version;
+                let programs = [
+                    format!("{g}/"),
+                    format!("{g}/"),
+                    format!("{p}/"),
+                    format!("{g}/"),
+                    format!("{p}/"),
+                    format!("{g}/../../../../{t}/bin/{t}/{v}/"),
+                    format!("{g}/../../../../{t}/bin/"),
+                ];
+                let mut libraries = Vec::new();
+                if x86_multilib_32 {
+                    libraries.extend([
+                        format!("{g}/32/"),
+                        format!("{g}/../../../../{t}/lib/{t}/{v}/32/"),
+                        format!("{g}/../../../../{t}/lib/../lib32/"),
+                        format!("{g}/../../../{t}/{v}/32/"),
+                        format!("{g}/../../../../lib32/"),
+                        format!("/lib/{t}/{v}/32/"),
+                        "/lib/../lib32/".to_string(),
+                        format!("/usr/lib/{t}/{v}/32/"),
+                        "/usr/lib/../lib32/".to_string(),
+                    ]);
+                }
+                if x86_multilib_32 {
+                    libraries.extend([
+                        format!("{g}/"),
+                        format!("{g}/../../../../{t}/lib/{t}/{v}/"),
+                        format!("{g}/../../../../{t}/lib/"),
+                        format!("{g}/../../../{t}/{v}/"),
+                        format!("{g}/../../../"),
+                        format!("/lib/{t}/{v}/"),
+                        "/lib/".to_string(),
+                        format!("/usr/lib/{t}/{v}/"),
+                        "/usr/lib/".to_string(),
+                    ]);
+                } else {
+                    libraries.extend([
+                        format!("{g}/"),
+                        format!("{g}/../../../../{t}/lib/{t}/{v}/"),
+                        format!("{g}/../../../../{t}/lib/../lib/"),
+                        format!("{g}/../../../{t}/{v}/"),
+                        format!("{g}/../../../../lib/"),
+                        format!("/lib/{t}/{v}/"),
+                        "/lib/../lib/".to_string(),
+                        format!("/usr/lib/{t}/{v}/"),
+                        "/usr/lib/../lib/".to_string(),
+                        format!("{g}/../../../../{t}/lib/"),
+                        format!("{g}/../../../"),
+                        "/lib/".to_string(),
+                        "/usr/lib/".to_string(),
+                    ]);
+                }
+                (format!("{g}/"), programs.join(":"), libraries.join(":"))
+            }
+            _ => (
+                format!(
+                    "/usr/lib/gcc/{}/{}/",
+                    target.triple(),
+                    GCC_COMPAT_FULL_VERSION
+                ),
+                "/usr/bin/".to_string(),
+                target.implicit_library_paths(),
+            ),
+        }
     }
 
     /// Options for which `parse_main_args` consumes the following token.

@@ -1,8 +1,9 @@
 # Toolchain refresh — delivered 2026-12 subset plan
 
 Branch: `backlog/toolchain-refresh-25`, based on `main` at
-`bcaefa41c`. The branch already contains `b95eafad7` (publish
-`harness-cache-10` and refresh pinned oracle caches).
+`bcaefa41c`. The branch contains `b95eafad7` (publish `harness-cache-10` and
+refresh pinned oracle caches), the delivery commits, and the 2027-01-01 CI
+repair.
 
 This round is a **truthful subset** of the 25-item toolchain-refresh work,
 not a claim that all 25 probes landed. The delivered behaviour is measured
@@ -18,10 +19,15 @@ and [machine-readable evidence](evidence/toolchain-refresh-2026-12/validation.js
 | Driver search queries | `-print-search-dirs` derives `install`/`programs`/`libraries` from the installed versioned GCC tree with GNU `=`-prefixed lists. `-print-file-name=`/`-print-libgcc-file-name` search versioned installed GCC directories, including the `x86_64-pc-linux-gnu` i686 multilib layout. |
 | PGO honesty | `-fprofile-use` emits GCC-shaped `-Wmissing-profile` with GCC's `.gcda` auxiliary naming rules (compile/link, `-fprofile-dir`, absolute/relative `-o`, `.exe` stripping); native `.profraw` profiles stay silent; an existing GCC `.gcda` is explicitly refused instead of silently used. |
 | AutoFDO honesty | `-fauto-profile` distinguishes missing file, bad magic and version mismatch, and explicitly refuses a valid AutoFDO v3 header because summary import is not implemented. |
-| Preprocessor warnings | `-Wendif-labels` (default on), `-Wunused-macros` (off by default), macro redefinition diagnostics with token/whitespace equivalence and system-header suppression; pragma and `-Werror=` handling covered. |
+| Preprocessor warnings | `-Wendif-labels` (default on), `-Wunused-macros` (off by default), macro redefinition diagnostics with token/whitespace equivalence and system-header suppression (including `-isystem` and bundled `include/`); pragma and `-Werror=` handling covered. |
 | Inline-asm validation | Direction-modifier ordering, alternative-count mismatch ordering, `#` comment punctuation, named-reference errors, `Z` signed-32-bit immediate range, `V` non-offsettable memory class, `J` 0..63 range, diagnostic anchoring at `asm`. |
 | Warning-registry honesty | Only genuinely emitted warning kinds are registered (`EndifLabels`, `UnusedMacros`, `MissingProfile`); unimplemented semantic kinds are not advertised. Malformed `-Wimplicit-fallthrough=` values match GCC driver errors while valid spellings remain explicitly tolerated. |
 | Regression gate | `tests/regression/check_toolchain_refresh_25.py` with `--self-test`, wired into hosted CI and `scripts/ci_local.sh` with parity/lane-plan checks passing. |
+
+The 2027-01-01 CI repair refreshed stale active version pins to Clang 23.1.8
+and ICX 2026.3, extended system-header suppression to bundled/`-isystem`
+headers, guarded the duplicate bundled intrinsic macro, and restored the audit
+census and rootfs-policy gates without rebaselining.
 
 ## Explicitly deferred (not implemented, not claimed)
 

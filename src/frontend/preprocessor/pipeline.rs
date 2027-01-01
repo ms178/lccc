@@ -1318,7 +1318,7 @@ impl Preprocessor {
                 .diagnostic_pragmas
                 .current
                 .is_enabled(crate::common::error::WarningKind::EndifLabels)
-            || (crate::common::error::is_system_header_path(&self.current_file())
+            || (self.current_file_is_system_header()
                 && !self.diagnostic_pragmas.current.system_headers_enabled())
         {
             return;
@@ -1435,6 +1435,17 @@ impl Preprocessor {
             .last()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| self.filename.clone())
+    }
+
+    /// Whether the current diagnostic location is inside a system header.
+    /// Besides the path-shape fallback for GCC/LLVM/system trees, honour the
+    /// actual include search class: the bundled `include/` directory and
+    /// explicit `-isystem` directories are system headers even when they do
+    /// not live under `/usr/include` or `/usr/lib/gcc`.
+    fn current_file_is_system_header(&self) -> bool {
+        let file = self.current_file();
+        crate::common::error::is_system_header_path(&file)
+            || self.is_system_directory(std::path::Path::new(&file))
     }
 
     /// Take macro expansion metadata collected during preprocessing.
@@ -2014,7 +2025,7 @@ impl Preprocessor {
                     None => self.macros.is_defined(&def.name),
                 };
                 if differs
-                    && !(crate::common::error::is_system_header_path(&self.current_file())
+                    && !(self.current_file_is_system_header()
                         && !self.diagnostic_pragmas.current.system_headers_enabled())
                 {
                     self.push_warning(PreprocessorDiagnostic {

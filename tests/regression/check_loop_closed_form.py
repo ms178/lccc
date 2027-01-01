@@ -160,7 +160,7 @@ def main():
     gcc_oracle_identity(run([args.gcc, "-dumpfullversion"]).decode().strip())
     if args.clang and run([args.clang, "-dumpversion"]).decode().strip() != "23.1.8":
         raise ValueError("requires exact Clang 23.1.8; --assembler does not make an oracle claim")
-    if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"]).decode()):
+    if args.icx and not re.search(r"\b2026\.3(?:\.\d+)?\b", run([args.icx, "--version"]).decode()):
         raise ValueError("requires Intel ICX 2026.3")
     compilers = [args.gcc] + ([args.clang] if args.clang else []) + ([args.icx] if args.icx else [])
     report = {

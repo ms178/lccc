@@ -264,13 +264,13 @@ def main():
     parser.add_argument("--icx", default=os.environ.get("ICX"))
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    for compiler, pattern in [(args.gcc, r"16\.2\."), (args.clang, r"23\.1\.7\b")]:
+    for compiler, pattern in [(args.gcc, r"16\.2\."), (args.clang, r"23\.1\.8\b")]:
         version = run([compiler, "--version"])
         if version.returncode or not re.search(pattern, version.stdout.splitlines()[0]):
             parser.error(f"wrong or unavailable oracle: {compiler}: {version.stdout} {version.stderr}")
     if args.icx:
         version = run([args.icx, "--version"])
-        if version.returncode or not re.search(r"2026\.2\b", version.stdout):
+        if version.returncode or not re.search(r"2026\.3\b", version.stdout):
             parser.error("ICX must be authenticated 2026.3 (provision with ensure_icx_2026.sh)")
     records = []
     with tempfile.TemporaryDirectory(prefix="lccc-typed-truth-") as temporary:

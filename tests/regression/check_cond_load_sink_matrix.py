@@ -599,7 +599,7 @@ def main() -> int:
         icx = resolve(compiler_path(args.icx, "ICX", "LCCC_ICX_BIN") or "icx")
         versions = {
             "gcc16": require_version("GCC", gcc, r"16\.2\.0"),
-            "clang23": require_version("Clang", clang, r"23\.1\.7"),
+            "clang23": require_version("Clang", clang, r"23\.1\.8"),
         }
         oracles: list[tuple[str, str, bool]] = [
             ("lccc_on", lccc, False),
@@ -609,7 +609,7 @@ def main() -> int:
         ]
         skipped: list[str] = []
         if icx:
-            versions["icx2026"] = require_version("ICX", icx, r"2026\.2")
+            versions["icx2026"] = require_version("ICX", icx, r"2026\.3")
             oracles.append(("icx2026", icx, False))
         else:
             skipped.append("icx2026")

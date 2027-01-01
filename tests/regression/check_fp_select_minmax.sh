@@ -46,12 +46,12 @@ fail() {
 [ -x "$ccc" ] || { echo "SKIP: $ccc not built" >&2; exit 0; }
 icx_only=${FP_MINMAX_ICX_ONLY:-0}
 if [ "$icx_only" = 1 ]; then
-    "$icx" --version 2>/dev/null | grep -c '2026\.2' >/dev/null \
+    "$icx" --version 2>/dev/null | grep -c '2026\.3' >/dev/null \
         || fail "FP_MINMAX_ICX_ONLY requires an ICX 2026.3 oracle"
 else
     "$gcc" --version 2>/dev/null | grep -c '16\.2' >/dev/null \
         || { echo "SKIP: gcc-16.2 oracle not on PATH" >&2; exit 0; }
-    "$clang" --version 2>/dev/null | grep -c '23\.1\.7' >/dev/null \
+    "$clang" --version 2>/dev/null | grep -c '23\.1\.8' >/dev/null \
         || { echo "SKIP: clang-23.1.8 oracle not on PATH" >&2; exit 0; }
 fi
 
@@ -143,7 +143,7 @@ EOF
 have_icx=0
 if [ "$icx_only" = 1 ]; then
     have_icx=1
-elif "$icx" --version 2>/dev/null | grep -c '2026\.2' >/dev/null; then
+elif "$icx" --version 2>/dev/null | grep -c '2026\.3' >/dev/null; then
     have_icx=1
 else
     echo "note: ICX 2026.3 not provisioned; GCC and Clang differential legs remain mandatory"

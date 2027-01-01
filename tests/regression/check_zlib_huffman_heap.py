@@ -59,7 +59,7 @@ def main():
             raise ValueError("Clang 23.1.8 is required")
         if args.icx:
             banner = checked([args.icx, "--version"]).partition(b"\n")[0]
-            if not re.search(rb"\b2026\.2\.\d+\b", banner):
+            if not re.search(rb"\b2026\.3\.\d+\b", banner):
                 raise ValueError(f"ICX 2026.3 is required, got {banner!r}")
             compilers.append((args.icx, ("-m64",)))
         count = 0

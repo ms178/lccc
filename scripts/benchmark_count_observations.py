@@ -57,7 +57,7 @@ def main():
         raise ValueError("GCC 16.2 required")
     if command([args.clang, "-dumpversion"]).decode().strip() != "23.1.8":
         raise ValueError("Clang 23.1.8 required")
-    if not re.search(r"\b2026\.2(?:\.\d+)?\b", report["versions"]["icx"]):
+    if not re.search(r"\b2026\.3(?:\.\d+)?\b", report["versions"]["icx"]):
         raise ValueError("ICX 2026.3 required")
     with tempfile.TemporaryDirectory() as tmp:
         for case, name in enumerate(["bounded-popcount", "zero-preimage", "nonzero-implication"]):

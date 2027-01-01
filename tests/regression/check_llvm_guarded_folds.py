@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "tests/regression/llvm_guarded_folds/driver.c"
 HELPERS = SOURCE.with_name("helpers.c")
 MASK64 = (1 << 64) - 1
-ICX_VERSION = re.compile(r"\b2026\.2\.\d+\b")
+ICX_VERSION = re.compile(r"\b2026\.3\.\d+\b")
 RANGE_XS = (
     -2147483647 - 1, -2147483647, -256, -16, -15, -2, -1, 0, 1, 2,
     14, 15, 16, 255, 2147483646, 2147483647,
@@ -316,7 +316,7 @@ def main():
     gcc_version = run([args.gcc, "-dumpfullversion"]).decode().strip()
     report_gcc_oracle(args.gcc, gcc_version,
                       gcc_oracle_identity(gcc_version, args.allow_gcc16_snapshot))
-    if args.clang and not re.search(r"\b23\.1\.7\b", run([args.clang, "--version"]).decode()):
+    if args.clang and not re.search(r"\b23\.1\.8\b", run([args.clang, "--version"]).decode()):
         raise ValueError("Clang 23.1.8 required")
     if args.require_icx and not args.icx:
         raise ValueError("--require-icx but no --icx oracle was supplied")

@@ -396,7 +396,7 @@ def require_timing_oracles(args: argparse.Namespace) -> dict[str, dict[str, str]
             raise ValueError(f"cannot verify {role} timing oracle: {exc}") from exc
         output = result.stdout.strip()
         good = output == expected if role != "icx" else (
-            "Intel" in output and re.search(r"\bCompiler 2026\.2(?:\.\d+)?(?=\s|$|\()", output) is not None
+            "Intel" in output and re.search(r"\bCompiler 2026\.3(?:\.\d+)?(?=\s|$|\()", output) is not None
         )
         if result.returncode != 0 or not good:
             raise ValueError(f"timing requires {role} {expected}; got {output!r} (exit {result.returncode})")

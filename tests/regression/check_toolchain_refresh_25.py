@@ -249,20 +249,20 @@ def self_test() -> int:
         (root / "32").mkdir(parents=True)
         for name in ("crtbegin.o", "libgcc.a", "32/crtbegin.o", "32/libgcc.a"):
             (root / name).write_bytes(b"marker")
-        install = str(root) + "/"
+        install_dir = str(root) + "/"
         good = (
-            f"install: {install}\n"
-            f"programs: ={install}:{root.parent.parent}/bin/\n"
-            f"libraries: ={install}:/usr/lib/\n"
+            f"install: {install_dir}\n"
+            f"programs: ={install_dir}:{root.parent.parent}/bin/\n"
+            f"libraries: ={install_dir}:/usr/lib/\n"
         )
         if search_dirs_problems(good, False):
             print("ERROR: self-test rejected a coherent -print-search-dirs answer",
                   file=sys.stderr)
             return 1
         good32 = (
-            f"install: {install}\n"
-            f"programs: ={install}:{root.parent.parent}/bin/\n"
-            f"libraries: ={install}32/:{install}:/usr/lib/\n"
+            f"install: {install_dir}\n"
+            f"programs: ={install_dir}:{root.parent.parent}/bin/\n"
+            f"libraries: ={install_dir}32/:{install_dir}:/usr/lib/\n"
         )
         if search_dirs_problems(good32, True):
             print("ERROR: self-test rejected a coherent -m32 search-dirs answer",
@@ -271,10 +271,10 @@ def self_test() -> int:
         for bad, require32 in (
             ("install: /stale/gcc/13/\nprograms: /usr/bin/\nlibraries: /usr/lib/\n", False),
             (good.replace("programs: =", "programs: "), False),
-            (good.replace("install: " + install, "install: relative/16.2.0/", 1), False),
-            (good.replace(install, "/nonexistent/gcc/16.2.0/", 1), False),
-            (good32.replace(f"libraries: ={install}32/", f"libraries: ={install}", 1), True),
-            (good.replace("install: " + install, "install: /tmp/gcc/", 1), False),
+            (good.replace("install: " + install_dir, "install: relative/16.2.0/", 1), False),
+            (good.replace(install_dir, "/nonexistent/gcc/16.2.0/", 1), False),
+            (good32.replace(f"libraries: ={install_dir}32/", f"libraries: ={install_dir}", 1), True),
+            (good.replace("install: " + install_dir, "install: /tmp/gcc/", 1), False),
         ):
             if not search_dirs_problems(bad, require32):
                 print("ERROR: self-test missed a malformed search-dirs mutation",
@@ -498,6 +498,9 @@ def check_preprocessor(lccc: list[str], gcc: list[str], failures: list[str],
                        tmp: Path) -> None:
     inc = tmp / "inc.h"
     inc.write_text("#define INC_UNUSED 1\n#define INC_USED 2\n")
+    sysinc = tmp / "sysinc"
+    sysinc.mkdir()
+    (sysinc / "redef_sys.h").write_text("#define SYS_REDEF 1\n#define SYS_REDEF 2\n")
 
     redef_cases = {
         "redef-different": ("#define A 1\n#define A 2\nint x = A;\n", ["-fsyntax-only"]),
@@ -506,6 +509,14 @@ def check_preprocessor(lccc: list[str], gcc: list[str], failures: list[str],
         "redef-include-back": ("#define A 1\n#include \"inc.h\"\n#define A 2\nint x = A;\n", ["-fsyntax-only"]),
         "redef-werror": ("#define A 1\n#define A 2\nint x = A;\n", ["-Werror", "-fsyntax-only"]),
         "system-header-leaf": ("#include <sys/cdefs.h>\nint x;\n", ["-Werror", "-fsyntax-only"]),
+        "system-header-isystem": (
+            "#include <redef_sys.h>\nint x;\n",
+            ["-isystem", str(sysinc), "-Werror", "-fsyntax-only"],
+        ),
+        "system-header-bundled-intrinsic": (
+            "#include <emmintrin.h>\nint x;\n",
+            ["-Werror", "-fsyntax-only"],
+        ),
     }
     for label, (text, flags) in redef_cases.items():
         path = tmp / f"{label}.c"

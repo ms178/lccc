@@ -2,11 +2,11 @@
 
 ## Disposition
 
-This branch (`backlog/toolchain-refresh-25`, based on `bcaefa41c` plus
-`b95eafad7`) delivers the tested subset described in the
-[plan](../../engineering/toolchain-refresh-plan-2026-12.md). It does **not**
-claim completion of every item in the 25-item refresh; the deferred list below
-is part of the disposition. GitHub CI remains the final merge gate.
+This branch (`backlog/toolchain-refresh-25`, based on `bcaefa41c` with branch
+commits through the 2027-01-01 CI repair) delivers the tested subset described
+in the [plan](../../engineering/toolchain-refresh-plan-2026-12.md). It does
+**not** claim completion of every item in the 25-item refresh; the deferred
+list below is part of the disposition. GitHub CI remains the final merge gate.
 
 Evidence: [validation.json](../../engineering/evidence/toolchain-refresh-2026-12/validation.json).
 
@@ -14,7 +14,7 @@ Evidence: [validation.json](../../engineering/evidence/toolchain-refresh-2026-12
 
 The focused gate `tests/regression/check_toolchain_refresh_25.py` runs the live
 GCC oracle and compares verdicts/diagnostics or validates semantic query
-answers. It reported **127 PASS checks** against host GCC 16.2.1 and **127 PASS
+answers. It reported **129 PASS checks** against host GCC 16.2.1 and **129 PASS
 checks** against the pinned GCC 16.2.0 oracle (unpacked from the checked-in
 oracle archive). `--self-test` passed before both runs.
 
@@ -23,7 +23,7 @@ oracle archive). `--self-test` passed before both runs.
 | Multilib mode queries | 8 mode orders × `-print-multi-directory` + `-print-multi-os-directory` (default, `-m32`, `-m16`, `-m64`, mixed orders). |
 | Search/support queries | `-print-search-dirs` default/`-m32` semantic and exact-when-install-matches checks; `-print-file-name={crtbegin.o,libgcc.a}` default/`-m32` semantic/exact checks. |
 | PGO/AutoFDO | Missing-profile cases (object/link, dir/trailing slash/bare/`-fprofile-dir`, `.exe` stripping, suppression, `-Werror`), native profile silence, present `.gcda` explicit refusal, AutoFDO missing/bad-magic/version/preprocess-only/syntax-only and valid-v3 refusal. |
-| Preprocessor | Redefinition equivalence, include back, `-Werror`, system-header suppression; unused-macros used/ifdef/defined/undef/redef/function-like/include/pragma/command-line/off/`-Werror`; endif-labels active/else/nested/skipped/comment with suppression/error. |
+| Preprocessor | Redefinition equivalence, include back, `-Werror`, system-header suppression including `-isystem` and bundled `include/` headers; unused-macros used/ifdef/defined/undef/redef/function-like/include/pragma/command-line/off/`-Werror`; endif-labels active/else/nested/skipped/comment with suppression/error. |
 | Inline asm | `Z`/`V` range and addressability, named-reference malformed syntax, alternative mismatch and direction ordering, `-m32`/`-m64`. |
 | Honesty controls | Deferred flags stay diagnosed as tolerated/unimplemented and fail under `LCCC_STRICT_OPTIONS`; malformed `-Wimplicit-fallthrough=` matches GCC wording. |
 
@@ -64,7 +64,7 @@ oracle archive). `--self-test` passed before both runs.
   `check_asm_constraints.py` passed 21 rows × 2 modes; oracle
   `check_driver_queries.py` passed.
 - Full local `cargo test --profile fastbuild --all-targets --locked -j 16`
-  passed: **11196 passed, 0 failed, 10 ignored**. The suite initially exposed a
+  passed: **11203 passed, 0 failed, 10 ignored**. The suite initially exposed a
   pre-existing nondeterminism in `emission_is_deterministic`: another parallel
   unit test could republish the process-global x86 ISA between the two
   emissions and change `vmulsd` to `movapd`+`mulsd`. The emitter now has a
@@ -72,6 +72,35 @@ oracle archive). `--self-test` passed before both runs.
   exercises both SSE2 and x86-64-v3 deterministically without reading mutable
   process-global state. `check_clippy_policy.py` (strict clean, 75 lint names)
   and `cargo fmt --all -- --check` passed.
+
+## Hosted CI repair (2027-01-01)
+
+The first hosted run exposed four classes of failures, all repaired and
+revalidated locally:
+
+- **Bundled/system-header macro redefinition.** Preprocessor warnings only
+  suppressed path-shaped system headers, not headers classified as system by
+  their include search slot. The bundled `include/` tree and explicit
+  `-isystem` directories now use `Preprocessor::is_system_directory` in
+  addition to `is_system_header_path`; the duplicate bundled
+  `__CCC_M128I_FROM_BUILTIN` definition in `include/emmintrin.h` is guarded so
+  `-Werror` builds including intrinsic headers stay clean.
+- **Stale active version pins.** Escaped `23\.1\.7` and `2026\.2` checks still
+  remained in harnesses and gates after the cache refresh. Every active pin was
+  updated to the reviewed Clang 23.1.8 and ICX 2026.3 versions; obsolete-version
+  rejection lists were preserved.
+- **Rootfs write-policy false positive.** The new gate self-test used a local
+  variable named `install` followed by a string ending in `/`, which the static
+  policy scanner mistook for an `install ... /` live-root write. The variable
+  was renamed without changing the self-test.
+- **Audit census regression.** The driver query work pushed
+  `handle_query_flags` to 319 lines. Extracting `format_search_dirs` keeps the
+  over-300 function count at its baseline (232) with no rebaseline.
+
+After the repair, the focused gate passed 129 checks against both host GCC
+16.2.1 and oracle GCC 16.2.0; full Rust tests passed 11203; and the warning
+compatibility, precedence, PGO, inline-asm, driver query/option, rootfs,
+census, lane-plan/parity, AVX/ZMM/FMA regression gates were rerun green.
 
 ## Explicitly deferred (not fixed here)
 
@@ -91,6 +120,8 @@ oracle archive). `--self-test` passed before both runs.
 Local host is GCC 16.2.1 (not the pinned 16.2.0), so checks that require the
 exact 16.2.0 pin were run against the unpacked oracle where applicable; the
 host `-print-multiarch` difference is a pre-existing CachyOS configuration
-difference. Local Clang is 23.1.7/24 rather than the provisioned 23.1.8, so the
-existing attribute gate was not used as local evidence. No full local CI suite
-is claimed; hosted CI is authoritative for the remaining lanes.
+difference. The repository oracle installers provisioned the pinned GCC 16.2.0
+and Clang 23.1.8 prefixes locally, and version-pinned gates ran with those
+oracles on `PATH`; the system Clang 23.1.7 was not used for version-pinned
+evidence. No full local CI suite is claimed; hosted CI is authoritative for the
+remaining lanes.

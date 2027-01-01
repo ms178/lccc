@@ -17,7 +17,7 @@ import asmdiff
 
 
 def check_version(text):
-    return bool(re.search(r'\bclang version 23\.1\.7(?:\s|$)', text))
+    return bool(re.search(r'\bclang version 23\.1\.8(?:\s|$)', text))
 
 
 def fail(message):

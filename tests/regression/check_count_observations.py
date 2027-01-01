@@ -38,7 +38,7 @@ def main():
     ap.add_argument("--report", type=Path)
     args = ap.parse_args()
     versions = {}
-    for compiler, version in [(args.gcc, r"\b16\.2(?:\.0)?\b")] + ([(args.clang, r"\b23\.1\.7\b")] if args.clang else []) + ([(args.icx, r"\b2026\.2(?:\.\d+)?\b")] if args.icx else []):
+    for compiler, version in [(args.gcc, r"\b16\.2(?:\.0)?\b")] + ([(args.clang, r"\b23\.1\.8\b")] if args.clang else []) + ([(args.icx, r"\b2026\.3(?:\.\d+)?\b")] if args.icx else []):
         versions[compiler] = run([compiler, "--version"]).decode().splitlines()[0]
         if not re.search(version, versions[compiler]):
             raise ValueError(f"unexpected oracle version: {versions[compiler]}")

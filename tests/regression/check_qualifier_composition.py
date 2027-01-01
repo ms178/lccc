@@ -86,7 +86,7 @@ def main():
     if args.icx:
         version = subprocess.check_output([args.icx, '--version'], env=ENV, text=True,
                                           stderr=subprocess.STDOUT, timeout=20)
-        if not re.search(r'Intel.*2026\.2(?:\.|\b)', version):
+        if not re.search(r'Intel.*2026\.3(?:\.|\b)', version):
             raise SystemExit(f'expected Intel ICX 2026.3, got {version}')
     checks = 0
     cases = [*CASES, *qualifier_matrix()]

@@ -239,7 +239,7 @@ def main() -> None:
         raise ValueError("GCC 16.2.0 required")
     if args.clang and run([args.clang, "-dumpversion"]).strip() != "23.1.8":
         raise ValueError("exact Clang 23.1.8 required")
-    if args.icx and not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"])):
+    if args.icx and not re.search(r"\b2026\.3(?:\.\d+)?\b", run([args.icx, "--version"])):
         raise ValueError("ICX 2026.3 required")
     compilers = {"lccc": args.compiler, "ablated": args.compiler, "gcc": args.gcc}
     if not args.local_gcc_only:

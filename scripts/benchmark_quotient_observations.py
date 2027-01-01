@@ -130,7 +130,7 @@ def main():
         raise ValueError("exact Clang 23.1.8 is required")
     compilers = dict(zip(LABELS, (args.baseline, args.candidate, args.baseline, args.gcc, args.clang)))
     if args.icx:
-        if not re.search(r"\b2026\.2(?:\.\d+)?\b", run([args.icx, "--version"], env)):
+        if not re.search(r"\b2026\.3(?:\.\d+)?\b", run([args.icx, "--version"], env)):
             raise ValueError("ICX 2026.3.x is required")
         compilers["icx"] = args.icx
     summary = [f"Native synthetic kernel pricing; affinity={cpu}; pairs={args.pairs}; repetitions={args.repetitions}.",

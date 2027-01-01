@@ -67,7 +67,7 @@ class TimingOracleTests(unittest.TestCase):
     def test_nearby_versions_are_not_substitutes(self):
         for role, alternatives in {
             "gcc": ["16.1.0", "16.2.1", "16.3.0", ""],
-            "clang": ["23.1.5", "23.1.6", "23.1.8", "23.1.80", "23.1.8git", ""],
+            "clang": ["23.1.5", "23.1.6", "23.1.7", "23.1.80", "23.1.8git", ""],
             "icx": [
                 "Intel(R) Compiler 2026.1.9", "Intel(R) Compiler 2026.30.1",
                 "clang Compiler 2026.3.1", "Intel(R) Compiler 2026.3beta", "",
