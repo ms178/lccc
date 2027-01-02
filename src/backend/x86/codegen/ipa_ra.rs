@@ -12,8 +12,11 @@
 //! # Contract
 //!
 //! 1. **Summaries.** After a function's final emission its text is scanned
-//!    ([`text_clobbers`]). A destination-writing instruction (`mov`, `lea`,
-//!    the two-operand ALU operations, `imul` two/three-operand, `pop`, ...)
+//!    ([`text_clobbers`]). A destination-writing instruction (`mov`/
+//!    `movabs`/`lea`, the two-operand ALU operations, the shift/rotate
+//!    family, `imul` two/three-operand, the zero/sign-extend spellings,
+//!    the bit scans/encodings, the BMI1/2 destination-last forms,
+//!    `shld`/`shrd`, `pop`, the `setCC`/`cmovCC` families, ...)
 //!    writes only its destination register ([`dest_only_family`]);
 //!    `cmp`/`test`/`push` write no GP register; every other instruction
 //!    contributes every general-purpose register it mentions (reads are
@@ -306,18 +309,20 @@ fn missing_callee_summaries(text: &str, summaries: &FxHashMap<String, u16>) -> V
 ///   tenants straight from `ipa_regs`, which that reservation does not
 ///   filter.
 /// * `%r11`: `emit_save_acc_impl` parks the accumulator in `%r11` before a
-///   far-slot access whenever some value is homed in `%rdx`. `%rdx` is
-///   homeable in every body without i128 operations (the whole-function
-///   pool, or the position-aware Phase-2x64 wave), and the far-slot path is
-///   reachable whenever the body has a memory access, so the exclusion is
-///   deliberately that coarse.
-///
-/// The other raw `%r10`/`%r11` writers cannot meet a kept value: indirect
-/// calls and retpolines (`call *%r10`, `emit_retpoline_call`) make `keep_set`
-/// return nothing, `DoBuiltinApply` and `BuiltinSetjmp` are call points (see
-/// `liveness::instruction_is_call_point`), and the over-aligned parameter
-/// capture, the stack probe and the giant-frame adjustment all write in the
-/// prologue or epilogue, before the first or after the last kept value.
+///   far-slot access whenever some value is homed in `%rdx`. The save is
+///   reached only from the const-offset trait-default path for
+///   Indirect/Overaligned slot bases — that is, only in a body with a
+///   memory access — and `%rdx` is homeable in exactly the bodies WITHOUT
+///   i128 operations (wide bodies withdraw the `%rax:%rdx` accumulator
+///   pair from the pool), so `has_memory_access &&
+///   !x86_body_has_i128_ops` is the exact reachability predicate, not an
+///   over-approximation.
+///   The other raw writers cannot meet a kept value: indirect
+///   calls and retpolines (`call *%r10`, `emit_retpoline_call`) make `keep_set`
+///   return nothing, `DoBuiltinApply` and `BuiltinSetjmp` are call points (see
+///   `liveness::instruction_is_call_point`), and the over-aligned parameter
+///   capture, the stack probe and the giant-frame adjustment all write in the
+///   prologue or epilogue, before the first or after the last kept value.
 fn raw_scratch_hazards(func: &IrFunction) -> u16 {
     let mut hazards = 0u16;
     if crate::backend::stack_layout::func_sets_static_chain(func) {
@@ -889,16 +894,44 @@ fn target_clobbers(target: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option
 /// For 2-operand (or 1-operand) destination-writing instructions, return the
 /// family of the destination register — the only GP register the instruction
 /// writes. Source operands are reads. Returns `Some(0)` for read-only
-/// instructions (`cmp`/`test`/`push`: the operand(s) are never written to a
-/// GP register) and `None` for mnemonics where the conservative
-/// all-mentioned mask is required (`xchg`/`xadd`/`cmpxchg`: both operands
-/// or implicit registers are written).
+/// instructions (`cmp`/`test`/`push`/`bt`: the operand(s) are never written
+/// to a GP register) and `None` for mnemonics where the conservative
+/// all-mentioned mask is required (`xchg`/`xadd`/`cmpxchg`/`mulx`: both
+/// operands, or implicit registers, are written).
+///
+/// The table below is the census of every destination-writing mnemonic the
+/// x86-64 backend and the text peepholes emit: the plain moves, `lea`, the
+/// two-operand ALU operations, the 1-operand `not`/`neg`/`inc`/`dec`/
+/// `bswap`, `pop`, the shift/rotate family (`sal` spelling and the
+/// `rol`/`ror` register rotates included), the zero/sign-extend spellings
+/// (`movzb*`/`movzw*`/`movsb*`/`movsw*`/`movsl*`, `movabs`, `movzx`/
+/// `movsx`/`movsxd`), the bit scans and encodings (`bsf`/`bsr`/
+/// `popcnt`/`lzcnt`/`tzcnt`/`crc32`), the BMI1/BMI2 destination-LAST
+/// three-operand forms (`andn`/`bextr`/`bzhi`/`pdep`/`pext`/`shlx`/`shrx`/
+/// `sarx`/`rorx`/`blsi`/`blsmsk`/`blsr`), the double shifts (`shld`/
+/// `shrd`), the memory bit-test-and-modify forms (`bts`/`btr`/`btc`) and
+/// the `setCC`/`cmovCC` families. It is fail-closed: a mnemonic outside the
+/// table yields `None` and the caller keeps the all-mentioned mask, never a
+/// smaller summary than the true write set.
 ///
 /// This is *more precise* than the contract's conservative fallback (treat
-/// every mention as a write): `xor %rdi,%rax` writes only `%rax`, so the
-/// keep analysis can retain `%rdi` across a call to a callee whose text
-/// contains that instruction — exactly GCC's `-fipa-ra` behavior.
+/// every mention as a write): `xor %rdi,%rax` writes only `%rax`, and
+/// `movzbl (%r11),%esi` only reads `%r11`, so the keep analysis can retain
+/// `%rdi`/`%r11` across a call to a callee whose text contains those
+/// instructions — exactly GCC's `-fipa-ra` behavior.
 fn dest_only_family(mnem: &str, ops: &str) -> Option<u16> {
+    // The x86 condition codes, in every spelling the assembler accepts
+    // (each condition plus its alternate name). `setCC` carries NO size
+    // suffix — its trailing letters are the condition — so it is matched
+    // BEFORE the generic size strip, which would otherwise eat the
+    // condition of `setb`/`setc`/`setl`. A `cmovCC` ends condition-then-
+    // size (`cmovneq`), so it is matched AFTER the strip, which leaves
+    // exactly the condition.
+    if let Some(cc) = mnem.strip_prefix("set") {
+        if !cc.is_empty() && is_condition_code(cc) {
+            return dest_family_of_last_operand(ops);
+        }
+    }
     // Strip the operation-size suffix.
     let stem = mnem
         .strip_suffix('q')
@@ -906,28 +939,67 @@ fn dest_only_family(mnem: &str, ops: &str) -> Option<u16> {
         .or_else(|| mnem.strip_suffix('w'))
         .or_else(|| mnem.strip_suffix('b'))
         .unwrap_or(mnem);
+    if let Some(cc) = stem.strip_prefix("cmov") {
+        if !cc.is_empty() && is_condition_code(cc) {
+            return dest_family_of_last_operand(ops);
+        }
+    }
     match stem {
-        // Read-only: neither operand is written to a GP register.
-        // `cmp`/`test` set flags only; `push` writes the stack (RSP is not
-        // caller-saved) and reads its operand.
-        "cmp" | "test" | "push" => return Some(0),
+        // Read-only: neither operand is written to a GP register. `cmp`/
+        // `test` set flags only; `push` writes the stack (RSP is not
+        // caller-saved) and reads its operand; `bt` only samples a bit.
+        "cmp" | "test" | "push" | "bt" => return Some(0),
         // `imul` with a single operand (`imul %reg`) is the 1-operand form:
         // the destination is the implicit RAX:RDX pair, not the named
         // register. The implicit-write table handles it; use the conservative
-        // path here.
+        // path here. `mulx` writes BOTH named destinations (and reads %rdx),
+        // so it must stay on the all-mentioned path too.
         "imul" if !ops.contains(',') => return None,
         // Destination-only: the operand after the last comma (or the sole
         // operand for 1-operand forms) is the only GP register written.
-        "mov" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor" | "not" | "neg"
-        | "inc" | "dec" | "shl" | "shr" | "sar" | "imul" | "bswap" | "set" | "cmov" | "pop" => {}
-        // Everything else (xchg, xadd, cmpxchg, div, mul, …): the
+        "mov" | "movabs" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor"
+        | "not" | "neg" | "inc" | "dec" | "shl" | "shr" | "sar" | "sal" | "rol" | "ror"
+        | "rcl" | "rcr" | "imul" | "bswap" | "pop" | "bsf" | "bsr" | "popcnt" | "lzcnt"
+        | "tzcnt" | "crc32" | "shld" | "shrd" | "andn" | "bextr" | "bzhi" | "pdep"
+        | "pext" | "shlx" | "shrx" | "sarx" | "rorx" | "blsi" | "blsmsk" | "blsr"
+        | "bts" | "btr" | "btc" | "movzx" | "movsx" | "movsxd" => {}
+        // Extended-move stems whose size-stripped spelling collides with an
+        // operand-less string move (`movsb`, `movsw`, `movsl`, `movsq`):
+        // dest-only only in the two-operand spelling; the string form falls
+        // through to the all-mentioned path, where `is_string_op` adds the
+        // implicit RSI/RDI writes.
+        "movzb" | "movzw" | "movsb" | "movsw" | "movsl" if ops.contains(',') => {}
+        // Everything else (xchg, xadd, cmpxchg, div, mul, mulx, …): the
         // conservative all-mentioned mask is needed.
         _ => return None,
     }
-    // The destination is the operand after the last comma (or the only
-    // operand for 1-operand forms).
+    dest_family_of_last_operand(ops)
+}
+
+/// The x86 condition codes in their `setCC`/`cmovCC` spellings: every
+/// condition plus the assembler's alternate names (`b`/`c`/`nae`,
+/// `e`/`z`, `p`/`pe`, `np`/`po`, …). Unknown condition spellings fail
+/// closed to the conservative mask.
+fn is_condition_code(cc: &str) -> bool {
+    matches!(
+        cc,
+        "o" | "no"
+            | "b" | "c" | "nae" | "nb" | "nc" | "ae"
+            | "e" | "z" | "ne" | "nz"
+            | "be" | "na" | "nbe" | "a"
+            | "s" | "ns"
+            | "p" | "pe" | "np" | "po"
+            | "l" | "nge" | "nl" | "ge"
+            | "le" | "ng" | "nle" | "g"
+    )
+}
+
+/// The GP family of the operand after the last comma (or the sole operand
+/// for 1-operand forms) — the destination of every instruction class in
+/// [`dest_only_family`]. A memory destination writes no GP register (its
+/// base/index registers are reads).
+fn dest_family_of_last_operand(ops: &str) -> Option<u16> {
     let dst = ops.rsplit(',').next()?.trim();
-    // A memory destination writes no GP register (base/index regs are reads).
     if !dst.starts_with('%') {
         return Some(0);
     }
@@ -1246,7 +1318,11 @@ mod tests {
             ("    rdtscp\n", RAX | RCX | RDX),
             ("    syscall\n", RAX | RCX | R11),
             ("    pcmpistri $12, %xmm1, %xmm0\n", RCX),
-            ("    movsbl %r9b, %r10d\n", R9 | R10),
+            // Destination-only census classes: the source mentions are
+            // reads, the destination the only write (`movsbl`'s size-
+            // stripped stem `movsb` is guarded by its comma from the
+            // operand-less string move).
+            ("    movsbl %r9b, %r10d\n", R10),
             ("    movsd %xmm0, 8(%rsi)\n", RSI),
             ("    vmovdqu (%r8), %ymm0\n    vzeroupper\n", R8),
             ("    sete %sil\n    movzbl %sil, %esi\n", RSI),
@@ -1266,6 +1342,102 @@ mod tests {
             ),
             Some(0)
         );
+    }
+
+    #[test]
+    fn destination_only_census_classes_write_only_their_destination() {
+        let none = |_s: &str| None;
+        // Every destination-writing class the emitted-text census shows,
+        // with the false clobber the all-mentioned mask would have added:
+        // the extended moves (209 movzbl + 86 movslq + 56 movsbq + 47
+        // movzwl + 28 movsbl + 14 movswq + 10 movzbq + 8 movswl per
+        // corpus), movabs, the rotates, the bit scans/encodings, the BMI
+        // destination-last forms, shld/shrd, cmovCC and bt. A false
+        // clobber of a keep candidate (%r8-%r11, %rsi, %rdi) costs a
+        // keepable register for every call to such a callee.
+        let cases: &[(&str, u16)] = &[
+            ("    movabsq $0x7fffffffffffffff, %rax\n", RAX),
+            ("    movzbl %al, %ebx\n", RBX),
+            // A zero-extend through memory only reads its base: %r11
+            // stays keepable (the all-mentioned mask clobbered it).
+            ("    movzbl (%r11), %esi\n", RSI),
+            ("    movzwl %ax, %r10d\n", R10),
+            ("    movzbq %r8b, %r9\n", R9),
+            ("    movslq %edi, %r8\n", R8),
+            ("    movsbq %al, %r9\n", R9),
+            ("    movswl %ax, %r11d\n", R11),
+            ("    movswq %r8w, %r9\n", R9),
+            ("    movzx %al, %edx\n", RDX),
+            ("    movsxd %r8d, %r9\n", R9),
+            // Rotates and the `sal` spelling.
+            ("    rolq %r8\n", R8),
+            ("    rorl $7, %r9d\n", R9),
+            ("    salq $3, %r10\n", R10),
+            ("    rorxq $9, %r8, %r9\n", R9),
+            // Bit scans and encodings: bsf/bsr's destination is
+            // undefined for a zero source, but it is still the only GP
+            // register written.
+            ("    bsrl %eax, %ebx\n", RBX),
+            ("    bsfq (%r11), %r10\n", R10),
+            ("    popcntq %r8, %r9\n", R9),
+            ("    tzcntl %eax, %r11d\n", R11),
+            ("    lzcntq %r8, %r9\n", R9),
+            ("    crc32q (%r8), %rax\n", RAX),
+            // BMI1/BMI2 destination-last three-operand forms.
+            ("    andnl %r8d, %r9d, %r10d\n", R10),
+            ("    bextrl %r8d, %r9d, %r10d\n", R10),
+            ("    bzhil %r8d, %r9d, %r10d\n", R10),
+            ("    pdepq %r8, %r9, %r10\n", R10),
+            ("    pextq %r8, %r9, %r10\n", R10),
+            ("    shlxq %rcx, %r8, %r9\n", R9),
+            ("    sarxl %r8d, %r9d, %r10d\n", R10),
+            ("    blsrl %eax, %ebx\n", RBX),
+            // Double shifts: the third (last) operand is the destination.
+            ("    shldq %cl, %rax, %rbx\n", RBX),
+            ("    shrdq $4, %r8, %r9\n", R9),
+            // setCC/cmovCC: every condition spelling, including the
+            // alternates (`setb`, `setnp`) and condition+size suffixes
+            // (`cmovneq`, `cmovgel`).
+            ("    sete %al\n", RAX),
+            ("    setb %r8b\n", R8),
+            ("    setnp %r11b\n", R11),
+            ("    setg %r10b\n", R10),
+            ("    cmovneq %r10, %r11\n", R11),
+            ("    cmovnel %r8d, %r9d\n", R9),
+            ("    cmovgeq %rax, %rbx\n", RBX),
+            // `bt` writes nothing: both operands are reads.
+            ("    btl %eax, (%r11)\n", 0),
+            ("    btl $3, %r10\n", 0),
+            // Memory-destination forms of writing classes: no GP write
+            // (the base register is a read the all-mentioned mask used
+            // to count as a clobber).
+            ("    btsq %rax, (%r11)\n", 0),
+            ("    shlq %cl, 8(%r10)\n", 0),
+        ];
+        for (text, want) in cases {
+            assert_eq!(text_clobbers(text, &none), Some(*want), "{text}");
+        }
+    }
+
+    #[test]
+    fn conservative_fallback_survives_for_two_destination_forms() {
+        let none = |_s: &str| None;
+        // Classes that must stay on the all-mentioned path: `mulx`
+        // writes BOTH named destinations (and reads %rdx), `xadd`
+        // writes both operands, and the operand-less string moves keep
+        // their implicit RSI/RDI writes (`movsb` is the size-stripped
+        // stem of `movsbl` — the comma separates the two spellings).
+        let cases: &[(&str, u16)] = &[
+            ("    mulxq %r8, %r9, %r10\n", R8 | R9 | R10),
+            ("    xaddl %eax, (%r11)\n", RAX | R11),
+            ("    xaddq %r8, %r9\n", R8 | R9),
+            ("    movsb\n", RAX | RCX | RSI | RDI),
+            ("    movsq\n", RAX | RCX | RSI | RDI),
+            ("    rep movsw\n", RAX | RCX | RSI | RDI),
+        ];
+        for (text, want) in cases {
+            assert_eq!(text_clobbers(text, &none), Some(*want), "{text}");
+        }
     }
 
     #[test]
