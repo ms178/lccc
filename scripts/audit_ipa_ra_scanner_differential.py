@@ -212,15 +212,20 @@ def dest_only_family(mnem, ops):
     return None
 
 
+SYSV_CALLER_SAVED = RAX | RCX | RDX | RSI | RDI | R8 | R9 | R10 | R11
+
+
 def text_clobbers(text, lookup=None):
-    """Port of the line-iterating Rust text_clobbers."""
+    """Port of the line-iterating Rust text_clobbers (incl. its final
+    SYSV_CALLER_SAVED mask: callee-saved writes are the callee's own
+    obligation and never reach a summary)."""
     total = 0
     for line in text.splitlines():
         got = insn_writes(line, lookup)
         if got is None:
             return None
         total |= got
-    return total
+    return total & SYSV_CALLER_SAVED
 
 
 def insn_writes(text, lookup=None):
@@ -260,7 +265,7 @@ CASES = [
     ("    movq %rdi, %rax\n", RAX),
     ("    xorl %eax, %eax\n", RAX),
     ("    xor %rdi, %rax\n", RAX),
-    ("    leaq 8(%rdi,%rax,8), %rbx\n", RBX),
+    ("    leaq 8(%rdi,%rax,8), %rbx\n", 0),  # %rbx write masked
     ("    addq %r8, %r9\n", R9),
     ("    adcq %r8, %r9\n", R9),
     ("    sbbq %r8, %r9\n", R9),
@@ -271,7 +276,7 @@ CASES = [
     ("    bswapl %eax\n", RAX),
     # extended moves — the big precision win
     ("    movabsq $0x7fffffffffffffff, %rax\n", RAX),
-    ("    movzbl %al, %ebx\n", RBX),
+    ("    movzbl %al, %ebx\n", 0),  # %ebx write masked (callee-saved)
     ("    movzbl (%r11), %esi\n", RSI),
     ("    movzwl %ax, %r10d\n", R10),
     ("    movzbq %r8b, %r9\n", R9),
@@ -284,14 +289,14 @@ CASES = [
     # shifts / rotates
     ("    shlq $3, %r10\n", R10),
     ("    shlq %cl, 8(%r10)\n", 0),
-    ("    shrl %eax, %ebx\n", RBX),
+    ("    shrl %eax, %ebx\n", 0),  # %ebx write masked
     ("    sarq %cl, %r8\n", R8),
     ("    salq $3, %r10\n", R10),
     ("    rolq %r8\n", R8),
     ("    rorl $7, %r9d\n", R9),
     ("    rorxq $9, %r8, %r9\n", R9),
     # bit scans / encodings
-    ("    bsrl %eax, %ebx\n", RBX),
+    ("    bsrl %eax, %ebx\n", 0),  # %ebx write masked (callee-saved)
     ("    bsfq (%r11), %r10\n", R10),
     ("    popcntq %r8, %r9\n", R9),
     ("    tzcntl %eax, %r11d\n", R11),
@@ -305,9 +310,9 @@ CASES = [
     ("    pextq %r8, %r9, %r10\n", R10),
     ("    shlxq %rcx, %r8, %r9\n", R9),
     ("    sarxl %r8d, %r9d, %r10d\n", R10),
-    ("    blsrl %eax, %ebx\n", RBX),
+    ("    blsrl %eax, %ebx\n", 0),  # %ebx write masked (callee-saved)
     # double shifts
-    ("    shldq %cl, %rax, %rbx\n", RBX),
+    ("    shldq %cl, %rax, %rbx\n", 0),  # %ebx write masked
     ("    shrdq $4, %r8, %r9\n", R9),
     # setCC / cmovCC, spellings included
     ("    sete %al\n", RAX),
@@ -322,10 +327,10 @@ CASES = [
     ("    setle %r9b\n", R9),
     ("    cmovneq %r10, %r11\n", R11),
     ("    cmovnel %r8d, %r9d\n", R9),
-    ("    cmovgeq %rax, %rbx\n", RBX),
-    ("    cmovbq %rax, %rbx\n", RBX),
-    ("    cmovaeq %rax, %rbx\n", RBX),
-    ("    cmovnsq %rax, %rbx\n", RBX),
+    ("    cmovgeq %rax, %rbx\n", 0),  # %ebx write masked
+    ("    cmovbq %rax, %rbx\n", 0),  # %rbx write masked
+    ("    cmovaeq %rax, %rbx\n", 0),  # %rbx write masked
+    ("    cmovnsq %rax, %rbx\n", 0),  # %rbx write masked
     # bt family
     ("    btl %eax, (%r11)\n", 0),
     ("    btl $3, %r10\n", 0),
@@ -355,7 +360,7 @@ CASES = [
     ("    lock cmpxchgq %rcx, (%r8)\n", RAX | RCX | R8),
     ("    cmpxchg16b (%rdi)\n", RAX | RDX | RDI),
     ("    xchgq %r8, %r9\n", R8 | R9),
-    ("    cpuid\n", RAX | RBX | RCX | RDX),
+    ("    cpuid\n", RAX | RCX | RDX),  # RBX implicit write masked
     ("    movsd %xmm0, 8(%rsi)\n", RSI),
     ("    movq %fs:0x0, %rax\n", RAX),
 ]

@@ -1378,7 +1378,11 @@ mod tests {
         // keepable register for every call to such a callee.
         let cases: &[(&str, u16)] = &[
             ("    movabsq $0x7fffffffffffffff, %rax\n", RAX),
-            ("    movzbl %al, %ebx\n", RBX),
+            // Destinations OUTSIDE SYSV_CALLER_SAVED are masked by
+            // text_clobbers (a callee-saved write is the callee's own
+            // obligation), so a precision win onto %rbx shows as 0: the
+            // all-mentioned mask would still report RAX here.
+            ("    movzbl %al, %ebx\n", 0),
             // A zero-extend through memory only reads its base: %r11
             // stays keepable (the all-mentioned mask clobbered it).
             ("    movzbl (%r11), %esi\n", RSI),
@@ -1398,7 +1402,7 @@ mod tests {
             // Bit scans and encodings: bsf/bsr's destination is
             // undefined for a zero source, but it is still the only GP
             // register written.
-            ("    bsrl %eax, %ebx\n", RBX),
+            ("    bsrl %eax, %ebx\n", 0),
             ("    bsfq (%r11), %r10\n", R10),
             ("    popcntq %r8, %r9\n", R9),
             ("    tzcntl %eax, %r11d\n", R11),
@@ -1412,9 +1416,11 @@ mod tests {
             ("    pextq %r8, %r9, %r10\n", R10),
             ("    shlxq %rcx, %r8, %r9\n", R9),
             ("    sarxl %r8d, %r9d, %r10d\n", R10),
-            ("    blsrl %eax, %ebx\n", RBX),
-            // Double shifts: the third (last) operand is the destination.
-            ("    shldq %cl, %rax, %rbx\n", RBX),
+            ("    blsrl %eax, %ebx\n", 0),
+            // Double shifts: the third (last) operand is the destination
+            // (masked to 0 through the callee-saved %rbx; the all-mentioned
+            // mask would report RAX).
+            ("    shldq %cl, %rax, %rbx\n", 0),
             ("    shrdq $4, %r8, %r9\n", R9),
             // setCC/cmovCC: every condition spelling, including the
             // alternates (`setb`, `setnp`) and condition+size suffixes
@@ -1425,7 +1431,7 @@ mod tests {
             ("    setg %r10b\n", R10),
             ("    cmovneq %r10, %r11\n", R11),
             ("    cmovnel %r8d, %r9d\n", R9),
-            ("    cmovgeq %rax, %rbx\n", RBX),
+            ("    cmovgeq %rax, %rbx\n", 0),
             // `bt` writes nothing: both operands are reads.
             ("    btl %eax, (%r11)\n", 0),
             ("    btl $3, %r10\n", 0),
