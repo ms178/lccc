@@ -8053,8 +8053,9 @@ fn generate_function_body(
             // passes::loop_align qualified this header; the integrated
             // assembler measures the exact encoded body span during its
             // branch-relaxation fixed point and inserts the
-            // unconditional size-bucketed `.p2align K` (16/32/64) in
-            // front of the ordinary bounded cascade below. Only present
+            // size-bucketed `.p2align K` (16/32/64), bounded by
+            // `TIGHT_LOOP_MAX_SKIP_BYTES`, in front of the ordinary
+            // bounded cascade below. Only present
             // in code destined for the integrated assembler (-S keeps
             // portable directives only).
             if label_is_named && crate::passes::loop_align::tight_header(block.label.0) {

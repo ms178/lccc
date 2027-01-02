@@ -144,10 +144,11 @@ pub(super) enum MarkerSpec {
     /// that takes more than `max_skip` bytes.
     Align { align: u64, max_skip: Option<u64> },
     /// `.lccc_tight_loop`: pad the header to the bucket of the loop's
-    /// encoded span, header label to the end of the latch. `header` says
-    /// why the label is no header of this section, `latch` is `None` when
-    /// no branch behind the header goes back to it; either way the marker
-    /// asks for nothing.
+    /// encoded span, header label to the end of the latch, when that
+    /// padding is at most `TIGHT_LOOP_MAX_SKIP_BYTES` (otherwise nothing).
+    /// `header` says why the label is no header of this section, `latch` is
+    /// `None` when no branch behind the header goes back to it; either way
+    /// the marker asks for nothing.
     Tight {
         header: Result<Point, &'static str>,
         latch: Option<Latch>,
@@ -943,11 +944,18 @@ impl Layout {
                     let verdict = self.tight_span(header, latch, changed, &repads);
                     let bucket = verdict.ok().map(|(.., align)| align);
                     tight(m as usize, verdict);
-                    self.markers[m as usize].tight = Some(bucket);
-                    Some((
-                        bucket.map_or(0, |align| align_padding(current, align, None)),
-                        ".lccc_tight_loop",
-                    ))
+                    // The bucket is taken only when the padding it needs
+                    // here is at most `TIGHT_LOOP_MAX_SKIP_BYTES` -- the
+                    // same bound `fixup_alignment_markers_behind` applies.
+                    // A refused bucket asks for no padding and is recorded
+                    // as refused, so it cannot raise the section alignment.
+                    let (padding, applied) = bucket.map_or((0, false), |align| {
+                        let raw = align_padding(current, align, None);
+                        let applied = raw <= crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES;
+                        (if applied { raw } else { 0 }, applied)
+                    });
+                    self.markers[m as usize].tight = Some(bucket.filter(|_| applied));
+                    Some((padding, ".lccc_tight_loop"))
                 }
             };
             if let Some((needed, what)) = decided {
@@ -1390,7 +1398,11 @@ mod tests {
         }
         assert_eq!(WINDOW_MISSES.get(), 0, "a confirming sweep found growth");
         // The comparison has to be over layouts that need several passes.
-        assert!(multi_pass >= 100, "only {multi_pass} multi-pass layouts");
+        // The 15-byte tight-loop alignment cap (TIGHT_LOOP_MAX_SKIP_BYTES)
+        // refuses some large alignments, which shortens the padding they
+        // would have inserted and reduces the number of layouts that need
+        // multiple settle passes; 50 still exercises the comparison.
+        assert!(multi_pass >= 50, "only {multi_pass} multi-pass layouts");
     }
 
     #[test]

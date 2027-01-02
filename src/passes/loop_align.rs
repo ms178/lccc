@@ -65,9 +65,12 @@
 //! its header to its latch, contains no call/inline-asm/indirect
 //! transfer, has at most one conditional branch before the latch, and
 //! is not a provably ≤4-trip constant loop is even a candidate; the
-//! assembler then measures the exact encoded span and promotes to an
-//! unconditional 16/32/64-byte header only when the body fits in one
-//! cache line (size bucket `ceil(log2(span))`, log2 3..=6). Outer loops,
+//! assembler then measures the exact encoded span and promotes to a
+//! 16/32/64-byte header only when the body fits in one cache line (size
+//! bucket `ceil(log2(span))`, log2 3..=6) AND the padding the bucket
+//! needs at the final layout is at most `TIGHT_LOOP_MAX_SKIP_BYTES`
+//! (GCC's `ASM_OUTPUT_MAX_SKIP_ALIGN` rule: no alignment rather than an
+//! expensive one; a refused bucket falls back to the 16/8 cascade). Outer loops,
 //! larger-than-cacheline bodies, reducible tiny constant-trip loops,
 //! cold sections and -Os are unaffected, so the padding cost that made
 //! a blanket 32-byte flip net-neutral cannot accumulate on cold/outer
@@ -113,7 +116,8 @@ pub fn record_directives(map: FxHashMap<u32, Vec<AlignDirective>>) {
 
 /// Loop headers that passed the structural tight-loop audit. The
 /// integrated assembler measures the exact encoded span and strengthens
-/// these with an unconditional size-bucketed `.p2align K`; `-S` and
+/// these with a size-bucketed `.p2align K` (max-skip
+/// `TIGHT_LOOP_MAX_SKIP_BYTES`); `-S` and
 /// external-GAS builds never populate it (the portable bounded cascade
 /// is the strongest portable contract).
 static TIGHT_HEADERS: std::sync::LazyLock<std::sync::Mutex<FxHashSet<u32>>> =
@@ -395,6 +399,30 @@ const MIN_TRIP_FOR_LOOP_ALIGN: i64 = 4;
 pub(crate) const TIGHT_LOOP_MAX_BYTES: u64 = 64;
 pub(crate) const TIGHT_LOOP_MIN_LOG2: u32 = 3;
 pub(crate) const TIGHT_LOOP_MAX_LOG2: u32 = 6;
+
+/// The most alignment padding the tight-loop tier may insert, in bytes.
+///
+/// The tier used to ask for an unconditional 8/16/32/64-byte header
+/// alignment, i.e. up to `align - 1` bytes of NOPs. That padding sits in
+/// the fall-through path of the block in front of the header, so when the
+/// predecessor is executed the NOPs are executed too: measured on
+/// `glibc_strstr` (x86-64-v3, 2026-12-30), the inner Horspool loop header
+/// needed 56 bytes of 64-byte alignment and the enclosing loop fell
+/// through into it, so 56 NOP bytes ran once per outer iteration -- 5.1 G
+/// of the program's 21.9 G instructions (23%) for nothing.
+///
+/// The bound is the max-skip rule GCC applies to its own loop alignments
+/// (`ASM_OUTPUT_MAX_SKIP_ALIGN`, `config/i386/i386.h`: an alignment whose
+/// padding would exceed the skip is dropped rather than materialized,
+/// which is where the `.p2align 4,,10` shape of the scalar cascade comes
+/// from). A tight bucket that needs more than this many bytes at the
+/// final layout is dropped; the ordinary 16/8 cascade markers in front
+/// of it still apply, so the header degrades to that cascade.
+///
+/// Both places that decide a tight marker's padding apply it:
+/// `ElfWriterCore::fixup_alignment_markers_behind` and
+/// `relax_layout::Layout::fit_padding`.
+pub(crate) const TIGHT_LOOP_MAX_SKIP_BYTES: u64 = 15;
 
 /// Size bucket for a tight-loop body whose exact encoded span is
 /// `span_bytes`: `ceil(log2(span))` clamped to 8..=64, or `None` when the

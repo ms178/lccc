@@ -701,11 +701,19 @@ fn collapse_superseded_cfa(
 // ── Saved values into free scratch registers ────────────────────────────────
 
 /// Scratch families a call-free function may take over without a save:
-/// caller-saved under SysV and Microsoft x64 alike, never an argument, return
-/// or IPA-RA keep register (`ipa_ra::KEEP_CANDIDATES` is `%rsi %rdi %r8 %r9`,
-/// so no caller ever relies on a callee preserving these two), and with no
-/// implicit use outside `syscall`/`sysret`, which the implicit-operand oracle
-/// reports.
+/// caller-saved under SysV and Microsoft x64 alike, never an argument,
+/// return or IPA-RA keep register, and with no implicit use outside
+/// `syscall`/`sysret`, which the implicit-operand oracle reports.
+///
+/// The keep-candidate contract note: IPA-RA keep records now name
+/// `%r10`/`%r11` too, but only for functions WITH calls — this takeover
+/// returns at the first `call`/indirect jump/inline asm of a function
+/// (Rule 1), so a function it rewrites publishes no keep record and no
+/// caller can rely on it preserving anything. Its census also only
+/// renames into a scratch the function never names (`named | implicit`),
+/// so the raw `%r11` staging `emit_save_acc` may have written earlier in
+/// emission is part of the text the census sees and rules the scratch
+/// out — the rename cannot collide with a raw writer.
 const FREE_SCRATCH: [RegId; 2] = [11, 10];
 
 /// One family [`rename_saved_values_into_free_scratch`] moved: its prologue

@@ -9,7 +9,10 @@
 #   layer 2 (integrated assembler, .lccc_tight_loop): the exact ENCODED
 #     header->latch span is bucketed ceil(log2(span)) clamped to 16/32/64,
 #     and bodies larger than one 64-byte cache line fail closed to the
-#     ordinary bounded cascade (CCC_DEBUG_TIGHT exposes the decision).
+#     ordinary bounded cascade (CCC_DEBUG_TIGHT exposes the decision);
+#     a bucket needing more than TIGHT_LOOP_MAX_SKIP_BYTES (GCC's
+#     ASM_OUTPUT_MAX_SKIP_ALIGN) of padding is likewise dropped in favour
+#     of that cascade (`max-skip:` in the CCC_DEBUG_TIGHT output).
 #
 # Checks (positive, near-miss and adversarial):
 #   1. good  — dynamic scalar loop <=64B: tight=yes, header lands on the
@@ -104,10 +107,21 @@ dump=$({ CCC_DUMP_ALIGN=1 CCC_DEBUG_TIGHT=1 "$CCC" -O2 -c "$td/good.c" -o "$td/g
 grep -q "func=good .*tight=yes" <<<"$dump" || bad "good: structural audit did not accept the loop"
 align=$(echo "$dump" | sed -n 's/.*\[TIGHT\].*header=\.LBB\([0-9]*\) span=\([0-9]*\) log2=\([0-9]*\) align=\([0-9]*\).*/\4/p' | sed -n '1,1p')
 [ -n "$align" ] || bad "good: assembler did not resolve a tight bucket"
-note "good: tight bucket align=$align"
+# The bucket is bounded by TIGHT_LOOP_MAX_SKIP_BYTES (GCC's
+# ASM_OUTPUT_MAX_SKIP_ALIGN): when the padding it would need exceeds the cap
+# the writer reports `max-skip:` and drops the alignment, and the header
+# falls back to the ordinary 16/8 cascade (whose floor is 8 bytes). The
+# outcome depends on the exact code layout, so the check must accept both.
+want=$align
+if grep -q '\[TIGHT\].*max-skip:' <<<"$dump"; then
+    want=8
+    note "good: tight bucket align=$align refused by the max-skip cap; header falls back to the 16/8 cascade"
+else
+    note "good: tight bucket align=$align applied"
+fi
 # The first instruction after each executable padding run (a tight header
 # or any aligned label) must sit on an address that is a multiple of the
-# tight bucket the writer reported.
+# alignment the writer achieved.
 objdump -d -M att "$td/good.o" | python3 -c '
 import sys, re
 want = int(sys.argv[1])
@@ -136,7 +150,7 @@ for line in sys.stdin:
             bad = True
     prev_was_nop = is_nop
 sys.exit(1 if bad else 0)
-' "$align" || bad "good: tight header not aligned to $align bytes"
+' "$want" || bad "good: tight header not aligned to $want bytes"
 gcc -O2 "$td/good.c" -o "$td/good-gcc"
 "$CCC" -O2 "$td/good.c" -o "$td/good-lccc"
 [ "$("$td/good-gcc")" = "$("$td/good-lccc")" ] || bad "good: runtime output differs from GCC"
