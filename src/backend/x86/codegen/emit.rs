@@ -420,15 +420,21 @@ pub(super) fn phys_reg_name_256(reg: PhysReg) -> &'static str {
 
 /// Map a PhysReg index to its x86-64 32-bit sub-register name.
 /// Handles both callee-saved (1-5) and caller-saved (10-15) registers.
+/// 0 (`%eax`) and 7 (`%ecx`) are spelled out for the same reason as in
+/// [`phys_reg_name`]: the MachInst window allocator's pool contains them,
+/// so the table is total over every id a name query can receive instead of
+/// turning one into a compiler abort.
 #[inline]
 pub(super) fn phys_reg_name_32(reg: PhysReg) -> &'static str {
     match reg.0 {
+        0 => "eax",
         1 => "ebx",
         2 => "r12d",
         3 => "r13d",
         4 => "r14d",
         5 => "r15d",
         6 => "ebp",
+        7 => "ecx",
         10 => "r11d",
         11 => "r10d",
         12 => "r8d",

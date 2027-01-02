@@ -1210,6 +1210,22 @@ pub(crate) fn instruction_is_call_point(inst: &Instruction) -> bool {
     let is_32bit = crate::common::types::target_is_32bit();
     match inst {
         Instruction::Call { .. } | Instruction::CallIndirect { .. } => true,
+        // `__builtin_apply` performs a real `call *%r11` and stages its
+        // operands through %r10/%r11; `__builtin_setjmp` stages its buffer
+        // through %r11. Both are lowered entirely outside the IR call model,
+        // so they destroy caller-saved registers the scan cannot see: they
+        // are call points (the keep-set and the allocator's call-clobber
+        // model must both treat them as such, or values homed across them
+        // are silently clobbered).
+        Instruction::Intrinsic { op, .. }
+            if matches!(
+                op,
+                crate::ir::intrinsics::IntrinsicOp::DoBuiltinApply
+                    | crate::ir::intrinsics::IntrinsicOp::BuiltinSetjmp
+            ) =>
+        {
+            true
+        }
         // A dynamic-model TLS address that the backend emits as a real call
         // (`common::tls::set_call_sequence_symbols`).
         Instruction::GlobalAddr { name, .. } => crate::common::tls::address_is_call_sequence(name),

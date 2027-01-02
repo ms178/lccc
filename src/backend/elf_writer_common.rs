@@ -5929,8 +5929,8 @@ impl<A: X86Arch> ElfWriterCore<A> {
             AlignMarkerKind::Align {
                 fill: Some(fill), ..
             } if !is_exec || *fill != 0x90 => fill_run(len, *fill, &section.name),
-            // Tight-loop padding is unconditional max-skip-0 style
-            // alignment and always uses optimal multi-byte NOPs.
+            // Tight-loop padding (when its max-skip check passed) is a
+            // plain alignment and always uses optimal multi-byte NOPs.
             AlignMarkerKind::Align { .. } | AlignMarkerKind::TightLoop { .. } => {
                 section_padding(len, is_exec, marker.after_insn, marker.nops, &section.name)
             }
@@ -6855,6 +6855,28 @@ impl<A: X86Arch> ElfWriterCore<A> {
             {
                 if needed_padding as u64 > *skip {
                     needed_padding = 0;
+                }
+            }
+            // The tight tier's alignment is bounded by
+            // `TIGHT_LOOP_MAX_SKIP_BYTES` (GCC's ASM_OUTPUT_MAX_SKIP_ALIGN):
+            // its padding sits in the fall-through path of the aligned
+            // header, so it is executed, and a 32/64-byte bucket that needs
+            // more than the cap is dropped rather than materialized. The
+            // ordinary scalar cascade markers following this one still
+            // apply, so a dropped bucket degrades to the 16/8 cascade. The
+            // refusal is recorded on the marker (`tight_resolved_align =
+            // None`), so the section alignment is not raised for it.
+            if let AlignMarkerKind::TightLoop { header } = &kind {
+                let padding = needed_padding as u64;
+                if padding > crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES {
+                    if std::env::var("CCC_DEBUG_TIGHT").is_ok() {
+                        lccc::cli::stderr_line(format_args!(
+                            "[TIGHT] sec{sec_idx} header={header} max-skip: {padding} > {}",
+                            crate::passes::loop_align::TIGHT_LOOP_MAX_SKIP_BYTES
+                        ));
+                    }
+                    needed_padding = 0;
+                    tight_resolved_align = None;
                 }
             }
             // Relaxation only ever shrinks code, so the regenerated run can
@@ -8776,23 +8798,92 @@ mod tests {
     fn tight_loop_marker_buckets_match_encoded_span() {
         // span = body_nops + 4: buckets 3/4/5/6 at the inclusive 8/16/32/64
         // cache-line bucket edges.
-        for (n, align) in [(4usize, 8usize), (12, 16), (28, 32), (60, 64)] {
+        //
+        // The 15-byte max-skip cap (TIGHT_LOOP_MAX_SKIP_BYTES) refuses an
+        // alignment whose padding would exceed 15 bytes: the 8- and 16-byte
+        // buckets fit (the 16-byte bucket needs exactly 15 bytes of padding
+        // from offset 1), but the 32- and 64-byte buckets would need 31 and
+        // 63 bytes and are refused — the body follows the preamble directly
+        // and the section alignment is not raised.
+        for (n, align, applied) in [
+            (4usize, 8usize, true),
+            (12, 16, true),
+            (28, 32, false),
+            (60, 64, false),
+        ] {
             let obj = assemble_object(&tight_loop_text(n));
             let text = section_bytes(&obj, ".text").unwrap();
             let off = body_offset(&text);
-            assert_eq!(
-                off % align,
-                0,
-                "span={} body must start at a {align}-byte boundary, got {off}",
-                n + 4
+            if applied {
+                assert_eq!(
+                    off % align,
+                    0,
+                    "span={} body must start at a {align}-byte boundary, got {off}",
+                    n + 4
+                );
+                // The accepted marker raises sh_addralign to its bucket.
+                assert_eq!(
+                    section_addralign(&obj, ".text"),
+                    Some(align as u64),
+                    "span={} must record {align}-byte section alignment",
+                    n + 4
+                );
+            } else {
+                // The refused alignment inserts zero padding: the body
+                // follows the 1-byte preamble directly and the section
+                // alignment is not raised to the refused bucket.
+                assert_eq!(
+                    off,
+                    1,
+                    "span={} must not pad for the refused {align}-byte bucket, body at {off}",
+                    n + 4
+                );
+                assert_eq!(
+                    section_addralign(&obj, ".text"),
+                    Some(1),
+                    "span={} must not record the refused {align}-byte section alignment",
+                    n + 4
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tight_loop_marker_max_skip_is_inclusive() {
+        // A 32-byte bucket needs 32 - preamble bytes of padding. With the
+        // header at offset 16 that is 16 bytes (one past
+        // TIGHT_LOOP_MAX_SKIP_BYTES) and the alignment is refused; at
+        // offset 17 it is exactly the cap and the alignment is applied.
+        for (preamble, applied) in [(16usize, false), (17, true)] {
+            let asm = format!(
+                ".text\n\
+                 .globl f\n\
+                 f:\n\
+                 \t.rept {preamble}\n\
+                 \tnop\n\
+                 \t.endr\n\
+                 \t.lccc_tight_loop .L1\n\
+                 .L1:\n\
+                 \txor %eax,%eax\n\
+                 \t.rept 28\n\
+                 \tnop\n\
+                 \t.endr\n\
+                 \tjmp .L1\n"
             );
-            // The accepted marker raises sh_addralign to its bucket.
-            assert_eq!(
-                section_addralign(&obj, ".text"),
-                Some(align as u64),
-                "span={} must record {align}-byte section alignment",
-                n + 4
-            );
+            let obj = assemble_object(&asm);
+            let text = section_bytes(&obj, ".text").unwrap();
+            let off = body_offset(&text);
+            let addralign = section_addralign(&obj, ".text");
+            if applied {
+                assert_eq!(off, 32, "padding at the cap must be applied, body at {off}");
+                assert_eq!(addralign, Some(32));
+            } else {
+                assert_eq!(
+                    off, preamble,
+                    "padding past the cap must be refused, body at {off}"
+                );
+                assert_eq!(addralign, Some(1));
+            }
         }
     }
 

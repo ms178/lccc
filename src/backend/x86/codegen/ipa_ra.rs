@@ -12,12 +12,16 @@
 //! # Contract
 //!
 //! 1. **Summaries.** After a function's final emission its text is scanned
-//!    ([`text_clobbers`]): every general-purpose register the text mentions
-//!    counts as written (reads are over-approximated as writes: a callee
-//!    reads without writing only its argument registers, which the call
-//!    site's staging writes anyway), plus the exact implicit writes of the
-//!    instructions that have them (string ops, `div`, `cqto`, `cpuid`, ...).
-//!    A call or tail jump to a summarized function contributes its summary.
+//!    ([`text_clobbers`]). A destination-writing instruction (`mov`, `lea`,
+//!    the two-operand ALU operations, `imul` two/three-operand, `pop`, ...)
+//!    writes only its destination register ([`dest_only_family`]);
+//!    `cmp`/`test`/`push` write no GP register; every other instruction
+//!    contributes every general-purpose register it mentions (reads are
+//!    over-approximated as writes: a callee reads without writing only its
+//!    argument registers, which the call site's staging writes anyway).
+//!    The implicit writes of the instructions that have them are always
+//!    added (string ops, `div`, `cqto`, `cpuid`, ...). A call or tail jump
+//!    to a summarized function contributes its summary.
 //!    Anything the scanner cannot classify exactly -- an unlisted mnemonic,
 //!    an indirect call or jump, a call to an unsummarized symbol, bytes
 //!    emitted into a text section, section stacking -- yields no summary.
@@ -28,15 +32,28 @@
 //!    the restricted shape ([`call_staging`]: register-only scalar arguments,
 //!    no stack arguments, not variadic, no sret, no static chain) to a
 //!    summarized callee, the keep set is
-//!    `pool ∩ {%rsi,%rdi,%r8,%r9} \ ⋃(staged argument registers ∪ callee summary)`
+//!    `pool ∩ {%rsi,%rdi,%r8,%r9,%r10,%r11} \ ⋃(staged argument registers ∪ callee summary)`
 //!    ([`IpaRaState::keep_set`]). Those registers survive every call the
 //!    function makes, so the allocator treats them as callee-saved registers
-//!    that cost no save/restore. The candidates are exactly the argument
-//!    registers outside the fixed-scratch set (`%rax/%rcx/%rdx`) and the
-//!    staging-scratch set (`%r10` indirect target and static chain, `%r11`
-//!    stack-argument and realignment scratch): every hand-written call model
-//!    in the late peephole already treats them as READ at every call, which
-//!    is the conservative reading of "preserved".
+//!    that cost no save/restore. The staged argument registers stay in the
+//!    subtraction on purpose: the IPA fill homes a kept value in a register
+//!    WITHOUT a slot copy, so a staging `mov` into that register would
+//!    destroy the value and nothing after the call could restore it.
+//!    `%r10`/`%r11` are candidates too (GCC's `-fipa-ra` keeps every
+//!    caller-saved register the callee does not write), except where an
+//!    emitter writes them RAW outside the allocator's model:
+//!    `SetStaticChain`/`RestoreApplyResult` for `%r10` and the far-slot
+//!    `emit_save_acc_impl` staging for `%r11` ([`IpaRaState::keep_set`]
+//!    lists the exact conditions). The caller-saved POOL is left as it was,
+//!    so ordinary allocation does not change; only the keep set (and the
+//!    IPA fill it feeds) drops the hazard families. `__builtin_apply` and
+//!    `__builtin_setjmp` are call points (`instruction_is_call_point`): the
+//!    former performs a real indirect call and both stage through
+//!    `%r10`/`%r11`. The callee summary and the post-peephole `verify`
+//!    re-derive the callee side from the final text and fail closed on any
+//!    growth; every hand-written call model in the late peephole already
+//!    treats the kept registers as READ at every call, which is the
+//!    conservative reading of "preserved".
 //! 3. **Markers.** Each call of such a function carries
 //!    `# LCCC_IPA_KEEP <mask>`; the peephole oracles model the call as
 //!    reading (and, via the ABI clobber set, writing) the kept registers
@@ -57,6 +74,7 @@
 
 use crate::common::fx_hash::{FxHashMap, FxHashSet};
 use crate::common::types::IrType;
+use crate::ir::intrinsics::IntrinsicOp;
 use crate::ir::reexports::{CallInfo, Instruction, IrFunction, IrModule};
 
 // Canonical GP family bits (the peephole numbering, `REG_NAMES`).
@@ -75,12 +93,26 @@ const R11: u16 = 1 << 11;
 /// SysV AMD64 caller-saved general-purpose families.
 pub(crate) const SYSV_CALLER_SAVED: u16 = RAX | RCX | RDX | RSI | RDI | R8 | R9 | R10 | R11;
 /// Families a caller may keep live across a call (see the module contract).
-const KEEP_CANDIDATES: u16 = RSI | RDI | R8 | R9;
+///
+/// The argument registers outside the fixed-scratch set (`%rax/%rcx/%rdx`)
+/// plus `%r10`/`%r11`: GCC's `-fipa-ra` keeps every caller-saved GP register
+/// the callee does not write. `keep_set` subtracts the staged argument
+/// registers, the callee summaries and the raw-emitter hazards, so a
+/// `call_staging`-qualifying call (direct, register-only scalar arguments,
+/// no stack arguments) never writes a register that remains in the set.
+const KEEP_CANDIDATES: u16 = RSI | RDI | R8 | R9 | R10 | R11;
 /// SysV GP argument registers in order.
 const ARG_ORDER: [u16; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 /// The keep candidates with their allocator `PhysReg` ids (x86-64 numbering:
-/// 12=r8, 13=r9, 14=rdi, 15=rsi).
-pub(crate) const KEEP_PHYS: [(u16, u8); 4] = [(R8, 12), (R9, 13), (RDI, 14), (RSI, 15)];
+/// 10=r11, 11=r10, 12=r8, 13=r9, 14=rdi, 15=rsi).
+pub(crate) const KEEP_PHYS: [(u16, u8); 6] = [
+    (R11, 10),
+    (R10, 11),
+    (R8, 12),
+    (R9, 13),
+    (RDI, 14),
+    (RSI, 15),
+];
 
 /// Allocator pool (`PhysReg` ids) to family bits, keep candidates only.
 pub(crate) fn pool_families(pool: &[crate::backend::regalloc::PhysReg]) -> u16 {
@@ -261,6 +293,58 @@ fn missing_callee_summaries(text: &str, summaries: &FxHashMap<String, u16>) -> V
     out
 }
 
+/// Keep-candidate families an emitter may write RAW somewhere in `func`,
+/// outside the allocator's model. A kept value lives in its register
+/// without a slot copy, so such a write would destroy it; the family is
+/// therefore dropped from the keep set (only from the keep set -- the
+/// caller-saved pool feeds ordinary allocation and stays as it was).
+///
+/// * `%r10`: `SetStaticChain` loads the nested-function static chain into
+///   `%r10` right before a chain call, and `RestoreApplyResult` stages its
+///   block pointer through `%r10`. The allocator's own
+///   `reserve_static_chain_reg` protects its pools, but the IPA fill places
+///   tenants straight from `ipa_regs`, which that reservation does not
+///   filter.
+/// * `%r11`: `emit_save_acc_impl` parks the accumulator in `%r11` before a
+///   far-slot access whenever some value is homed in `%rdx`. `%rdx` is
+///   homeable in every body without i128 operations (the whole-function
+///   pool, or the position-aware Phase-2x64 wave), and the far-slot path is
+///   reachable whenever the body has a memory access, so the exclusion is
+///   deliberately that coarse.
+///
+/// The other raw `%r10`/`%r11` writers cannot meet a kept value: indirect
+/// calls and retpolines (`call *%r10`, `emit_retpoline_call`) make `keep_set`
+/// return nothing, `DoBuiltinApply` and `BuiltinSetjmp` are call points (see
+/// `liveness::instruction_is_call_point`), and the over-aligned parameter
+/// capture, the stack probe and the giant-frame adjustment all write in the
+/// prologue or epilogue, before the first or after the last kept value.
+fn raw_scratch_hazards(func: &IrFunction) -> u16 {
+    let mut hazards = 0u16;
+    if crate::backend::stack_layout::func_sets_static_chain(func) {
+        hazards |= R10;
+    }
+    let mut has_memory_access = false;
+    for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
+        match inst {
+            Instruction::Intrinsic {
+                op: IntrinsicOp::RestoreApplyResult,
+                ..
+            } => hazards |= R10,
+            Instruction::Load { .. }
+            | Instruction::Store { .. }
+            | Instruction::AtomicLoad { .. }
+            | Instruction::AtomicStore { .. }
+            | Instruction::AtomicRmw { .. }
+            | Instruction::AtomicCmpxchg { .. } => has_memory_access = true,
+            _ => {}
+        }
+    }
+    if has_memory_access && !crate::backend::regalloc::x86_body_has_i128_ops(func) {
+        hazards |= R11;
+    }
+    hazards
+}
+
 impl IpaRaState {
     pub(crate) fn new(
         enabled: bool,
@@ -331,7 +415,7 @@ impl IpaRaState {
         if !self.enabled || self.poisoned_callers.contains(&func.name) {
             return (0, Vec::new());
         }
-        let mut keep = KEEP_CANDIDATES & pool_fams;
+        let mut keep = KEEP_CANDIDATES & pool_fams & !raw_scratch_hazards(func);
         let mut callees: Vec<String> = Vec::new();
         for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
             if keep == 0 {
@@ -354,6 +438,16 @@ impl IpaRaState {
             else {
                 return (0, Vec::new());
             };
+            // A register this call's argument staging writes cannot hold a
+            // kept value across it: the IPA fill homes a tenant in the
+            // register WITHOUT a slot copy (that is the point of the keep
+            // set), so a later staging `mov` into it destroys the tenant and
+            // the post-call reload reads a slot that was never written. The
+            // S11 window dataflow cannot repair that after the fact -- it
+            // classifies the home stale, which is exactly the reload that
+            // fails. So the staging mask is subtracted for the WHOLE
+            // function: a tenant's live range is not known here, and the
+            // cheapest sound rule is the function-wide exclusion.
             keep &= !(staging | clobbers);
             if !callees.contains(name) {
                 callees.push(name.clone());
@@ -792,6 +886,58 @@ fn target_clobbers(target: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option
     lookup(sym)
 }
 
+/// For 2-operand (or 1-operand) destination-writing instructions, return the
+/// family of the destination register — the only GP register the instruction
+/// writes. Source operands are reads. Returns `Some(0)` for read-only
+/// instructions (`cmp`/`test`/`push`: the operand(s) are never written to a
+/// GP register) and `None` for mnemonics where the conservative
+/// all-mentioned mask is required (`xchg`/`xadd`/`cmpxchg`: both operands
+/// or implicit registers are written).
+///
+/// This is *more precise* than the contract's conservative fallback (treat
+/// every mention as a write): `xor %rdi,%rax` writes only `%rax`, so the
+/// keep analysis can retain `%rdi` across a call to a callee whose text
+/// contains that instruction — exactly GCC's `-fipa-ra` behavior.
+fn dest_only_family(mnem: &str, ops: &str) -> Option<u16> {
+    // Strip the operation-size suffix.
+    let stem = mnem
+        .strip_suffix('q')
+        .or_else(|| mnem.strip_suffix('l'))
+        .or_else(|| mnem.strip_suffix('w'))
+        .or_else(|| mnem.strip_suffix('b'))
+        .unwrap_or(mnem);
+    match stem {
+        // Read-only: neither operand is written to a GP register.
+        // `cmp`/`test` set flags only; `push` writes the stack (RSP is not
+        // caller-saved) and reads its operand.
+        "cmp" | "test" | "push" => return Some(0),
+        // `imul` with a single operand (`imul %reg`) is the 1-operand form:
+        // the destination is the implicit RAX:RDX pair, not the named
+        // register. The implicit-write table handles it; use the conservative
+        // path here.
+        "imul" if !ops.contains(',') => return None,
+        // Destination-only: the operand after the last comma (or the sole
+        // operand for 1-operand forms) is the only GP register written.
+        "mov" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor" | "not" | "neg"
+        | "inc" | "dec" | "shl" | "shr" | "sar" | "imul" | "bswap" | "set" | "cmov" | "pop" => {}
+        // Everything else (xchg, xadd, cmpxchg, div, mul, …): the
+        // conservative all-mentioned mask is needed.
+        _ => return None,
+    }
+    // The destination is the operand after the last comma (or the only
+    // operand for 1-operand forms).
+    let dst = ops.rsplit(',').next()?.trim();
+    // A memory destination writes no GP register (base/index regs are reads).
+    if !dst.starts_with('%') {
+        return Some(0);
+    }
+    let after = &dst[1..];
+    let len = after
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(after.len());
+    family_of(&after[..len]).ok()?
+}
+
 /// GP families one instruction writes, or `None` when it is not classified.
 fn insn_writes(t: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option<u16> {
     let mut s = t.trim();
@@ -834,7 +980,19 @@ fn insn_writes(t: &str, lookup: &dyn Fn(&str) -> Option<u16>) -> Option<u16> {
             }
             target_clobbers(ops, lookup)
         }
-        _ => Some(named | implicit_writes(mnem, ops)?),
+        _ => {
+            // For destination-only instructions, only the destination
+            // register is a write — source operands are reads. This is more
+            // precise than the conservative all-mentioned mask and lets the
+            // keep analysis retain source registers across calls (GCC's
+            // `-fipa-ra` behavior). The implicit-write table is still
+            // consulted for instructions that have implicit GP writes
+            // (`div`, `mul`, `cpuid`, …).
+            if let Some(dest_fam) = dest_only_family(mnem, ops) {
+                return Some(dest_fam | implicit_writes(mnem, ops)?);
+            }
+            Some(named | implicit_writes(mnem, ops)?)
+        }
     }
 }
 
@@ -1079,7 +1237,8 @@ mod tests {
             ("    rep stosq\n", RAX | RCX | RSI | RDI),
             ("    cltq\n", RAX),
             ("    mulq %r8\n", RAX | RDX | R8),
-            ("    imulq %r8, %r9\n", R8 | R9),
+            // `imul` 2-operand form writes only its destination.
+            ("    imulq %r8, %r9\n", R9),
             ("    imulq %r8\n", RAX | RDX | R8),
             ("    lock cmpxchgq %rcx, (%r8)\n", RAX | RCX | R8),
             ("    cmpxchg16b (%rdi)\n", RAX | RDX | RDI),
@@ -1096,13 +1255,16 @@ mod tests {
         for (text, want) in cases {
             assert_eq!(text_clobbers(text, &none), Some(*want), "{text}");
         }
-        // Callee-saved writes are the callee's own obligation.
+        // Callee-saved writes are the callee's own obligation: push/pop
+        // of %rbx write no caller-saved register, and `movq %rdi, %rbx`
+        // writes only its destination (%rbx, callee-saved) — %rdi is a
+        // read, not a write.
         assert_eq!(
             text_clobbers(
                 "    pushq %rbx\n    movq %rdi, %rbx\n    popq %rbx\n",
                 &none
             ),
-            Some(RDI)
+            Some(0)
         );
     }
 
@@ -1133,7 +1295,8 @@ mod tests {
     fn a_return_through_the_thunk_clobbers_what_a_ret_does() {
         let body = "    leal 1(%rdi, %rdi, 2), %eax\n";
         let plain = text_clobbers(&format!("{body}    ret\n"), &none);
-        assert_eq!(plain, Some(RAX | RDI));
+        // `leal` writes only its destination; the source mentions are reads.
+        assert_eq!(plain, Some(RAX));
         assert_eq!(
             text_clobbers(&format!("{body}    jmp __x86_return_thunk\n"), &none),
             plain
@@ -1184,7 +1347,8 @@ mod tests {
     fn data_sections_are_skipped_and_text_bytes_refused() {
         let jt =
             "    movq %rdi, %r8\n.section .rodata\n.LJT:\n    .long .L1-.LJT\n.text\n    ret\n";
-        assert_eq!(text_clobbers(jt, &none), Some(R8 | RDI));
+        // `mov` writes only its destination; the source mention is a read.
+        assert_eq!(text_clobbers(jt, &none), Some(R8));
         assert_eq!(
             text_clobbers(".section .text.hot,\"ax\",@progbits\n    .byte 1\n", &none),
             None
@@ -1292,19 +1456,26 @@ mod tests {
         assert_eq!(verify(&grown, &st).callees, vec!["helper".to_string()]);
         assert_eq!(verify(&grown, &st).callers, vec!["main".to_string()]);
         // Growth outside the keep candidates (a saved value moved into
-        // %r11 by the late peephole) falsifies no keep set.
+        // %rcx by the late peephole) falsifies no keep set.
         let scratch = good.replace(
             "    movq %rdi, %rax\n",
-            "    movq %rdi, %r11\n    movq %r11, %rax\n",
+            "    movq %rdi, %rcx\n    movq %rcx, %rax\n",
         );
         assert!(verify(&scratch, &st).is_empty());
         // ...but it still composes: a caller keeping %r11 would be caught
         // by the exact caller check (here a record that keeps it).
+        let r11_scratch = good.replace(
+            "    movq %rdi, %rax\n",
+            "    movq %rdi, %r11\n    movq %r11, %rax\n",
+        );
         let mut st11 = IpaRaState::new(true, FxHashSet::default(), FxHashSet::default(), false);
         st11.summaries.insert("helper".into(), RAX | RDI);
         st11.order.push("helper".into());
         st11.record("main", R11, vec!["helper".into()]);
-        assert_eq!(verify(&scratch, &st11).callers, vec!["main".to_string()]);
+        assert_eq!(
+            verify(&r11_scratch, &st11).callers,
+            vec!["main".to_string()]
+        );
         // A call the record does not cover (a late libcall).
         let extra = good.replace(
             "    ret\n.size main",
