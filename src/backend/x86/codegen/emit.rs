@@ -13518,23 +13518,21 @@ mod phys_reg_name_32_totality_tests {
     fn phys_reg_name_32_is_total_over_the_nameable_gpr_ids() {
         // The MachInst window allocator's pool is the floor: every id in
         // it can reach a name query, in both the 64- and the 32-bit table.
-        for r in super::machinst::MACHINST_ALLOCATABLE_GPRS {
+        // (This numbering has no ids 8/9 — 12=r8, 13=r9, 10=r11, 11=r10 —
+        // which is why the tables spell out 0-7 and 10-16.)
+        for r in crate::backend::x86::codegen::machinst::MACHINST_ALLOCATABLE_GPRS {
             let _ = phys_reg_name_32(*r);
             let _ = phys_reg_name(*r);
         }
-        // The full legacy file (0-16) and the APX EGPR bank (40-55 =
-        // r16-r31) the APX pools hand out in any width.
-        for id in 0..=16u8 {
-            let _ = phys_reg_name_32(PhysReg(id));
-            let _ = phys_reg_name(PhysReg(id));
-        }
+        // The APX EGPR bank (40-55 = r16-r31) the APX pools hand out in
+        // any width.
         for id in 40..=55u8 {
             let _ = phys_reg_name_32(PhysReg(id));
             let _ = phys_reg_name(PhysReg(id));
         }
         // The widened keep set's ids must all name — the keep fill and
         // the prologue save/restore walk KEEP_PHYS and spell registers.
-        for &(_, id) in super::ipa_ra::KEEP_PHYS {
+        for &(_, id) in crate::backend::x86::codegen::ipa_ra::KEEP_PHYS {
             let _ = phys_reg_name_32(PhysReg(id));
             let _ = phys_reg_name(PhysReg(id));
         }

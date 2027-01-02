@@ -957,12 +957,12 @@ fn dest_only_family(mnem: &str, ops: &str) -> Option<u16> {
         "imul" if !ops.contains(',') => return None,
         // Destination-only: the operand after the last comma (or the sole
         // operand for 1-operand forms) is the only GP register written.
-        "mov" | "movabs" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor"
-        | "not" | "neg" | "inc" | "dec" | "shl" | "shr" | "sar" | "sal" | "rol" | "ror"
-        | "rcl" | "rcr" | "imul" | "bswap" | "pop" | "bsf" | "bsr" | "popcnt" | "lzcnt"
-        | "tzcnt" | "crc32" | "shld" | "shrd" | "andn" | "bextr" | "bzhi" | "pdep"
-        | "pext" | "shlx" | "shrx" | "sarx" | "rorx" | "blsi" | "blsmsk" | "blsr"
-        | "bts" | "btr" | "btc" | "movzx" | "movsx" | "movsxd" => {}
+        "mov" | "movabs" | "lea" | "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor" | "not"
+        | "neg" | "inc" | "dec" | "shl" | "shr" | "sar" | "sal" | "rol" | "ror" | "rcl" | "rcr"
+        | "imul" | "bswap" | "pop" | "bsf" | "bsr" | "popcnt" | "lzcnt" | "tzcnt" | "crc32"
+        | "shld" | "shrd" | "andn" | "bextr" | "bzhi" | "pdep" | "pext" | "shlx" | "shrx"
+        | "sarx" | "rorx" | "blsi" | "blsmsk" | "blsr" | "bts" | "btr" | "btc" | "movzx"
+        | "movsx" | "movsxd" => {}
         // Extended-move stems whose size-stripped spelling collides with an
         // operand-less string move (`movsb`, `movsw`, `movsl`, `movsq`):
         // dest-only only in the two-operand spelling; the string form falls
@@ -984,13 +984,34 @@ fn is_condition_code(cc: &str) -> bool {
     matches!(
         cc,
         "o" | "no"
-            | "b" | "c" | "nae" | "nb" | "nc" | "ae"
-            | "e" | "z" | "ne" | "nz"
-            | "be" | "na" | "nbe" | "a"
-            | "s" | "ns"
-            | "p" | "pe" | "np" | "po"
-            | "l" | "nge" | "nl" | "ge"
-            | "le" | "ng" | "nle" | "g"
+            | "b"
+            | "c"
+            | "nae"
+            | "nb"
+            | "nc"
+            | "ae"
+            | "e"
+            | "z"
+            | "ne"
+            | "nz"
+            | "be"
+            | "na"
+            | "nbe"
+            | "a"
+            | "s"
+            | "ns"
+            | "p"
+            | "pe"
+            | "np"
+            | "po"
+            | "l"
+            | "nge"
+            | "nl"
+            | "ge"
+            | "le"
+            | "ng"
+            | "nle"
+            | "g"
     )
 }
 
