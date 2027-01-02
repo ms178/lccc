@@ -13532,7 +13532,7 @@ mod phys_reg_name_32_totality_tests {
         }
         // The widened keep set's ids must all name — the keep fill and
         // the prologue save/restore walk KEEP_PHYS and spell registers.
-        for &(_, id) in crate::backend::x86::codegen::ipa_ra::KEEP_PHYS {
+        for &(_, id) in &crate::backend::x86::codegen::ipa_ra::KEEP_PHYS {
             let _ = phys_reg_name_32(PhysReg(id));
             let _ = phys_reg_name(PhysReg(id));
         }
